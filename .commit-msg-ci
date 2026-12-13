@@ -1,0 +1,12 @@
+CI: ship licenses/ in the machine build context, bump actions to Node 24
+
+The machine image job failed in buildx with
+  "/licenses/MULTICA-LICENSE": not found
+because images/machine/.dockerignore ignored every top-level entry but
+rootfs/, while the Dockerfile copies licenses/MULTICA-LICENSE. Re-include
+licenses/ so the context carries the file.
+
+Also bump the pinned actions off the deprecated Node.js 20 runtime (the
+runs carried the "Node.js 20 is deprecated" annotation): checkout v7,
+setup-helm v5, setup-buildx-action v4, login-action v4,
+metadata-action v6, build-push-action v7. No inputs we use changed.
