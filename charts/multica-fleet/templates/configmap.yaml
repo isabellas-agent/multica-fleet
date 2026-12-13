@@ -1,3 +1,6 @@
+{{- /* The controller and portal use the fixed system namespace (api::SYSTEM_NAMESPACE) for the
+       Account CRs, key Secrets, OIDC client secrets and shared profiles. */}}
+{{- if ne .Release.Namespace "fleet-system" }}{{ fail (printf "install this chart in namespace fleet-system (got %q)" .Release.Namespace) }}{{ end }}
 {{- if not .Values.multica.serverUrl }}{{ fail "multica.serverUrl is required" }}{{ end }}
 apiVersion: v1
 kind: ConfigMap

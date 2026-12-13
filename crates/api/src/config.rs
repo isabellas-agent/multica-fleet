@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use std::fmt;
 use std::time::Duration;
 
-pub const DEFAULT_MACHINE_IMAGE: &str = "ghcr.io/niki-on-github/multica-fleet-machine:latest";
+/// Default machine image: the `main` tag CI publishes for this repository (see `.github/workflows/ci.yml`).
+pub const DEFAULT_MACHINE_IMAGE: &str = "ghcr.io/isabellas-agent/multica-fleet-machine:main";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReclaimPolicy {

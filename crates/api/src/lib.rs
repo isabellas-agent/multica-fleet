@@ -120,7 +120,7 @@ apiVersion: fleet.niki-on-github.github.io/v1alpha1
 kind: MachineProfile
 metadata: {name: default, namespace: fleet-system}
 spec:
-  image: ghcr.io/niki-on-github/multica-fleet-machine:v0.15.0-2026.12.1
+  image: ghcr.io/isabellas-agent/multica-fleet-machine:main
   runtimeClassName: kata-qemu
   docker: {enabled: true}
   sandbox: required

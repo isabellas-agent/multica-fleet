@@ -21,8 +21,9 @@ portal:
   #    access: {anyGroup: ["apps@id.example"]}
   #    admins: {anyGroup: ["admins@id.example"]}
   image:
-    repository: ghcr.io/niki-on-github/multica-fleet-portal
-    tag: ""                # default: Chart appVersion
+    repository: ghcr.io/isabellas-agent/multica-fleet-portal
+    # CI publishes `main` (latest build of main) and `sha-<short>`; pin the latter in production.
+    tag: main
     pullPolicy: IfNotPresent
   logLevel: info           # RUST_LOG
   resources:
@@ -42,7 +43,9 @@ portal:
     tlsSecretName: ""
 
 machine:
-  image: ""                # FLEET_MACHINE_IMAGE
+  # FLEET_MACHINE_IMAGE. Empty = the controller's built-in default,
+  # ghcr.io/isabellas-agent/multica-fleet-machine:main (what CI publishes).
+  image: ""
   images: []               # FLEET_MACHINE_IMAGES (allow-list for user profiles)
   runtimeClass: kata-qemu  # FLEET_MACHINE_RUNTIME_CLASS
   kataRuntimeClasses: [kata-qemu]   # FLEET_MACHINE_KATA_RUNTIME_CLASSES
@@ -82,8 +85,9 @@ extraConfig: {}
 
 controller:
   image:
-    repository: ghcr.io/niki-on-github/multica-fleet-controller
-    tag: ""                # default: Chart appVersion
+    repository: ghcr.io/isabellas-agent/multica-fleet-controller
+    # CI publishes `main` (latest build of main) and `sha-<short>`; pin the latter in production.
+    tag: main
     pullPolicy: IfNotPresent
   logLevel: info           # RUST_LOG
   resources:

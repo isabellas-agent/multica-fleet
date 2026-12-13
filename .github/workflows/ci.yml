@@ -25,7 +25,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: azure/setup-helm@v5
-      - run: helm lint charts/multica-fleet -f charts/multica-fleet/ci-values.yaml
+      # the chart refuses any namespace but fleet-system
+      - run: helm lint charts/multica-fleet -n fleet-system -f charts/multica-fleet/ci-values.yaml
       - run: |
           shellcheck -x -P images/machine/rootfs/usr/local/lib/multica-agent-runtime \
             images/machine/rootfs/usr/local/bin/entrypoint.sh \
