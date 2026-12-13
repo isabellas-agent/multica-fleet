@@ -6,3 +6,19 @@ license.workspace = true
 publish = false
 
 [dependencies]
+api.workspace = true
+askama = "0.16.1"
+axum = "0.8.9"
+axum-extra = { version = "0.12.6", features = ["cookie-private"] }
+getrandom = "0.4.4"
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml.workspace = true
+time = "0.3.55"
+tokio = { workspace = true, features = ["signal", "net", "time"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[dev-dependencies]
+http-body-util = "0.1.5"
+tower = { version = "0.5.3", features = ["util"] }

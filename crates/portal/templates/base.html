@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="htmx-config" content='{"includeIndicatorStyles": false, "allowEval": false}'>
+  <title>{% block title %}multica-fleet{% endblock %}</title>
+  <link rel="stylesheet" href="/static/portal.css">
+  <script src="/static/htmx.min.js" defer></script>
+</head>
+<body{% if let Some(csrf) = csrf %} hx-headers='{"X-CSRF-Token": "{{ csrf }}"}'{% endif %}>
+  <header>
+    <a class="brand" href="/">multica-fleet</a>
+    {% block nav %}{% endblock %}
+  </header>
+  <main>
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

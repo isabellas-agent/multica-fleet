@@ -20,6 +20,12 @@ pub struct Config {
     pub multica_app_url: Option<String>,
     pub portal_oidc_providers_file: Option<String>,
     pub portal_require_email_match: bool,
+    /// Public base URL of the portal (redirect URIs, `Secure` cookies), e.g. `https://fleet.example`.
+    pub portal_url: Option<String>,
+    pub portal_listen: String,
+    /// File with ≥64 random bytes; encrypts and signs the session cookie.
+    pub portal_session_key_file: Option<String>,
+    pub portal_session_ttl: Duration,
     // Machines
     pub machine_image: String,
     pub machine_images: Vec<String>,
@@ -115,6 +121,12 @@ impl Config {
             multica_app_url: r.opt("FLEET_MULTICA_APP_URL"),
             portal_oidc_providers_file: r.opt("FLEET_PORTAL_OIDC_PROVIDERS_FILE"),
             portal_require_email_match: r.bool("FLEET_PORTAL_REQUIRE_EMAIL_MATCH", true)?,
+            portal_url: r
+                .opt("FLEET_PORTAL_URL")
+                .map(|u| u.trim_end_matches('/').to_string()),
+            portal_listen: r.string("FLEET_PORTAL_LISTEN", "0.0.0.0:8080"),
+            portal_session_key_file: r.opt("FLEET_PORTAL_SESSION_KEY_FILE"),
+            portal_session_ttl: r.duration("FLEET_PORTAL_SESSION_TTL", "8h")?,
             machine_images,
             machine_image,
             machine_kata_runtime_classes: r.list(
@@ -290,6 +302,8 @@ mod tests {
         let c = cfg(&[]).unwrap();
         assert_eq!(c.multica_server_url, "http://multica:8080");
         assert!(c.portal_require_email_match);
+        assert_eq!(c.portal_listen, "0.0.0.0:8080");
+        assert_eq!(c.portal_session_ttl, Duration::from_secs(8 * 3600));
         assert_eq!(c.machine_runtime_class, "kata-qemu");
         assert_eq!(c.machine_kata_runtime_classes, ["kata-qemu"]);
         assert_eq!(c.machine_images, [DEFAULT_MACHINE_IMAGE]);

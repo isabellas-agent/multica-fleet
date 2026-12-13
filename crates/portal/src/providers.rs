@@ -1,0 +1,205 @@
+//! OIDC providers file (`FLEET_PORTAL_OIDC_PROVIDERS_FILE`, plan main.typ L475–500).
+
+use std::collections::HashSet;
+use std::fmt;
+
+use serde::Deserialize;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    providers: Vec<Provider>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Provider {
+    /// Used in URLs: `/auth/<id>/login`, `/auth/<id>/callback`.
+    pub id: String,
+    pub display_name: String,
+    pub issuer: String,
+    #[serde(rename = "clientID")]
+    pub client_id: String,
+    pub client_secret_ref: SecretKeyRef,
+    #[serde(default = "default_scopes")]
+    pub scopes: Vec<String>,
+    #[serde(default)]
+    pub claims: Claims,
+    /// Who may log in at all. Empty `anyGroup` = everyone the provider authenticates.
+    #[serde(default)]
+    pub access: GroupRule,
+    /// Who is an admin. Empty `anyGroup` = nobody.
+    #[serde(default)]
+    pub admins: GroupRule,
+}
+
+/// Secret in the portal's namespace (`fleet-system`).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SecretKeyRef {
+    pub name: String,
+    pub key: String,
+}
+
+/// Names of the ID token / userinfo claims.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Claims {
+    pub subject: String,
+    pub email: String,
+    pub name: String,
+    pub groups: String,
+}
+
+impl Default for Claims {
+    fn default() -> Self {
+        Self {
+            subject: "sub".into(),
+            email: "email".into(),
+            name: "name".into(),
+            groups: "groups".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GroupRule {
+    #[serde(default)]
+    pub any_group: Vec<String>,
+}
+
+impl GroupRule {
+    pub fn matches(&self, groups: &[String]) -> bool {
+        self.any_group.iter().any(|g| groups.contains(g))
+    }
+}
+
+fn default_scopes() -> Vec<String> {
+    ["openid", "profile", "email"].map(String::from).to_vec()
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Invalid(pub String);
+
+impl fmt::Display for Invalid {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "OIDC providers file: {}", self.0)
+    }
+}
+
+impl std::error::Error for Invalid {}
+
+/// Parses and checks the providers file.
+pub fn parse(yaml: &str) -> Result<Vec<Provider>, Invalid> {
+    let file: File = serde_yaml::from_str(yaml).map_err(|e| Invalid(e.to_string()))?;
+    if file.providers.is_empty() {
+        return Err(Invalid("no providers".into()));
+    }
+    let mut ids = HashSet::new();
+    for p in &file.providers {
+        let id_ok = !p.id.is_empty()
+            && p.id.len() <= 32
+            && p.id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if !id_ok {
+            return Err(Invalid(format!(
+                "provider id {:?}: use 1–32 of a-z, 0-9, -",
+                p.id
+            )));
+        }
+        if !ids.insert(p.id.as_str()) {
+            return Err(Invalid(format!("provider id {:?} twice", p.id)));
+        }
+        if !p.issuer.starts_with("https://") && !p.issuer.starts_with("http://localhost") {
+            return Err(Invalid(format!("{}: issuer must be https", p.id)));
+        }
+        if !p.scopes.iter().any(|s| s == "openid") {
+            return Err(Invalid(format!("{}: scopes must contain openid", p.id)));
+        }
+        if p.client_id.is_empty() || p.client_secret_ref.name.is_empty() {
+            return Err(Invalid(format!(
+                "{}: clientID and clientSecretRef are required",
+                p.id
+            )));
+        }
+    }
+    Ok(file.providers)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PLAN_EXAMPLE: &str = r#"
+providers:
+  - id: kanidm
+    displayName: Kanidm
+    issuer: https://id.example/oauth2/openid/multica-fleet
+    clientID: multica-fleet
+    clientSecretRef: {name: portal-oidc-kanidm, key: client-secret}
+    scopes: [openid, profile, email, groups]
+    claims: {subject: sub, email: email, name: preferred_username, groups: groups}
+    access: {anyGroup: ["apps@id.example"]}
+    admins: {anyGroup: ["admins@id.example"]}
+  - id: entra
+    displayName: Microsoft
+    issuer: https://login.microsoftonline.com/<tenant-id>/v2.0
+    clientID: "<app id>"
+    clientSecretRef: {name: portal-oidc-entra, key: client-secret}
+    scopes: [openid, profile, email]
+    claims: {subject: oid, email: preferred_username, name: name, groups: roles}
+    access: {anyGroup: ["Multica.User"]}     # app roles, avoids the 200-group overage
+    admins: {anyGroup: ["Multica.Admin"]}
+"#;
+
+    #[test]
+    fn plan_example_parses() {
+        let ps = parse(PLAN_EXAMPLE).unwrap();
+        assert_eq!(ps.len(), 2);
+        assert_eq!(ps[0].claims.name, "preferred_username");
+        assert_eq!(ps[1].claims.subject, "oid");
+        assert_eq!(ps[1].client_secret_ref.name, "portal-oidc-entra");
+        assert!(ps[1].admins.matches(&["x".into(), "Multica.Admin".into()]));
+        assert!(!ps[1].access.matches(&["Multica.Admin".into()]));
+    }
+
+    #[test]
+    fn defaults() {
+        let ps = parse(
+            "providers: [{id: dex, displayName: Dex, issuer: 'https://dex', clientID: c, clientSecretRef: {name: s, key: k}}]",
+        )
+        .unwrap();
+        assert_eq!(ps[0].scopes, ["openid", "profile", "email"]);
+        assert_eq!(ps[0].claims, Claims::default());
+        assert!(ps[0].access.any_group.is_empty());
+        assert!(!ps[0].admins.matches(&["admins".into()]));
+    }
+
+    #[test]
+    fn rejects_bad_files() {
+        let one = |extra: &str| {
+            format!(
+                "providers: [{{id: a, displayName: A, issuer: 'https://i', clientID: c, clientSecretRef: {{name: s, key: k}}{extra}}}]"
+            )
+        };
+        assert!(parse("providers: []").is_err());
+        assert!(parse(&one(", scopes: [email]")).is_err());
+        assert!(parse(&one(", typo: 1")).is_err());
+        assert!(
+            parse(&one("").replace("id: a", "id: A/b"))
+                .unwrap_err()
+                .0
+                .contains("provider id")
+        );
+        assert!(parse(&one("").replace("https://i", "http://i")).is_err());
+        let twice = format!(
+            "{}\n  - {{id: a, displayName: A, issuer: 'https://i', clientID: c, clientSecretRef: {{name: s, key: k}}}}",
+            one("")
+                .replace("providers: [", "providers:\n  - ")
+                .trim_end_matches(']')
+        );
+        assert!(parse(&twice).unwrap_err().0.contains("twice"));
+    }
+}
