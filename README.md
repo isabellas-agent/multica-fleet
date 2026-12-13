@@ -10,7 +10,12 @@ agents, terminal. Machine profiles (image, VM, Docker, placement) are declarativ
 maintained by the admins. multica-fleet never speaks the daemon protocol — it manages pods, volumes,
 logins and settings.
 
-Built on top of the `multica-agent-runtime` image (MIT) by niki-on-github.
+The machine image (`images/machine`) is built here, by this repository's CI, from public base images (Ubuntu,
+Nix, Node, the Multica backend's static CLI/daemon) and the local `rootfs/`. There is no dependency on a
+prebuilt `multica-agent-runtime` image — nothing pulls, extends or runs one. The starting point for its
+design and a few copied rootfs scripts is
+[niki-on-github/multica-agent-runtime](https://github.com/niki-on-github/multica-agent-runtime) (MIT; see
+"License").
 
 - Plan: `plan/multica-fleet/main.typ` (Typst) + `plan/multica-fleet/multica-fleet-plan.pdf`, condensed in
   `PLAN-SUMMARY.md`
@@ -271,7 +276,8 @@ crates/controller     Account + Machine reconcilers (pure desired-object builder
 crates/portal         axum + askama + htmx portal (OIDC, machines, profiles read-only, tokens, agent environments, agents, admin, terminal, audit)
 crates/fleet-agent    in-pod server: health, status, drain, disk, terminal (PTY/WS), file upload
 charts/multica-fleet  Helm chart: CRDs, controller, portal, values
-images/machine        machine image (Dockerfile, rootfs, licenses) — forked from multica-agent-runtime
+images/machine        machine image (Dockerfile, rootfs, licenses) — built here; rootfs scripts partly from
+                      niki-on-github/multica-agent-runtime (MIT)
 images/controller     controller image
 images/portal         portal image
 spike                 P0 cluster spike: two throwaway machines, no CRDs
@@ -283,4 +289,6 @@ plan/multica-fleet    plan (Typst source, PDF)
 Repository code is MIT (`LICENSE`). The machine image redistributes the Multica CLI/daemon binary; its
 license (Apache-2.0 with additional conditions) is shipped in the image at
 `/usr/share/doc/multica/LICENSE` and in `images/machine/licenses/MULTICA-LICENSE`. Vendored browser
-assets (htmx, xterm.js) keep their licenses (`crates/portal/static/xterm.LICENSE`).
+assets (htmx, xterm.js) keep their licenses (`crates/portal/static/xterm.LICENSE`). A few machine-image
+rootfs files are copied from `niki-on-github/multica-agent-runtime` (MIT, © niki-on-github) and stay under
+that license; everything else in the image is built from public base images.
