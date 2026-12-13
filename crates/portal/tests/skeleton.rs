@@ -118,7 +118,7 @@ async fn home_needs_a_valid_session() {
     let k = common::kube(vec![common::account("bob-1", issuer, "sub-2", "u2")]).await;
     let (r, _) = send_to(app_with(&k.uri()), get("/", Some(&session_cookie(&s)))).await;
     assert_eq!(r.headers()[header::LOCATION], "/account");
-    assert!(body.contains("alice@example.org"));
+    assert!(body.contains("Alice") && body.contains("No machines yet"));
     assert!(body.contains(&format!(r#"{{"X-CSRF-Token": "{}"}}"#, s.csrf)));
 
     // expired on the server side even if the browser still sends it

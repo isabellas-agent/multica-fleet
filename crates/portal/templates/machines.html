@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Machines · multica-fleet{% endblock %}
+{% block nav %}{% include "_nav.html" %}{% endblock %}
+{% block content %}
+<div class="bar">
+  <h1>Machines</h1>
+  {% if can_create %}<a class="button" href="/machines/new">New machine</a>
+  {% else %}<span class="hint">Limit of {{ max_machines }} machines reached</span>{% endif %}
+</div>
+<table class="machines">
+  <thead><tr><th>Machine</th><th>Phase</th><th>Node</th><th>Tasks</th><th>Resources</th><th>Pending changes</th><th></th></tr></thead>
+  <tbody hx-ext="sse" sse-connect="/machines/stream" sse-swap="machines">
+{% include "_machines_rows.html" %}
+  </tbody>
+</table>
+{% endblock %}

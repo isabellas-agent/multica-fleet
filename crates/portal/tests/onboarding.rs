@@ -130,9 +130,9 @@ async fn new_user_links_key_and_gets_an_account() {
     assert_eq!(applied.len(), 2, "{applied:?}");
     let (secret_path, secret) = &applied[0];
     let (account_path, account) = &applied[1];
-    assert!(secret_path.starts_with("/api/v1/namespaces/fleet-system/secrets/key-alice-"));
+    assert!(secret_path.starts_with("PATCH /api/v1/namespaces/fleet-system/secrets/key-alice-"));
     assert_eq!(secret["data"]["token"], json!("bXVsX2dvb2Rfa2V5XzEyMw==")); // base64(KEY)
-    assert!(account_path.starts_with(&format!("{}/alice-", common::ACCOUNTS)));
+    assert!(account_path.starts_with(&format!("PATCH {}/alice-", common::ACCOUNTS)));
     assert_eq!(account["spec"]["owner"]["issuer"], json!(ISSUER));
     assert_eq!(account["spec"]["owner"]["subject"], json!("sub-1"));
     assert_eq!(account["spec"]["multica"]["userID"], json!("mu-1"));

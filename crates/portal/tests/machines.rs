@@ -1,0 +1,256 @@
+//! Machines page: list, create, edit, actions, live stream.
+
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use axum::response::IntoResponse;
+use axum_extra::extract::PrivateCookieJar;
+use http_body_util::BodyExt;
+use portal::session::{self, CookieConfig, Session};
+use portal::{Portal, providers, router};
+use serde_json::json;
+use tower::ServiceExt;
+
+mod common;
+
+const ISSUER: &str = "https://id.example/oauth2/openid/fleet";
+
+fn cookie_cfg() -> CookieConfig {
+    CookieConfig {
+        key: session::key_from_bytes(&[5; 64]).unwrap(),
+        secure: true,
+        ttl: Duration::from_secs(3600),
+    }
+}
+
+fn app(kube: &str) -> axum::Router {
+    let providers = format!(
+        "providers: [{{id: kanidm, displayName: Kanidm, issuer: '{ISSUER}', clientID: c, clientSecretRef: {{name: s, key: k}}}}]"
+    );
+    router(Portal {
+        config: api::Config::from_vars([
+            ("FLEET_MULTICA_SERVER_URL", "http://multica"),
+            ("FLEET_DEFAULT_MAX_MACHINES_PER_USER", "2"),
+        ])
+        .unwrap(),
+        providers: providers::parse(&providers).unwrap(),
+        cookie: cookie_cfg(),
+        oidc: portal::oidc::Oidc::new("https://portal.test", Default::default()),
+        kube: portal::test_kube_client(kube),
+        http: reqwest::Client::new(),
+    })
+}
+
+fn alice() -> Session {
+    Session::new(
+        "kanidm",
+        "sub-1",
+        "a@x",
+        "Alice",
+        false,
+        Duration::from_secs(600),
+    )
+}
+
+fn cookie(s: &Session) -> String {
+    let cfg = cookie_cfg();
+    let r = (
+        session::store(PrivateCookieJar::new(cfg.key.clone()), &cfg, s),
+        (),
+    )
+        .into_response();
+    let set = r.headers()[header::SET_COOKIE].to_str().unwrap();
+    set.split(';').next().unwrap().to_string()
+}
+
+async fn kube(machines: Vec<serde_json::Value>) -> wiremock::MockServer {
+    common::kube_with(
+        vec![common::account("alice-1", ISSUER, "sub-1", "u1")],
+        machines,
+    )
+    .await
+}
+
+async fn call(app: axum::Router, req: Request<Body>) -> (StatusCode, Option<String>, String) {
+    let r = app.oneshot(req).await.unwrap();
+    let st = r.status();
+    let loc = r
+        .headers()
+        .get(header::LOCATION)
+        .map(|l| l.to_str().unwrap().to_string());
+    let body = r.into_body().collect().await.unwrap().to_bytes();
+    (st, loc, String::from_utf8_lossy(&body).into_owned())
+}
+
+fn get(uri: &str, s: &Session) -> Request<Body> {
+    Request::get(uri)
+        .header(header::COOKIE, cookie(s))
+        .body(Body::empty())
+        .unwrap()
+}
+
+fn post(uri: &str, s: &Session, form: &str) -> Request<Body> {
+    Request::post(uri)
+        .header(header::COOKIE, cookie(s))
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(format!("csrf={}&{form}", s.csrf)))
+        .unwrap()
+}
+
+const FORM: &str = "display_name=Web&profile=default&clis=claude%2C+codex&max_concurrent_tasks=2&cpu_limit=4&memory_limit=&data_size=200Gi&policy=whenIdle";
+
+#[tokio::test]
+async fn list_shows_rows_and_actions() {
+    let k = kube(vec![
+        common::machine("web", "Online", false, &[]),
+        common::machine("gpu", "UpdatePending", true, &["image"]),
+    ])
+    .await;
+    let s = alice();
+    let (st, _, body) = call(app(&k.uri()), get("/", &s)).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(body.contains("web box") && body.contains("phase-Online"));
+    assert!(body.contains(r#"action="/machines/gpu/resume""#));
+    assert!(body.contains(r#"action="/machines/web/pause""#));
+    assert!(body.contains(r#"action="/machines/gpu/apply-now""#));
+    assert!(!body.contains(r#"action="/machines/web/apply-now""#));
+    assert!(body.contains(r#"sse-connect="/machines/stream""#));
+    // limit 2 reached
+    assert!(body.contains("Limit of 2 machines reached"));
+
+    let (st, _, rows) = call(app(&k.uri()), get("/machines/rows", &s)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(rows.trim_start().starts_with("<tr>"));
+}
+
+#[tokio::test]
+async fn create_validates_and_applies() {
+    let k = kube(vec![common::machine("web", "Online", false, &[])]).await;
+    let s = alice();
+    let (st, _, body) = call(app(&k.uri()), get("/machines/new", &s)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        body.contains(r#"<option value="default" selected>"#),
+        "{body}"
+    );
+
+    let (st, _, body) = call(
+        app(&k.uri()),
+        post("/machines/new", &s, &format!("name=Bad_Name&{FORM}")),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.contains("Name:"));
+    let (st, _, body) = call(
+        app(&k.uri()),
+        post("/machines/new", &s, &format!("name=web&{FORM}")),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.contains("exists already"));
+    assert!(common::applied(&k).await.is_empty());
+
+    let (st, loc, _) = call(
+        app(&k.uri()),
+        post("/machines/new", &s, &format!("name=dev&{FORM}")),
+    )
+    .await;
+    assert_eq!((st, loc.as_deref()), (StatusCode::SEE_OTHER, Some("/")));
+    let applied = common::applied(&k).await;
+    let (p, m) = &applied[0];
+    assert_eq!(
+        p,
+        &format!("PATCH {}/fleet-alice-1/machines/dev", common::NS_API)
+    );
+    assert_eq!(m["spec"]["clis"], json!(["claude", "codex"]));
+    assert_eq!(m["spec"]["storage"], json!({"data": "200Gi"}));
+    assert_eq!(m["spec"]["resources"], json!({"cpuLimit": "4"}));
+
+    // bad CSRF
+    let req = Request::post("/machines/new")
+        .header(header::COOKIE, cookie(&s))
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(format!("csrf=x&name=x2&{FORM}")))
+        .unwrap();
+    assert_eq!(call(app(&k.uri()), req).await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn limit_blocks_create() {
+    let k = kube(vec![
+        common::machine("a", "Online", false, &[]),
+        common::machine("b", "Online", false, &[]),
+    ])
+    .await;
+    let s = alice();
+    let (st, _, body) = call(
+        app(&k.uri()),
+        post("/machines/new", &s, &format!("name=c&{FORM}")),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.contains("machine limit"));
+}
+
+#[tokio::test]
+async fn edit_and_actions() {
+    let k = kube(vec![common::machine(
+        "web",
+        "UpdatePending",
+        true,
+        &["image"],
+    )])
+    .await;
+    let s = alice();
+    let (st, _, body) = call(app(&k.uri()), get("/machines/web/edit", &s)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(body.contains(r#"value="web box""#));
+    assert_eq!(
+        call(app(&k.uri()), get("/machines/nope/edit", &s)).await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    call(app(&k.uri()), post("/machines/web/edit", &s, FORM)).await;
+    call(app(&k.uri()), post("/machines/web/resume", &s, "")).await;
+    call(app(&k.uri()), post("/machines/web/apply-now", &s, "")).await;
+    let (st, _, body) = call(app(&k.uri()), get("/machines/web/delete", &s)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(body.contains("Volumes are kept"));
+    call(app(&k.uri()), post("/machines/web/delete", &s, "")).await;
+
+    let applied = common::applied(&k).await;
+    let ops: Vec<_> = applied
+        .iter()
+        .map(|(p, _)| p.split(' ').next().unwrap())
+        .collect();
+    assert_eq!(ops, ["PATCH", "PATCH", "PATCH", "DELETE"]);
+    // edit keeps paused from the current object
+    assert_eq!(applied[0].1["spec"]["paused"], json!(true));
+    assert_eq!(applied[1].1, json!({"spec": {"paused": false}}));
+    assert_eq!(
+        applied[2].1,
+        json!({"metadata": {"annotations": {"fleet.niki-on-github.github.io/apply-now": "true"}}})
+    );
+}
+
+#[tokio::test]
+async fn stream_sends_rows() {
+    let k = kube(vec![common::machine("web", "Starting", false, &[])]).await;
+    let s = alice();
+    let r = app(&k.uri())
+        .oneshot(get("/machines/stream", &s))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.headers()[header::CONTENT_TYPE], "text/event-stream");
+    let mut body = r.into_body();
+    let frame = tokio::time::timeout(Duration::from_secs(5), body.frame())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let text = String::from_utf8_lossy(frame.data_ref().unwrap()).into_owned();
+    assert!(text.starts_with("event: machines\n"), "{text}");
+    assert!(text.contains("phase-Starting"));
+}

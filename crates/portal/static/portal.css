@@ -18,3 +18,14 @@ input { font: inherit; padding: .45rem .6rem; border-radius: .375rem; border: 1p
 header nav a { color: inherit; }
 dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; }
 dd { margin: 0; }
+.bar { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+table.machines { width: 100%; border-collapse: collapse; }
+.machines th, .machines td { text-align: left; padding: .5rem; border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent); vertical-align: top; }
+.actions { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; }
+.actions form { margin: 0; }
+button.secondary { background: transparent; color: inherit; border-color: color-mix(in srgb, currentColor 30%, transparent); padding: .25rem .6rem; }
+.danger { color: #b3261e; }
+button.danger { background: #b3261e; border-color: #b3261e; color: white; }
+.tag { font-size: .8em; padding: .1rem .4rem; border-radius: .25rem; background: color-mix(in srgb, var(--accent) 15%, transparent); }
+.phase-Online { color: #1e7a3a; } .phase-Failed { color: #b3261e; } .phase-Paused { opacity: .7; }
+select { font: inherit; padding: .4rem; }

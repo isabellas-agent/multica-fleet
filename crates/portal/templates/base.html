@@ -7,6 +7,7 @@
   <title>{% block title %}multica-fleet{% endblock %}</title>
   <link rel="stylesheet" href="/static/portal.css">
   <script src="/static/htmx.min.js" defer></script>
+  <script src="/static/htmx-sse.min.js" defer></script>
 </head>
 <body{% if let Some(csrf) = csrf %} hx-headers='{"X-CSRF-Token": "{{ csrf }}"}'{% endif %}>
   <header>

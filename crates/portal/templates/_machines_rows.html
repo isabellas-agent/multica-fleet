@@ -1,0 +1,26 @@
+{% for r in rows %}
+<tr>
+  <td><strong>{{ r.display_name }}</strong><br><code>{{ r.name }}</code></td>
+  <td><span class="phase phase-{{ r.phase }}">{{ r.phase }}</span>{% if let Some(p) = r.problem %}<br><small class="error">{{ p }}</small>{% endif %}</td>
+  <td>{{ r.node }}</td>
+  <td>{{ r.tasks }}</td>
+  <td>{{ r.resources }}</td>
+  <td>{% for c in r.pending %}<span class="tag">{{ c }}</span> {% endfor %}</td>
+  <td class="actions">
+    <a href="/machines/{{ r.name }}/edit">Edit</a>
+    <form method="post" action="/machines/{{ r.name }}/{% if r.paused %}resume{% else %}pause{% endif %}">
+      <input type="hidden" name="csrf" value="{{ token }}">
+      <button type="submit" class="secondary">{% if r.paused %}Resume{% else %}Pause{% endif %}</button>
+    </form>
+    {% if !r.pending.is_empty() %}
+    <form method="post" action="/machines/{{ r.name }}/apply-now">
+      <input type="hidden" name="csrf" value="{{ token }}">
+      <button type="submit" class="secondary" title="Drain running tasks and restart now">Apply now</button>
+    </form>
+    {% endif %}
+    <a href="/machines/{{ r.name }}/delete" class="danger">Delete</a>
+  </td>
+</tr>
+{% else %}
+<tr><td colspan="7" class="hint">No machines yet.</td></tr>
+{% endfor %}

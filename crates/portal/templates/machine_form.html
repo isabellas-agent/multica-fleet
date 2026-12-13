@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}{% if editing %}Edit {{ form.name }}{% else %}New machine{% endif %} · multica-fleet{% endblock %}
+{% block nav %}{% include "_nav.html" %}{% endblock %}
+{% block content %}
+<h1>{% if editing %}Edit <code>{{ form.name }}</code>{% else %}New machine{% endif %}</h1>
+{% if let Some(e) = error %}<p class="error" role="alert">{{ e }}</p>{% endif %}
+<form method="post" action="{% if editing %}/machines/{{ form.name }}/edit{% else %}/machines/new{% endif %}" class="stack">
+  <input type="hidden" name="csrf" value="{{ user.csrf }}">
+  {% if !editing %}
+  <label>Name <small class="hint">lowercase, used in Kubernetes; cannot be changed</small>
+    <input name="name" value="{{ form.name }}" required maxlength="30" pattern="[a-z]([a-z0-9-]*[a-z0-9])?">
+  </label>
+  {% endif %}
+  <label>Display name <small class="hint">runtime name in Multica</small>
+    <input name="display_name" value="{{ form.display_name }}" required maxlength="64">
+  </label>
+  <label>Profile
+    <select name="profile">
+      {% for p in profiles %}<option value="{{ p }}"{% if *p == form.profile %} selected{% endif %}>{{ p }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>CLIs <small class="hint">comma-separated; empty = all CLIs of the image</small>
+    <input name="clis" value="{{ form.clis }}" placeholder="claude, codex">
+  </label>
+  <label>Parallel tasks <small class="hint">empty = installation default</small>
+    <input name="max_concurrent_tasks" value="{{ form.max_concurrent_tasks }}" inputmode="numeric">
+  </label>
+  <label>CPU limit <input name="cpu_limit" value="{{ form.cpu_limit }}" placeholder="{{ default_cpu }}"></label>
+  <label>Memory limit <input name="memory_limit" value="{{ form.memory_limit }}" placeholder="{{ default_memory }}"></label>
+  <label>Data volume <small class="hint">can grow later, not shrink</small>
+    <input name="data_size" value="{{ form.data_size }}" placeholder="{{ default_data }}">
+  </label>
+  <label>Updates that need a restart
+    <select name="policy">
+      <option value="whenIdle"{% if form.policy != "now" %} selected{% endif %}>when no task runs</option>
+      <option value="now"{% if form.policy == "now" %} selected{% endif %}>right away (running tasks are drained)</option>
+    </select>
+  </label>
+  <div><button type="submit">{% if editing %}Save{% else %}Create{% endif %}</button> <a href="/">Cancel</a></div>
+</form>
+{% endblock %}

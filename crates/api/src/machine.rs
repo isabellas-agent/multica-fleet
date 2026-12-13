@@ -102,6 +102,10 @@ pub struct UpdateSettings {
     pub policy: UpdatePolicy,
 }
 
+/// Annotation set by the portal's "apply now": the pending update is applied like policy `now`
+/// once; the controller removes it after applying (or when nothing is pending).
+pub const APPLY_NOW_ANNOTATION: &str = "fleet.niki-on-github.github.io/apply-now";
+
 /// When a change that needs a new pod is applied.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

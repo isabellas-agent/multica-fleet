@@ -2492,6 +2492,7 @@ dependencies = [
  "axum",
  "axum-extra",
  "base64 0.22.1",
+ "futures-util",
  "getrandom 0.4.4",
  "http-body-util",
  "k8s-openapi",

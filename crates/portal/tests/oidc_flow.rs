@@ -207,7 +207,7 @@ async fn login_flow_creates_a_session() {
     let (st, _, body) = send(&app, get("/", &session_cookie)).await;
     assert_eq!(st, StatusCode::OK);
     assert!(
-        body.contains("alice@example.org") && body.contains("(admin)"),
+        body.contains("Alice") && body.contains("(admin)") && body.contains("No machines yet"),
         "{body}"
     );
 }

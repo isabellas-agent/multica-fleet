@@ -2,6 +2,7 @@
 //! Server-rendered with askama + htmx; writes CRs and Secrets, never pods.
 
 pub mod account;
+pub mod machines;
 pub mod oidc;
 pub mod providers;
 pub mod session;
@@ -70,7 +71,6 @@ impl FromRef<AppState> for CookieConfig {
 pub fn router(portal: Portal) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
-        .route("/", get(home))
         .route("/login", get(login))
         .route("/logout", post(logout))
         .route("/account", get(account_page))
@@ -78,7 +78,9 @@ pub fn router(portal: Portal) -> Router {
         .route("/auth/{provider}/login", get(auth_login))
         .route("/auth/{provider}/callback", get(auth_callback))
         .route("/static/htmx.min.js", get(htmx))
+        .route("/static/htmx-sse.min.js", get(htmx_sse))
         .route("/static/portal.css", get(css))
+        .merge(machines::routes())
         .layer(middleware::map_response(security_headers))
         .with_state(AppState(Arc::new(portal)))
 }
@@ -119,24 +121,6 @@ struct LoginPage<'a> {
     csrf: Option<String>,
     providers: &'a [Provider],
     error: Option<String>,
-}
-
-#[derive(Template)]
-#[template(path = "home.html")]
-struct HomePage {
-    csrf: Option<String>,
-    user: Session,
-}
-
-async fn home(State(st): State<AppState>, User(user): User) -> Result<Response, AppError> {
-    if st.0.account_of(&user).await?.is_none() {
-        return Ok(Redirect::to("/account").into_response());
-    }
-    Ok(page(HomePage {
-        csrf: Some(user.csrf.clone()),
-        user,
-    })?
-    .into_response())
 }
 
 #[derive(Template)]
@@ -450,6 +434,7 @@ async fn logout(
 
 const HTMX: &[u8] = include_bytes!("../static/htmx.min.js");
 const CSS: &[u8] = include_bytes!("../static/portal.css");
+const HTMX_SSE: &[u8] = include_bytes!("../static/htmx-sse.min.js");
 
 fn asset(body: &'static [u8], ty: &'static str) -> Response {
     (
@@ -464,6 +449,10 @@ fn asset(body: &'static [u8], ty: &'static str) -> Response {
 
 async fn htmx() -> Response {
     asset(HTMX, "text/javascript")
+}
+
+async fn htmx_sse() -> Response {
+    asset(HTMX_SSE, "text/javascript")
 }
 
 async fn css() -> Response {

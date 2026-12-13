@@ -23,7 +23,79 @@ pub fn account(name: &str, issuer: &str, subject: &str, multica_user: &str) -> V
 /// Mock API server answering `GET accounts` with `items` (label selectors are not evaluated) and
 /// accepting server-side applies of Secrets and Accounts.
 pub async fn kube(items: Vec<Value>) -> MockServer {
+    kube_with(items, vec![]).await
+}
+
+pub const NS_API: &str = "/apis/fleet.niki-on-github.github.io/v1alpha1/namespaces";
+
+pub fn machine(name: &str, phase: &str, paused: bool, pending: &[&str]) -> Value {
+    json!({
+        "apiVersion": "fleet.niki-on-github.github.io/v1alpha1", "kind": "Machine",
+        "metadata": {"name": name},
+        "spec": {"displayName": format!("{name} box"), "profile": "default", "paused": paused},
+        "status": {"phase": phase, "node": "n1", "activeTasks": 1, "pendingChanges": pending}
+    })
+}
+
+fn list(kind: &str, items: Vec<Value>) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_json(json!({
+        "apiVersion": "fleet.niki-on-github.github.io/v1alpha1",
+        "kind": kind, "metadata": {}, "items": items,
+    }))
+}
+
+/// Like `kube`, plus `machines` in every account namespace, one shared profile `default`
+/// (in `fleet-system`), and accepted Machine applies, merge patches and deletes.
+pub async fn kube_with(items: Vec<Value>, machines: Vec<Value>) -> MockServer {
     let s = MockServer::start().await;
+    let one = format!("^{NS_API}/fleet-[a-z0-9-]+/machines/([a-z0-9-]+)$");
+    Mock::given(method("GET"))
+        .and(path_regex(format!("^{NS_API}/fleet-[a-z0-9-]+/machines$")))
+        .respond_with(list("MachineList", machines.clone()))
+        .mount(&s)
+        .await;
+    for m in &machines {
+        let name = m["metadata"]["name"].as_str().unwrap().to_string();
+        Mock::given(method("GET"))
+            .and(path_regex(format!(
+                "^{NS_API}/fleet-[a-z0-9-]+/machines/{name}$"
+            )))
+            .respond_with(ResponseTemplate::new(200).set_body_json(m.clone()))
+            .mount(&s)
+            .await;
+    }
+    Mock::given(method("GET"))
+        .and(path_regex(one.clone()))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+            "kind": "Status", "apiVersion": "v1", "status": "Failure",
+            "reason": "NotFound", "code": 404, "message": "not found"
+        })))
+        .mount(&s)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(format!("{NS_API}/fleet-system/machineprofiles")))
+        .respond_with(list(
+            "MachineProfileList",
+            vec![json!({
+                "apiVersion": "fleet.niki-on-github.github.io/v1alpha1", "kind": "MachineProfile",
+                "metadata": {"name": "default", "namespace": "fleet-system"},
+                "spec": {"image": "img:1"}
+            })],
+        ))
+        .mount(&s)
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex(format!(
+            "^{NS_API}/fleet-[a-z0-9-]+/machineprofiles$"
+        )))
+        .respond_with(list("MachineProfileList", vec![]))
+        .mount(&s)
+        .await;
+    Mock::given(wiremock::matchers::any())
+        .and(path_regex(one))
+        .respond_with(ResponseTemplate::new(200).set_body_json(machine("x", "Pending", false, &[])))
+        .mount(&s)
+        .await;
     Mock::given(method("GET"))
         .and(path(ACCOUNTS))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
@@ -53,12 +125,10 @@ pub async fn applied(s: &MockServer) -> Vec<(String, Value)> {
         .await
         .unwrap_or_default()
         .into_iter()
-        .filter(|r| r.method.as_str() == "PATCH")
+        .filter(|r| matches!(r.method.as_str(), "PATCH" | "DELETE"))
         .map(|r| {
-            (
-                r.url.path().to_string(),
-                serde_json::from_slice(&r.body).unwrap(),
-            )
+            let body = serde_json::from_slice(&r.body).unwrap_or(Value::Null);
+            (format!("{} {}", r.method, r.url.path()), body)
         })
         .collect()
 }

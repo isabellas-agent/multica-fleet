@@ -447,10 +447,17 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
         slot_free,
         now,
     );
+    let apply_now = machine
+        .annotations()
+        .contains_key(api::machine::APPLY_NOW_ANNOTATION);
     let wanted = Wanted {
         hash: objs.hash.clone(),
         paused: machine.spec.paused,
-        policy: machine.spec.update.clone().unwrap_or_default().policy,
+        policy: if apply_now {
+            api::UpdatePolicy::Now
+        } else {
+            machine.spec.update.clone().unwrap_or_default().policy
+        },
         update_wait: cfg.machine_update_wait,
         start_timeout: cfg.machine_start_timeout,
     };
@@ -478,6 +485,13 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
     if applied {
         sts_api
             .patch(&name, &ssa(), &Patch::Apply(&objs.statefulset))
+            .await?;
+    }
+    // "apply now" is one-shot: done, or nothing to apply.
+    if apply_now && (applied || !plan.pending) {
+        let body = json!({"metadata": {"annotations": {api::machine::APPLY_NOW_ANNOTATION: null}}});
+        Api::<Machine>::namespaced(ctx.client.clone(), &ns)
+            .patch(&name, &PatchParams::default(), &Patch::Merge(&body))
             .await?;
     }
 

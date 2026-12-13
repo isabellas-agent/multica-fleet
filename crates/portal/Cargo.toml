@@ -15,6 +15,7 @@ api.workspace = true
 askama = "0.16.1"
 axum = "0.8.9"
 axum-extra = { version = "0.12.6", features = ["cookie-private"] }
+futures-util = "0.3.34"
 getrandom = "0.4.4"
 openidconnect = { version = "4.1.0", default-features = false }
 serde.workspace = true

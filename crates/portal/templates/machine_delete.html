@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Delete {{ name }} · multica-fleet{% endblock %}
+{% block nav %}{% include "_nav.html" %}{% endblock %}
+{% block content %}
+<h1>Delete <code>{{ name }}</code>?</h1>
+<p>Running tasks are drained first. The machine's runtimes are removed from Multica; this fails while agents
+are still assigned to them. Volumes are {% if keep_volumes %}kept{% else %}deleted{% endif %}.</p>
+<form method="post" action="/machines/{{ name }}/delete">
+  <input type="hidden" name="csrf" value="{{ user.csrf }}">
+  <button type="submit" class="danger">Delete machine</button> <a href="/">Cancel</a>
+</form>
+{% endblock %}
