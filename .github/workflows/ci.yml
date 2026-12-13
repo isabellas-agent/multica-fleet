@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# Bump to drop the GHA build cache: buildkit's `type=gha` records point at blob
+# URLs that expire after 10 minutes, so a record whose export was interrupted
+# stays broken and every later build fails on it while importing the cache.
+env:
+  CACHE_VERSION: v2
+
 jobs:
   rust:
     runs-on: ubuntu-latest
@@ -35,6 +41,7 @@ jobs:
   images:
     needs: [rust]
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
@@ -61,7 +68,15 @@ jobs:
           tags: |
             type=sha,format=short
             type=raw,value=main,enable=${{ github.ref == 'refs/heads/main' }}
-      - uses: docker/build-push-action@v7
+      - id: build
+        uses: docker/build-push-action@v7
+        # Never fail the run on the first attempt: the GHA cache hands buildkit
+        # pre-signed blob URLs that expire after 10 minutes, and a slow or
+        # retried layer download outlives them ("failed to compute cache key:
+        # … 403 AuthenticationFailed: Signature not valid in the specified time
+        # frame"). The step below then builds the same image without the cache
+        # import, which cannot fail that way.
+        continue-on-error: true
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
@@ -69,5 +84,18 @@ jobs:
           push: ${{ github.event_name == 'push' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=${{ matrix.name }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+          cache-from: type=gha,scope=${{ matrix.name }}-${{ env.CACHE_VERSION }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}-${{ env.CACHE_VERSION }}
+      # Cold build: slower, but it also replaces the broken cache entry with a
+      # freshly exported one, so the builds after it are fast again.
+      - name: Build without the imported cache (retry)
+        if: steps.build.outcome == 'failure'
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          build-contexts: ${{ matrix.contexts }}
+          push: ${{ github.event_name == 'push' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}-${{ env.CACHE_VERSION }}
