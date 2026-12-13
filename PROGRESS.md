@@ -1,6 +1,6 @@
 # multica-fleet progress
 
-**Next: P3i** · Rules: `AGENTS.md` · Plan: `PLAN-SUMMARY.md` (line refs into `plan/multica-fleet/main.typ`)
+**Next: P4** (split it first; see plan) — P3 needs a human cluster run · Rules: `AGENTS.md` · Plan: `PLAN-SUMMARY.md` (line refs into `plan/multica-fleet/main.typ`)
 
 | Step | What | Status | Notes |
 |------|------|--------|-------|
@@ -33,19 +33,18 @@
 | P3g | agents page through the Multica API (create/edit, env profile, runtime sharing) (L430–431, L840–849) | done | `portal::agents` (`/agents?ws=`, nav). Key read from the account's key Secret in fleet-system. Only runtimes in the account's `Machine.status.runtimes` and agents on them are shown/changed (checked server-side before every write). Env profile = `AGENT_ENV_PROFILE` in custom env (other vars kept). Sharing: visibility private/public + `shared_with` member ids (free text; no member picker — Multica members API not in the plan list). Errors come back as `?error=` on redirect |
 | P3h1 | admin page: all accounts (limits, shell on/off), all machines (pause/resume/delete), audit log (L433, L516–526) | done | `portal::admin` (`/admin`, nav link for admins only; every route checks `session.admin`). Account settings = merge patch `spec.limits.maxMachines` / `spec.shell.enabled` (null = default), separate from the portal's SSA fields. Machine actions only in `fleet-*` namespaces. Audit log = last 200 events from `FLEET_PORTAL_AUDIT_DIR`; admin actions audited (`admin.account`, `admin.machine.*`). Admins get no terminal into other accounts (terminal only resolves the admin's own account) |
 | P3h2 | admin: shared profiles (create/edit, admin-only fields), capacity per node | done | `/admin/profiles/new`, `/admin/profiles/{n}/edit|delete` (fleet-system; `api::profile::validate(shared=true)`: any image, runtime class, node selector; Docker needs a Kata class); delete refused (409) while any machine uses the name. Capacity = per Node: machines on it (`status.node`), sum of machine CPU/memory requests (or defaults) vs allocatable. Portal RBAC needs `nodes` list (P3i) |
-| P3i | chart + image: portal Deployment, RBAC (Secrets in fleet-system, CRDs), Service/Ingress, OIDC secrets; `images/portal/Dockerfile`, CI | todo | |
+| P3i | chart + image: portal Deployment, RBAC (Secrets in fleet-system, CRDs), Service/Ingress, OIDC secrets; `images/portal/Dockerfile`, CI | done | `templates/portal.yaml`: SA; ClusterRole CRDs + `nodes` get/list; Role Secrets in release ns only; providers ConfigMap from `portal.providers`; session key Secret generated once (`lookup`, keep); audit PVC (keep; Recreate strategy); Deployment (read-only rootfs, nonroot, mounts providers/session key/agent key/audit); Service; optional Ingress (host from `portal.url`). Required values: `portal.url`, `portal.providers`. Chart must be installed in `fleet-system` (hardcoded `SYSTEM_NAMESPACE`). Image built locally (68.5 MB distroless); CI matrix builds `multica-fleet-portal` |
 | P4/P5 | policies, ops, migration | later | |
 
 ## Resume notes (overwrite each run, ≤10 lines)
 
-- Toolchain: rust 1.99 via nix works in agent runtime (`nix shell nixpkgs#cargo ...`, see AGENTS.md).
-- Verified: daemon `MULTICA_GC_*` parse Go-style durations; `MULTICA_<CLI>_PATH` to a missing absolute path disables a CLI (agents_probe.go).
-- Multica API source: `git clone --depth 1 --branch v0.15.0 --filter=blob:none --sparse https://github.com/multica-ai/multica` + `git sparse-checkout set server/internal/handler server/cmd/server` (routes in `cmd/server/router.go`).
-- fleet-agent token: Secret `<machine>-fleet-agent` (key `token`) mounted at `/etc/fleet-agent`; created once by the Machine loop.
-- Machine loop: drain + apply in the same round; fleet-agent URL `http://<m>-0.<m>.<ns>.svc:8443`; `Ctx` (client, config, http) lives in `controller/src/lib.rs`.
-- Drain assumption to confirm in spike 3a: after `POST /shutdown` the daemon finishes running tasks while the pod is terminating (grace = drain timeout).
-- Source of the machine image: `https://github.com/niki-on-github/multica-agent-runtime` (MIT),
-  clone shallow outside the repo when needed.
+- Toolchain: `../rs.sh` = `nix shell nixpkgs#cargo … -c`; helm via `nix shell nixpkgs#kubernetes-helm`.
+- Portal tests use wiremock for the kube API (`crates/portal/tests/common`), Multica, fleet-agent and an OIDC provider; no cluster needed.
+- fleet-agent token = `api::agent_token(key, ns, machine)`; key Secret `<release>-agent-key` (controller + portal).
+- Portal writes Secrets only in fleet-system; controller copies `…/copy=true` ones into `fleet-<acc>` (tokens, env profiles).
+- Drain assumption to confirm in spike 3a: after `POST /shutdown` the daemon finishes running tasks while the pod is terminating.
+- Nothing ran on a cluster yet: spike (`spike/CHECKLIST.md`) and a first install of chart + portal are the next human steps.
+- Source of the machine image: `https://github.com/niki-on-github/multica-agent-runtime` (MIT), clone shallow outside the repo when needed.
 
 ## Spike results (filled in by a human)
 

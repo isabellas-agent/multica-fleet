@@ -42,6 +42,7 @@ jobs:
       matrix:
         include:
           - {name: multica-fleet-controller, context: ., file: images/controller/Dockerfile, contexts: ""}
+          - {name: multica-fleet-portal, context: ., file: images/portal/Dockerfile, contexts: ""}
           - {name: multica-fleet-machine, context: images/machine, file: images/machine/Dockerfile, contexts: "fleet=."}
     steps:
       - uses: actions/checkout@v4

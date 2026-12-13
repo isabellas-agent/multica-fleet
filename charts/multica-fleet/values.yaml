@@ -7,6 +7,39 @@ multica:
 
 portal:
   requireEmailMatch: true  # FLEET_PORTAL_REQUIRE_EMAIL_MATCH
+  url: ""                  # FLEET_PORTAL_URL (required): public URL, e.g. https://fleet.example
+  sessionTTL: 8h           # FLEET_PORTAL_SESSION_TTL
+  # OIDC providers (plan: OIDC in the portal). clientSecretRef = Secret in the release namespace.
+  providers: []
+  #  - id: kanidm
+  #    displayName: Kanidm
+  #    issuer: https://id.example/oauth2/openid/multica-fleet
+  #    clientID: multica-fleet
+  #    clientSecretRef: {name: portal-oidc-kanidm, key: client-secret}
+  #    scopes: [openid, profile, email, groups]
+  #    claims: {subject: sub, email: email, name: preferred_username, groups: groups}
+  #    access: {anyGroup: ["apps@id.example"]}
+  #    admins: {anyGroup: ["admins@id.example"]}
+  image:
+    repository: ghcr.io/niki-on-github/multica-fleet-portal
+    tag: ""                # default: Chart appVersion
+    pullPolicy: IfNotPresent
+  logLevel: info           # RUST_LOG
+  resources:
+    requests: {cpu: 20m, memory: 64Mi}
+    limits: {memory: 256Mi}
+  auditLog:                # FLEET_PORTAL_AUDIT_DIR on a PVC; disabled = log output only
+    enabled: true
+    size: 1Gi
+    storageClassName: ""
+  service:
+    port: 80
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    host: ""               # default: host of portal.url
+    tlsSecretName: ""
 
 machine:
   image: ""                # FLEET_MACHINE_IMAGE
