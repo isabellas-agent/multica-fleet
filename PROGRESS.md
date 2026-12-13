@@ -1,6 +1,6 @@
 # multica-fleet progress
 
-**Next: S5b** · Rules: `AGENTS.md` · Plan: `PLAN-SUMMARY.md` (line refs into `plan/multica-fleet/main.typ`)
+**Next: S6** · Rules: `AGENTS.md` · Plan: `PLAN-SUMMARY.md` (line refs into `plan/multica-fleet/main.typ`)
 
 | Step | What | Status | Notes |
 |------|------|--------|-------|
@@ -10,7 +10,7 @@
 | S3 | `crates/api`: `FLEET_*` config with defaults + tests | done | `api::Config::from_env`, `parse_duration`, `go_duration` |
 | S4 | `crates/multica-client`: me, runtimes, agents, env (reqwest) + wiremock tests | done | shapes from Multica v0.15.0 handlers; lists are bare arrays, `X-Workspace-ID` header |
 | S5a | controller: Account → desired objects (namespace, NetworkPolicies, quota, SA, key Secret copy), pure fns + tests | done | `controller::account::desired`; ns not owned by Account (finalizer deletes) |
-| S5b | controller: kube-runtime loop for Account (server-side apply, status, finalizer stub), `main` with config | todo | |
+| S5b | controller: kube-runtime loop for Account (server-side apply, status, finalizer stub), `main` with config | done | compiles, untested on a cluster (no kubectl here); key rotation seen within 10 min requeue |
 | S6 | controller: Machine → StatefulSet/PVC/Secret builder (pure fns + tests) | todo | |
 | S7 | controller: Machine reconcile loop, phases, pause, finalizer | todo | after spike results |
 | S8 | controller: update/drain logic (whenIdle/now, parallel limit) | todo | after spike results |

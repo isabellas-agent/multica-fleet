@@ -7,9 +7,14 @@ publish = false
 
 [dependencies]
 api.workspace = true
+futures = "0.3.34"
 k8s-openapi.workspace = true
 kube = { workspace = true, features = ["client", "runtime", "derive", "rustls-tls"] }
 serde_json.workspace = true
+thiserror = "2.0.21"
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
 [dev-dependencies]
 serde_yaml.workspace = true

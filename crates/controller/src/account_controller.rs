@@ -1,0 +1,193 @@
+//! Reconcile loop of `Account`: applies the objects from [`crate::account::desired`], writes the status,
+//! and on deletion waits for the account's machines to be gone before deleting the namespace.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use api::{Account, Condition, Config, Machine, SYSTEM_NAMESPACE, account_namespace};
+use futures::StreamExt;
+use k8s_openapi::api::core::v1::{Namespace, ResourceQuota, Secret, ServiceAccount};
+use k8s_openapi::api::networking::v1::NetworkPolicy;
+use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams};
+use kube::runtime::controller::{Action, Controller};
+use kube::runtime::finalizer::{Event, finalizer};
+use kube::runtime::watcher;
+use kube::{Client, Resource, ResourceExt};
+use serde_json::json;
+use tracing::{info, warn};
+
+use crate::account::{KEY_SOURCE_FIELD, MANAGER, desired};
+
+pub const FINALIZER: &str = "fleet.niki-on-github.github.io/account";
+
+pub struct Ctx {
+    pub client: Client,
+    pub config: Config,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("kubernetes: {0}")]
+    Kube(#[from] kube::Error),
+    #[error("finalizer: {0}")]
+    Finalizer(#[source] Box<kube::runtime::finalizer::Error<Error>>),
+}
+
+pub async fn run(ctx: Arc<Ctx>) {
+    let client = ctx.client.clone();
+    let accounts: Api<Account> = Api::all(client.clone());
+    let owned = watcher::Config::default().labels(api::ACCOUNT_LABEL);
+    Controller::new(accounts, watcher::Config::default())
+        .owns(Api::<Secret>::all(client.clone()), owned.clone())
+        .owns(Api::<ResourceQuota>::all(client.clone()), owned)
+        .shutdown_on_signal()
+        .run(reconcile, error_policy, ctx)
+        .for_each(|res| async move {
+            match res {
+                Ok((obj, _)) => info!(account = %obj.name, "reconciled"),
+                Err(e) => warn!("account reconcile failed: {e}"),
+            }
+        })
+        .await;
+}
+
+fn error_policy(_: Arc<Account>, err: &Error, _: Arc<Ctx>) -> Action {
+    warn!("{err}");
+    Action::requeue(Duration::from_secs(30))
+}
+
+async fn reconcile(account: Arc<Account>, ctx: Arc<Ctx>) -> Result<Action, Error> {
+    let api: Api<Account> = Api::all(ctx.client.clone());
+    finalizer(&api, FINALIZER, account, |event| async {
+        match event {
+            Event::Apply(a) => apply(&a, &ctx).await,
+            Event::Cleanup(a) => cleanup(&a, &ctx).await,
+        }
+    })
+    .await
+    .map_err(|e| Error::Finalizer(Box::new(e)))
+}
+
+fn ssa() -> PatchParams {
+    PatchParams::apply(MANAGER).force()
+}
+
+async fn apply(account: &Account, ctx: &Ctx) -> Result<Action, Error> {
+    let name = account.name_any();
+    let ns = account_namespace(&name);
+    let client = &ctx.client;
+
+    // The key Secret must live in fleet-system: the portal cannot point the controller elsewhere.
+    let key_ref = &account.spec.multica.key_secret_ref;
+    let token = if key_ref.namespace == SYSTEM_NAMESPACE {
+        Api::<Secret>::namespaced(client.clone(), SYSTEM_NAMESPACE)
+            .get_opt(&key_ref.name)
+            .await?
+            .and_then(|s| s.data)
+            .and_then(|mut d| d.remove(KEY_SOURCE_FIELD))
+            .map(|b| b.0)
+    } else {
+        None
+    };
+
+    let objs = desired(account, token.as_deref(), &ctx.config);
+    Api::<Namespace>::all(client.clone())
+        .patch(&ns, &ssa(), &Patch::Apply(&objs.namespace))
+        .await?;
+    let sa = objs
+        .service_account
+        .metadata
+        .name
+        .clone()
+        .unwrap_or_default();
+    Api::<ServiceAccount>::namespaced(client.clone(), &ns)
+        .patch(&sa, &ssa(), &Patch::Apply(&objs.service_account))
+        .await?;
+    let np_api = Api::<NetworkPolicy>::namespaced(client.clone(), &ns);
+    for np in &objs.network_policies {
+        np_api
+            .patch(&np.name_any(), &ssa(), &Patch::Apply(np))
+            .await?;
+    }
+    Api::<ResourceQuota>::namespaced(client.clone(), &ns)
+        .patch(&objs.quota.name_any(), &ssa(), &Patch::Apply(&objs.quota))
+        .await?;
+    if let Some(secret) = &objs.key_secret {
+        Api::<Secret>::namespaced(client.clone(), &ns)
+            .patch(&secret.name_any(), &ssa(), &Patch::Apply(secret))
+            .await?;
+    }
+
+    let ready = if key_ref.namespace != SYSTEM_NAMESPACE {
+        Condition::new(
+            "Ready",
+            false,
+            "KeySecretNamespace",
+            format!("key Secret must be in {SYSTEM_NAMESPACE}"),
+        )
+    } else if objs.key_secret.is_none() {
+        Condition::new(
+            "Ready",
+            false,
+            "KeySecretMissing",
+            format!(
+                "Secret {SYSTEM_NAMESPACE}/{} has no key {KEY_SOURCE_FIELD:?}",
+                key_ref.name
+            ),
+        )
+    } else {
+        Condition::new("Ready", true, "Reconciled", format!("namespace {ns} ready"))
+    };
+    let ok = ready.status == "True";
+    let status = json!({
+        "apiVersion": "fleet.niki-on-github.github.io/v1alpha1",
+        "kind": "Account",
+        "status": {
+            "namespace": ns,
+            "conditions": [ready],
+            "observedGeneration": account.meta().generation,
+        }
+    });
+    Api::<Account>::all(client.clone())
+        .patch_status(&name, &ssa(), &Patch::Apply(status))
+        .await?;
+
+    // Without the key, retry sooner; otherwise the owned-object watches trigger us.
+    Ok(Action::requeue(Duration::from_secs(if ok {
+        600
+    } else {
+        60
+    })))
+}
+
+/// Machines drain and delete their own runtimes (their finalizers); the account waits for them,
+/// then deletes its namespace (PVs follow `FLEET_STORAGE_RECLAIM_POLICY`).
+async fn cleanup(account: &Account, ctx: &Ctx) -> Result<Action, Error> {
+    let ns = account_namespace(&account.name_any());
+    let machines = Api::<Machine>::namespaced(ctx.client.clone(), &ns);
+    let remaining = match machines.list(&ListParams::default()).await {
+        Ok(list) => list.items,
+        Err(kube::Error::Api(e)) if e.code == 404 => vec![],
+        Err(e) => return Err(e.into()),
+    };
+    if !remaining.is_empty() {
+        for m in &remaining {
+            if m.meta().deletion_timestamp.is_none() {
+                machines
+                    .delete(&m.name_any(), &DeleteParams::default())
+                    .await?;
+            }
+        }
+        info!(namespace = %ns, machines = remaining.len(), "waiting for machines to be deleted");
+        return Ok(Action::requeue(Duration::from_secs(15)));
+    }
+    match Api::<Namespace>::all(ctx.client.clone())
+        .delete(&ns, &DeleteParams::default())
+        .await
+    {
+        Ok(_) => {}
+        Err(kube::Error::Api(e)) if e.code == 404 => {}
+        Err(e) => return Err(e.into()),
+    }
+    Ok(Action::await_change())
+}
