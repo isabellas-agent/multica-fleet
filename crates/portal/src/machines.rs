@@ -231,6 +231,9 @@ pub struct MachineForm {
     pub data_size: String,
     #[serde(default)]
     pub policy: String,
+    /// Checkboxes `token:<set>` (token sets passed as env).
+    #[serde(flatten)]
+    pub extra: std::collections::HashMap<String, String>,
 }
 
 impl MachineForm {
@@ -258,6 +261,12 @@ impl MachineForm {
                 Some(UpdatePolicy::Now) => "now".into(),
                 _ => "whenIdle".into(),
             },
+            extra: s
+                .env_from
+                .iter()
+                .filter_map(|e| e.secret_ref.name.strip_prefix("token-"))
+                .map(|n| (format!("token:{n}"), "on".to_string()))
+                .collect(),
         }
     }
 }
@@ -292,6 +301,7 @@ pub fn spec_from_form(
     f: &MachineForm,
     current: Option<&MachineSpec>,
     profiles: &[String],
+    token_sets: &[String],
 ) -> Result<MachineSpec, String> {
     let display_name = f.display_name.trim();
     if display_name.is_empty() || display_name.len() > 64 {
@@ -352,6 +362,19 @@ pub fn spec_from_form(
     s.data = opt(&f.data_size);
     spec.storage = (s != MachineStorage::default()).then_some(s);
     spec.update = (policy != UpdatePolicy::WhenIdle).then_some(UpdateSettings { policy });
+    let mut chosen: Vec<&String> = token_sets
+        .iter()
+        .filter(|t| f.extra.contains_key(&format!("token:{t}")))
+        .collect();
+    chosen.sort();
+    spec.env_from = chosen
+        .into_iter()
+        .map(|t| api::machine::EnvFromSecret {
+            secret_ref: api::LocalRef {
+                name: crate::secrets::token_copy_name(t),
+            },
+        })
+        .collect();
     Ok(spec)
 }
 
@@ -367,6 +390,7 @@ struct FormPage {
     default_cpu: String,
     default_memory: String,
     default_data: String,
+    tokens: Vec<(String, bool)>,
 }
 
 /// Profiles the account may use: own namespace first, then shared ones (`fleet-system`).
@@ -393,7 +417,7 @@ fn form_page(
     st: &AppState,
     user: Session,
     form: MachineForm,
-    profiles: Vec<String>,
+    (profiles, tokens): (Vec<String>, Vec<String>),
     editing: bool,
     error: Option<String>,
 ) -> Result<Html<String>, AppError> {
@@ -401,13 +425,20 @@ fn form_page(
     page(FormPage {
         csrf: Some(user.csrf.clone()),
         user,
-        form,
         profiles,
         editing,
         error,
         default_cpu: c.default_machine_cpu_limit.clone(),
         default_memory: c.default_machine_memory_limit.clone(),
         default_data: c.storage_data_size.clone(),
+        tokens: tokens
+            .into_iter()
+            .map(|t| {
+                let on = form.extra.contains_key(&format!("token:{t}"));
+                (t, on)
+            })
+            .collect(),
+        form,
     })
 }
 
@@ -417,6 +448,11 @@ async fn new_form(State(st): State<AppState>, User(user): User) -> Result<Respon
         Err(r) => return Ok(r),
     };
     let profiles = profiles(&st, &a).await?;
+    let tokens: Vec<String> = crate::secrets::token_sets(&st, &a.name_any())
+        .await?
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
     let form = MachineForm {
         profile: profiles
             .first()
@@ -425,7 +461,7 @@ async fn new_form(State(st): State<AppState>, User(user): User) -> Result<Respon
         policy: "whenIdle".into(),
         ..Default::default()
     };
-    Ok(form_page(&st, user, form, profiles, false, None)?.into_response())
+    Ok(form_page(&st, user, form, (profiles, tokens), false, None)?.into_response())
 }
 
 fn csrf_check(user: &Session, token: &str) -> Result<(), AppError> {
@@ -451,6 +487,11 @@ async fn create(
         Err(r) => return Ok(r),
     };
     let profiles = profiles(&st, &a).await?;
+    let tokens: Vec<String> = crate::secrets::token_sets(&st, &a.name_any())
+        .await?
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
     let existing = machines(&st, &a).await?;
     let name = f.name.trim().to_string();
     let error = if !valid_name(&name) {
@@ -467,13 +508,13 @@ async fn create(
     };
     let spec = match error
         .map(Err)
-        .unwrap_or_else(|| spec_from_form(&f, None, &profiles))
+        .unwrap_or_else(|| spec_from_form(&f, None, &profiles, &tokens))
     {
         Ok(s) => s,
         Err(e) => {
             return Ok((
                 StatusCode::UNPROCESSABLE_ENTITY,
-                form_page(&st, user, f, profiles, false, Some(e))?,
+                form_page(&st, user, f, (profiles, tokens), false, Some(e))?,
             )
                 .into_response());
         }
@@ -509,11 +550,16 @@ async fn edit_form(
     };
     let m = get_machine(&st, &a, &name).await?.ok_or_else(not_found)?;
     let profiles = profiles(&st, &a).await?;
+    let tokens: Vec<String> = crate::secrets::token_sets(&st, &a.name_any())
+        .await?
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
     Ok(form_page(
         &st,
         user,
         MachineForm::from_machine(&m),
-        profiles,
+        (profiles, tokens),
         true,
         None,
     )?
@@ -533,13 +579,18 @@ async fn update(
     };
     let m = get_machine(&st, &a, &name).await?.ok_or_else(not_found)?;
     let profiles = profiles(&st, &a).await?;
+    let tokens: Vec<String> = crate::secrets::token_sets(&st, &a.name_any())
+        .await?
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
     f.name = name.clone();
-    let spec = match spec_from_form(&f, Some(&m.spec), &profiles) {
+    let spec = match spec_from_form(&f, Some(&m.spec), &profiles, &tokens) {
         Ok(s) => s,
         Err(e) => {
             return Ok((
                 StatusCode::UNPROCESSABLE_ENTITY,
-                form_page(&st, user, f, profiles, true, Some(e))?,
+                form_page(&st, user, f, (profiles, tokens), true, Some(e))?,
             )
                 .into_response());
         }
@@ -718,6 +769,7 @@ mod tests {
             memory_limit: "".into(),
             data_size: "200Gi".into(),
             policy: "now".into(),
+            extra: [("token:github".to_string(), "on".to_string())].into(),
         }
     }
 
@@ -737,7 +789,7 @@ mod tests {
 
     #[test]
     fn spec_from_valid_form() {
-        let s = spec_from_form(&form(), None, &["default".into()]).unwrap();
+        let s = spec_from_form(&form(), None, &["default".into()], &["github".into()]).unwrap();
         assert_eq!(s.display_name, "Web box");
         assert_eq!(s.clis, ["claude", "codex", "pi"]);
         assert_eq!(s.max_concurrent_tasks, Some(2));
@@ -745,6 +797,7 @@ mod tests {
         assert_eq!((r.cpu_limit.as_deref(), r.memory_limit), (Some("4"), None));
         assert_eq!(s.storage.unwrap().data.as_deref(), Some("200Gi"));
         assert_eq!(s.update.unwrap().policy, UpdatePolicy::Now);
+        assert_eq!(s.env_from[0].secret_ref.name, "token-github");
     }
 
     #[test]
@@ -761,7 +814,7 @@ mod tests {
         f.cpu_limit = String::new();
         f.data_size = String::new();
         f.policy = "whenIdle".into();
-        let s = spec_from_form(&f, Some(&cur), &["default".into()]).unwrap();
+        let s = spec_from_form(&f, Some(&cur), &["default".into()], &[]).unwrap();
         assert!(s.paused);
         assert_eq!(s.resources.unwrap().cpu_request.as_deref(), Some("2"));
         assert!(s.storage.is_none() && s.update.is_none());
@@ -770,7 +823,7 @@ mod tests {
     #[test]
     fn form_errors() {
         let p = ["default".to_string()];
-        let err = |f: MachineForm| spec_from_form(&f, None, &p).unwrap_err();
+        let err = |f: MachineForm| spec_from_form(&f, None, &p, &[]).unwrap_err();
         assert!(
             err(MachineForm {
                 profile: "other".into(),

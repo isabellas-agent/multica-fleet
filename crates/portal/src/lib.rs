@@ -7,6 +7,7 @@ pub mod audit;
 pub mod machines;
 pub mod oidc;
 pub mod providers;
+pub mod secrets;
 pub mod session;
 pub mod terminal;
 
@@ -107,6 +108,7 @@ pub fn router(portal: Portal) -> Router {
         .route("/machines/{name}/terminal/ws", get(terminal::ws_handler))
         .route("/static/portal.css", get(css))
         .merge(machines::routes())
+        .merge(secrets::routes())
         .layer(middleware::map_response(security_headers))
         .with_state(AppState(Arc::new(portal)))
 }

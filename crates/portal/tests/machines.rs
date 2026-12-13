@@ -173,6 +173,7 @@ async fn create_validates_and_applies() {
     assert_eq!(m["spec"]["clis"], json!(["claude", "codex"]));
     assert_eq!(m["spec"]["storage"], json!({"data": "200Gi"}));
     assert_eq!(m["spec"]["resources"], json!({"cpuLimit": "4"}));
+    assert!(m["spec"].get("envFrom").is_none());
 
     // bad CSRF
     let req = Request::post("/machines/new")
@@ -331,4 +332,105 @@ async fn machine_page_and_upload_use_the_derived_token() {
     )
     .await;
     assert!(body.contains("machine is not running"));
+}
+
+#[tokio::test]
+async fn tokens_and_env_profiles() {
+    let k = kube(vec![common::machine("web", "Online", false, &[])]).await;
+    let s = alice();
+    // the machine form offers the token set
+    let (_, _, body) = call(app(&k.uri()), get("/machines/web/edit", &s)).await;
+    assert!(body.contains(r#"name="token:github""#), "{body}");
+    call(
+        app(&k.uri()),
+        post(
+            "/machines/web/edit",
+            &s,
+            &format!("{FORM}&token%3Agithub=on"),
+        ),
+    )
+    .await;
+
+    let (st, _, body) = call(app(&k.uri()), get("/tokens", &s)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(body.contains("<code>github</code>") && body.contains("GH_TOKEN"));
+    assert!(!body.contains("dA=="));
+    let (st, _, body) = call(
+        app(&k.uri()),
+        post("/tokens", &s, "name=ai&vars=MULTICA_TOKEN%3Dx"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.contains("set by the machine itself"));
+    let (st, loc, _) = call(
+        app(&k.uri()),
+        post("/tokens", &s, "name=ai&vars=OPENAI_API_KEY%3Dsk-1"),
+    )
+    .await;
+    assert_eq!(
+        (st, loc.as_deref()),
+        (StatusCode::SEE_OTHER, Some("/tokens"))
+    );
+    call(app(&k.uri()), post("/tokens/github/delete", &s, "")).await;
+
+    let (st, _, _) = call(app(&k.uri()), get("/env-profiles", &s)).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _, body) = call(
+        app(&k.uri()),
+        post(
+            "/env-profiles",
+            &s,
+            "name=gitea&description=G&vars=GITEA_HOST%3Dgit.example&mcp=%5B%5D",
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.contains("MCP servers"));
+    let (st, _, _) = call(
+        app(&k.uri()),
+        post(
+            "/env-profiles",
+            &s,
+            "name=gitea&description=G&vars=GITEA_HOST%3Dgit.example&mcp=",
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+
+    let applied = common::applied(&k).await;
+    let find = |p: &str| {
+        applied
+            .iter()
+            .find(|(path, _)| path.ends_with(p))
+            .map(|(_, b)| b.clone())
+    };
+    let m = find("/machines/web").unwrap();
+    assert_eq!(
+        m["spec"]["envFrom"],
+        json!([{"secretRef": {"name": "token-github"}}])
+    );
+    let tok = find("/secrets/tok-alice-1-ai").unwrap();
+    assert_eq!(tok["data"]["OPENAI_API_KEY"], json!("c2stMQ=="));
+    assert_eq!(
+        tok["metadata"]["annotations"]["fleet.niki-on-github.github.io/copy-as"],
+        json!("token-ai")
+    );
+    assert!(
+        applied
+            .iter()
+            .any(|(p, _)| p == "DELETE /api/v1/namespaces/fleet-system/secrets/tok-alice-1-github")
+    );
+    let envp = find("/secrets/envp-alice-1").unwrap();
+    let gitea: serde_json::Value = {
+        use base64::Engine;
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(envp["data"]["gitea.json"].as_str().unwrap())
+            .unwrap();
+        serde_json::from_slice(&raw).unwrap()
+    };
+    assert_eq!(gitea["vars"]["GITEA_HOST"], json!("git.example"));
+    assert_eq!(
+        envp["metadata"]["annotations"]["fleet.niki-on-github.github.io/copy-as"],
+        json!("env-profiles")
+    );
 }

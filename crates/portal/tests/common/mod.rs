@@ -104,6 +104,36 @@ pub async fn kube_with(items: Vec<Value>, machines: Vec<Value>) -> MockServer {
         })))
         .mount(&s)
         .await;
+    // one token set "github" of account alice-1; single Secret reads: not found
+    Mock::given(method("GET"))
+        .and(path("/api/v1/namespaces/fleet-system/secrets"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "apiVersion": "v1", "kind": "SecretList", "metadata": {},
+            "items": [{"apiVersion": "v1", "kind": "Secret",
+                       "metadata": {"name": "tok-alice-1-github", "namespace": "fleet-system"},
+                       "data": {"GH_TOKEN": "dA=="}}]
+        })))
+        .mount(&s)
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex(
+            "^/api/v1/namespaces/fleet-system/secrets/[a-z0-9-]+$",
+        ))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+            "kind": "Status", "apiVersion": "v1", "status": "Failure",
+            "reason": "NotFound", "code": 404, "message": "not found"
+        })))
+        .mount(&s)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path_regex(
+            "^/api/v1/namespaces/fleet-system/secrets/[a-z0-9-]+$",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "kind": "Status", "apiVersion": "v1", "status": "Success"
+        })))
+        .mount(&s)
+        .await;
     Mock::given(method("PATCH"))
         .and(path_regex("^/api/v1/namespaces/fleet-system/secrets/[a-z0-9-]+$"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({

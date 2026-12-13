@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Env profiles · multica-fleet{% endblock %}
+{% block nav %}{% include "_nav.html" %}{% endblock %}
+{% block content %}
+<h1>Env profiles</h1>
+<p class="hint">Named sets of variables and MCP servers on all your machines. An agent uses one with
+<code>AGENT_ENV_PROFILE=&lt;name&gt;</code> in its custom env. Changes reach running machines within about a minute.</p>
+{% if let Some(e) = error %}<p class="error" role="alert">{{ e }}</p>{% endif %}
+{% for p in profiles %}
+<details class="profile">
+  <summary><code>{{ p.name }}</code> {{ p.description }}</summary>
+  <form method="post" action="/env-profiles" class="stack">
+    <input type="hidden" name="csrf" value="{{ user.csrf }}">
+    <input type="hidden" name="name" value="{{ p.name }}">
+    <label>Description <input name="description" value="{{ p.description }}"></label>
+    <label>Variables <textarea name="vars" rows="4" spellcheck="false">{{ p.vars }}</textarea></label>
+    <label>MCP servers (JSON) <textarea name="mcp" rows="4" spellcheck="false">{{ p.mcp }}</textarea></label>
+    <button type="submit">Save</button>
+  </form>
+  <form method="post" action="/env-profiles/{{ p.name }}/delete"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary" type="submit">Delete</button></form>
+</details>
+{% else %}<p class="hint">No env profiles yet.</p>{% endfor %}
+<h2>New profile</h2>
+<form method="post" action="/env-profiles" class="stack">
+  <input type="hidden" name="csrf" value="{{ user.csrf }}">
+  <label>Name <input name="name" value="{{ form.name }}" required maxlength="30" placeholder="gitea"></label>
+  <label>Description <input name="description" value="{{ form.description }}"></label>
+  <label>Variables <small class="hint">one <code>KEY=value</code> per line</small><textarea name="vars" rows="4" spellcheck="false">{{ form.vars }}</textarea></label>
+  <label>MCP servers (JSON) <small class="hint">like Claude's <code>mcpServers</code>: <code>{"name": {"command": "…"}}</code></small><textarea name="mcp" rows="4" spellcheck="false">{{ form.mcp }}</textarea></label>
+  <button type="submit">Create</button>
+</form>
+{% endblock %}

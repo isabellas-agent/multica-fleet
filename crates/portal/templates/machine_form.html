@@ -30,6 +30,11 @@
   <label>Data volume <small class="hint">can grow later, not shrink</small>
     <input name="data_size" value="{{ form.data_size }}" placeholder="{{ default_data }}">
   </label>
+  {% if !tokens.is_empty() %}
+  <fieldset class="stack"><legend>Token sets <small class="hint">passed as environment (<a href="/tokens">manage</a>)</small></legend>
+    {% for (t, on) in tokens %}<label class="check"><input type="checkbox" name="token:{{ t }}"{% if *on %} checked{% endif %}> {{ t }}</label>{% endfor %}
+  </fieldset>
+  {% endif %}
   <label>Updates that need a restart
     <select name="policy">
       <option value="whenIdle"{% if form.policy != "now" %} selected{% endif %}>when no task runs</option>

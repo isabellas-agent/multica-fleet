@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Tokens · multica-fleet{% endblock %}
+{% block nav %}{% include "_nav.html" %}{% endblock %}
+{% block content %}
+<h1>Tokens and API keys</h1>
+<p class="hint">A token set is a group of environment variables (e.g. <code>CLAUDE_CODE_OAUTH_TOKEN</code>, <code>GH_TOKEN</code>,
+an LLM gateway key). Choose sets per machine in its settings; values are never shown again.</p>
+{% if let Some(e) = error %}<p class="error" role="alert">{{ e }}</p>{% endif %}
+<table class="machines">
+  <thead><tr><th>Set</th><th>Variables</th><th></th></tr></thead>
+  <tbody>
+  {% for (name, keys) in sets %}
+  <tr><td><code>{{ name }}</code></td><td>{% for k in keys %}<span class="tag">{{ k }}</span> {% endfor %}</td>
+    <td class="actions"><form method="post" action="/tokens/{{ name }}/delete"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary" type="submit">Delete</button></form></td></tr>
+  {% else %}<tr><td colspan="3" class="hint">No token sets yet.</td></tr>{% endfor %}
+  </tbody>
+</table>
+<h2>Add or replace a set</h2>
+<form method="post" action="/tokens" class="stack">
+  <input type="hidden" name="csrf" value="{{ user.csrf }}">
+  <label>Name <input name="name" value="{{ form_name }}" required maxlength="30" placeholder="github"></label>
+  <label>Variables <small class="hint">one <code>KEY=value</code> per line; a bare <code>KEY</code> keeps its saved value</small>
+    <textarea name="vars" rows="5" spellcheck="false" autocomplete="off">{{ form_vars }}</textarea>
+  </label>
+  <button type="submit">Save</button>
+</form>
+{% endblock %}
