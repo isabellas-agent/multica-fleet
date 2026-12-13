@@ -1,4 +1,5 @@
-//! Tokens / API keys and env profiles (plan main.typ L385–391, L452–470).
+//! Tokens / API keys and agent environments ("env profiles" in the machine image; plan main.typ
+//! L385–391, L452–470).
 //!
 //! Both are Secrets in `fleet-system` (the portal's only Secret namespace), marked for the
 //! controller to copy into `fleet-<account>`:
@@ -34,8 +35,8 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/tokens", get(tokens_page).post(token_save))
         .route("/tokens/{name}/delete", post(token_delete))
-        .route("/env-profiles", get(profiles_page).post(profile_save))
-        .route("/env-profiles/{name}/delete", post(profile_delete))
+        .route("/agent-envs", get(profiles_page).post(profile_save))
+        .route("/agent-envs/{name}/delete", post(profile_delete))
 }
 
 // ------------------------------------------------------------------ pure parts
@@ -410,7 +411,7 @@ pub struct ProfileView {
 }
 
 #[derive(Template)]
-#[template(path = "env_profiles.html")]
+#[template(path = "agent_envs.html")]
 struct ProfilesPage {
     csrf: Option<String>,
     user: Session,
@@ -576,7 +577,7 @@ async fn profile_save(
             "",
         ))
         .await;
-    Ok(Redirect::to("/env-profiles").into_response())
+    Ok(Redirect::to("/agent-envs").into_response())
 }
 
 async fn profile_delete(
@@ -603,7 +604,7 @@ async fn profile_delete(
             ))
             .await;
     }
-    Ok(Redirect::to("/env-profiles").into_response())
+    Ok(Redirect::to("/agent-envs").into_response())
 }
 
 #[cfg(test)]

@@ -13,7 +13,7 @@ use kube::{Api, ResourceExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use api::{Account, Machine, MachineProfile, MachineProfileSpec, SYSTEM_NAMESPACE, SandboxMode};
+use api::{Account, Machine};
 use k8s_openapi::api::core::v1::Node;
 
 use crate::audit::{Audit, Event};
@@ -26,12 +26,6 @@ pub fn routes() -> Router<AppState> {
         .route("/admin", get(overview))
         .route("/admin/accounts/{name}", post(account_settings))
         .route("/admin/machines/{ns}/{name}/{action}", post(machine_action))
-        .route("/admin/profiles/new", get(profile_new).post(profile_create))
-        .route(
-            "/admin/profiles/{name}/edit",
-            get(profile_edit).post(profile_update),
-        )
-        .route("/admin/profiles/{name}/delete", post(profile_delete))
 }
 
 pub struct AccountRow {
@@ -142,12 +136,7 @@ async fn overview(State(st): State<AppState>, User(user): User) -> Result<Respon
         })
         .collect();
     let events = st.0.audit.recent(200).await;
-    let mut shared = Api::<MachineProfile>::namespaced(kube.clone(), SYSTEM_NAMESPACE)
-        .list(&ListParams::default())
-        .await
-        .map_err(AppError::kube)?
-        .items;
-    shared.sort_by_key(|p| p.name_any());
+    let shared = crate::profiles::shared(&st).await?;
     let nodes = Api::<Node>::all(kube.clone())
         .list(&ListParams::default())
         .await
@@ -160,7 +149,26 @@ async fn overview(State(st): State<AppState>, User(user): User) -> Result<Respon
         accounts: account_rows,
         machines: machine_rows,
         events,
-        profiles: shared.iter().map(crate::profiles::row).collect(),
+        profiles: shared
+            .iter()
+            .map(|p| {
+                let mut r = crate::profiles::row(p, &st.0.config);
+                r.used_by = machines
+                    .iter()
+                    .filter(|m| m.spec.profile == r.name)
+                    .map(|m| {
+                        format!(
+                            "{}/{}",
+                            m.namespace()
+                                .unwrap_or_default()
+                                .trim_start_matches("fleet-"),
+                            m.name_any()
+                        )
+                    })
+                    .collect();
+                r
+            })
+            .collect(),
         nodes,
         default_max: st.0.config.default_max_machines_per_user,
         shell_users: st.0.config.shell_users,
@@ -362,260 +370,6 @@ pub fn capacity(nodes: &[Node], machines: &[Machine], cfg: &api::Config) -> Vec<
 
 // ------------------------------------------------------------------ shared profiles
 
-#[derive(Clone, Debug, Default, Deserialize)]
-pub struct SharedForm {
-    pub csrf: String,
-    #[serde(default)]
-    pub name: String,
-    pub image: String,
-    #[serde(default)]
-    pub docker: Option<String>,
-    pub sandbox: String,
-    #[serde(default)]
-    pub env: String,
-    #[serde(default)]
-    pub runtime_class: String,
-    /// `key=value` lines
-    #[serde(default)]
-    pub node_selector: String,
-}
-
-pub fn shared_spec(
-    f: &SharedForm,
-    current: Option<&MachineProfileSpec>,
-    cfg: &api::Config,
-) -> Result<MachineProfileSpec, String> {
-    let mut spec = current.cloned().unwrap_or_default();
-    spec.image = f.image.trim().to_string();
-    if spec.image.is_empty() {
-        return Err("Image is required.".into());
-    }
-    spec.docker.enabled = f.docker.is_some();
-    spec.sandbox = match f.sandbox.as_str() {
-        "required" => SandboxMode::Required,
-        "on" => SandboxMode::On,
-        "off" => SandboxMode::Off,
-        _ => return Err("Unknown sandbox mode.".into()),
-    };
-    spec.env = crate::secrets::parse_vars(&f.env, &Default::default(), true)?;
-    spec.runtime_class_name = Some(f.runtime_class.trim().to_string()).filter(|s| !s.is_empty());
-    let mut sel = std::collections::BTreeMap::new();
-    for line in f
-        .node_selector
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-    {
-        let (k, v) = line
-            .split_once('=')
-            .ok_or_else(|| format!("Node selector: {line:?} is not key=value."))?;
-        sel.insert(k.trim().to_string(), v.trim().to_string());
-    }
-    spec.node_selector = sel;
-    api::profile::validate(&spec, true, cfg)?;
-    Ok(spec)
-}
-
-#[derive(Template)]
-#[template(path = "admin_profile.html")]
-struct SharedPage {
-    csrf: Option<String>,
-    user: Session,
-    form: SharedForm,
-    editing: bool,
-    error: Option<String>,
-}
-
-fn shared_page(
-    user: Session,
-    form: SharedForm,
-    editing: bool,
-    error: Option<String>,
-) -> Result<Response, AppError> {
-    let status = if error.is_some() {
-        StatusCode::UNPROCESSABLE_ENTITY
-    } else {
-        StatusCode::OK
-    };
-    Ok((
-        status,
-        page(SharedPage {
-            csrf: Some(user.csrf.clone()),
-            user,
-            form,
-            editing,
-            error,
-        })?,
-    )
-        .into_response())
-}
-
-fn shared_api(st: &AppState) -> Api<MachineProfile> {
-    Api::namespaced(st.0.kube.clone(), SYSTEM_NAMESPACE)
-}
-
-async fn profile_new(State(st): State<AppState>, User(user): User) -> Result<Response, AppError> {
-    require_admin(&user)?;
-    let form = SharedForm {
-        image: st.0.config.machine_image.clone(),
-        sandbox: "required".into(),
-        docker: Some("on".into()),
-        ..Default::default()
-    };
-    shared_page(user, form, false, None)
-}
-
-async fn save_shared(
-    st: &AppState,
-    user: &Session,
-    name: &str,
-    spec: MachineProfileSpec,
-    action: &str,
-) -> Result<(), AppError> {
-    shared_api(st)
-        .patch(
-            name,
-            &PatchParams::apply(crate::account::MANAGER).force(),
-            &Patch::Apply(&MachineProfile::new(name, spec)),
-        )
-        .await
-        .map_err(AppError::kube)?;
-    st.0.audit
-        .record(Audit::event(
-            user,
-            action,
-            &format!("{SYSTEM_NAMESPACE}/{name}"),
-            "",
-        ))
-        .await;
-    Ok(())
-}
-
-async fn profile_create(
-    State(st): State<AppState>,
-    User(user): User,
-    Form(f): Form<SharedForm>,
-) -> Result<Response, AppError> {
-    require_admin(&user)?;
-    csrf_check(&user, &f.csrf)?;
-    let name = f.name.trim().to_string();
-    let exists = shared_api(&st)
-        .get_opt(&name)
-        .await
-        .map_err(AppError::kube)?
-        .is_some();
-    let spec = if !crate::secrets::valid_name(&name) {
-        Err("Name: lowercase letters, digits and -, at most 30.".to_string())
-    } else if exists {
-        Err(format!("A shared profile named {name} exists already."))
-    } else {
-        shared_spec(&f, None, &st.0.config)
-    };
-    match spec {
-        Ok(spec) => {
-            save_shared(&st, &user, &name, spec, "admin.profile.create").await?;
-            Ok(Redirect::to("/admin").into_response())
-        }
-        Err(e) => shared_page(user, f, false, Some(e)),
-    }
-}
-
-async fn profile_edit(
-    State(st): State<AppState>,
-    User(user): User,
-    Path(name): Path<String>,
-) -> Result<Response, AppError> {
-    require_admin(&user)?;
-    let p = shared_api(&st)
-        .get_opt(&name)
-        .await
-        .map_err(AppError::kube)?
-        .ok_or_else(|| AppError(StatusCode::NOT_FOUND, "no such profile".into()))?;
-    let lines = |m: &std::collections::BTreeMap<String, String>| {
-        m.iter()
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    let form = SharedForm {
-        csrf: String::new(),
-        name,
-        image: p.spec.image.clone(),
-        docker: p.spec.docker.enabled.then(|| "on".into()),
-        sandbox: p.spec.sandbox.as_env().into(),
-        env: lines(&p.spec.env),
-        runtime_class: p.spec.runtime_class_name.clone().unwrap_or_default(),
-        node_selector: lines(&p.spec.node_selector),
-    };
-    shared_page(user, form, true, None)
-}
-
-async fn profile_update(
-    State(st): State<AppState>,
-    User(user): User,
-    Path(name): Path<String>,
-    Form(mut f): Form<SharedForm>,
-) -> Result<Response, AppError> {
-    require_admin(&user)?;
-    csrf_check(&user, &f.csrf)?;
-    let p = shared_api(&st)
-        .get_opt(&name)
-        .await
-        .map_err(AppError::kube)?
-        .ok_or_else(|| AppError(StatusCode::NOT_FOUND, "no such profile".into()))?;
-    f.name = name.clone();
-    match shared_spec(&f, Some(&p.spec), &st.0.config) {
-        Ok(spec) => {
-            save_shared(&st, &user, &name, spec, "admin.profile.update").await?;
-            Ok(Redirect::to("/admin").into_response())
-        }
-        Err(e) => shared_page(user, f, true, Some(e)),
-    }
-}
-
-async fn profile_delete(
-    State(st): State<AppState>,
-    User(user): User,
-    Path(name): Path<String>,
-    Form(f): Form<CsrfOnly>,
-) -> Result<Response, AppError> {
-    require_admin(&user)?;
-    csrf_check(&user, &f.csrf)?;
-    // refused while any machine (in any account) uses it and has no own profile of that name
-    let users: Vec<String> = Api::<Machine>::all(st.0.kube.clone())
-        .list(&ListParams::default())
-        .await
-        .map_err(AppError::kube)?
-        .items
-        .iter()
-        .filter(|m| m.spec.profile == name)
-        .map(|m| format!("{}/{}", m.namespace().unwrap_or_default(), m.name_any()))
-        .collect();
-    if !users.is_empty() {
-        return Err(AppError(
-            StatusCode::CONFLICT,
-            format!("Profile {name} is used by: {}.", users.join(", ")),
-        ));
-    }
-    match shared_api(&st)
-        .delete(&name, &DeleteParams::default())
-        .await
-    {
-        Ok(_) => {}
-        Err(kube::Error::Api(e)) if e.code == 404 => {}
-        Err(e) => return Err(AppError::kube(e)),
-    }
-    st.0.audit
-        .record(Audit::event(
-            &user,
-            "admin.profile.delete",
-            &format!("{SYSTEM_NAMESPACE}/{name}"),
-            "",
-        ))
-        .await;
-    Ok(Redirect::to("/admin").into_response())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -670,31 +424,5 @@ mod tests {
         assert_eq!(rows[0].machines, 2);
         assert_eq!(rows[0].cpu, "3.0 / 16.0"); // 2 + default request 1
         assert_eq!(rows[0].memory, "8 GiB / 64 GiB"); // 2 × default 4Gi
-    }
-
-    #[test]
-    fn shared_profiles_allow_admin_fields() {
-        let cfg = api::Config::from_vars([("FLEET_MULTICA_SERVER_URL", "http://m")]).unwrap();
-        let f = SharedForm {
-            image: "any/image:1".into(),
-            sandbox: "on".into(),
-            node_selector: "gpu=true\n".into(),
-            runtime_class: "kata-qemu".into(),
-            docker: Some("on".into()),
-            ..Default::default()
-        };
-        let s = shared_spec(&f, None, &cfg).unwrap();
-        assert_eq!(s.node_selector["gpu"], "true");
-        assert_eq!(s.runtime_class_name.as_deref(), Some("kata-qemu"));
-        let bad = SharedForm {
-            runtime_class: "runc".into(),
-            ..f.clone()
-        };
-        assert!(shared_spec(&bad, None, &cfg).unwrap_err().contains("Kata"));
-        let bad = SharedForm {
-            node_selector: "nope".into(),
-            ..f
-        };
-        assert!(shared_spec(&bad, None, &cfg).is_err());
     }
 }

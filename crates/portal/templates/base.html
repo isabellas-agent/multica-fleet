@@ -9,13 +9,19 @@
   <script src="/static/htmx.min.js" defer></script>
   <script src="/static/htmx-sse.min.js" defer></script>
 </head>
-<body{% if let Some(csrf) = csrf %} hx-headers='{"X-CSRF-Token": "{{ csrf }}"}'{% endif %}>
-  <header>
-    <a class="brand" href="/">multica-fleet</a>
-    {% block nav %}{% endblock %}
-  </header>
-  <main>
-    {% block content %}{% endblock %}
-  </main>
+<body data-page="{% block page %}{% endblock %}"{% if let Some(csrf) = csrf %} hx-headers='{"X-CSRF-Token": "{{ csrf }}"}'{% endif %}>
+{% block body %}
+  <div class="app">
+    <aside class="sidebar">
+      <a class="brand" href="/"><span class="brand-mark">mf</span> multica-fleet</a>
+      {% block nav %}{% endblock %}
+    </aside>
+    <main class="content{% block main_class %}{% endblock %}">
+      <div class="content-inner">
+      {% block content %}{% endblock %}
+      </div>
+    </main>
+  </div>
+{% endblock %}
 </body>
 </html>

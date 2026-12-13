@@ -255,23 +255,13 @@ pub fn pending_changes(current: &StatefulSet, wanted: &StatefulSet) -> Vec<Strin
     out
 }
 
-/// Profile in the machine's namespace (own, validated as user input), else shared in `fleet-system`.
-async fn load_profile(
-    ctx: &Ctx,
-    ns: &str,
-    name: &str,
-) -> Result<Option<(MachineProfileSpec, bool)>, Error> {
-    if let Some(p) = Api::<MachineProfile>::namespaced(ctx.client.clone(), ns)
-        .get_opt(name)
-        .await?
-    {
-        return Ok(Some((p.spec, false)));
-    }
+/// The machine's profile: profiles are declarative, admin-managed resources in `fleet-system` only.
+async fn load_profile(ctx: &Ctx, name: &str) -> Result<Option<MachineProfileSpec>, Error> {
     Ok(
         Api::<MachineProfile>::namespaced(ctx.client.clone(), SYSTEM_NAMESPACE)
             .get_opt(name)
             .await?
-            .map(|p| (p.spec, true)),
+            .map(|p| p.spec),
     )
 }
 
@@ -438,11 +428,14 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
         let msg = format!("Account {account_name} not found");
         return not_ready(ctx, &machine, &prev, "AccountNotFound", msg).await;
     };
-    let Some((profile, shared)) = load_profile(ctx, &ns, &machine.spec.profile).await? else {
-        let msg = format!("MachineProfile {} not found", machine.spec.profile);
+    let Some(profile) = load_profile(ctx, &machine.spec.profile).await? else {
+        let msg = format!(
+            "MachineProfile {} not found in {SYSTEM_NAMESPACE}",
+            machine.spec.profile
+        );
         return not_ready(ctx, &machine, &prev, "ProfileNotFound", msg).await;
     };
-    if let Err(msg) = validate_profile(&profile, shared, cfg) {
+    if let Err(msg) = validate_profile(&profile, cfg) {
         return not_ready(ctx, &machine, &prev, "ProfileInvalid", msg).await;
     }
 

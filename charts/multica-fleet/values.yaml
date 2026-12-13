@@ -46,10 +46,9 @@ portal:
     tlsSecretName: ""
 
 machine:
-  # FLEET_MACHINE_IMAGE. Empty = the controller's built-in default,
-  # ghcr.io/isabellas-agent/multica-fleet-machine:main (what CI publishes).
+  # FLEET_MACHINE_IMAGE: image of the example MachineProfile the portal shows. Empty = the built-in
+  # default ghcr.io/isabellas-agent/multica-fleet-machine:main (what CI publishes).
   image: ""
-  images: []               # FLEET_MACHINE_IMAGES (allow-list for user profiles)
   runtimeClass: kata-qemu  # FLEET_MACHINE_RUNTIME_CLASS
   kataRuntimeClasses: [kata-qemu]   # FLEET_MACHINE_KATA_RUNTIME_CLASSES
   maxMachinesPerUser: 3    # FLEET_DEFAULT_MAX_MACHINES_PER_USER

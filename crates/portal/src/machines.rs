@@ -18,7 +18,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use api::machine::{APPLY_NOW_ANNOTATION, MachineResources, MachineStorage, UpdateSettings};
-use api::{Account, Machine, MachineProfile, MachineSpec, SYSTEM_NAMESPACE, UpdatePolicy};
+use api::{Account, Machine, MachineSpec, UpdatePolicy};
 
 use crate::account::MANAGER;
 use crate::session::{Session, User};
@@ -305,7 +305,7 @@ pub fn spec_from_form(
         return Err("Display name: 1–64 characters.".into());
     }
     if !profiles.iter().any(|p| p == f.profile.trim()) {
-        return Err("Pick one of the listed profiles.".into());
+        return Err("Pick one of the listed machine profiles.".into());
     }
     let clis: Vec<String> = f
         .clis
@@ -399,24 +399,13 @@ struct FormPage {
     tokens: Vec<(String, bool)>,
 }
 
-/// Profiles the account may use: own namespace first, then shared ones (`fleet-system`).
-async fn profiles(st: &AppState, a: &Account) -> Result<Vec<String>, AppError> {
-    let mut names = vec![];
-    for namespace in [ns(a), SYSTEM_NAMESPACE.to_string()] {
-        let api: Api<MachineProfile> = Api::namespaced(st.0.kube.clone(), &namespace);
-        for p in api
-            .list(&ListParams::default())
-            .await
-            .map_err(AppError::kube)?
-            .items
-        {
-            let n = p.name_any();
-            if !names.contains(&n) {
-                names.push(n);
-            }
-        }
-    }
-    Ok(names)
+/// Profiles a machine may use: the declarative ones in `fleet-system`.
+async fn profiles(st: &AppState, _a: &Account) -> Result<Vec<String>, AppError> {
+    Ok(crate::profiles::shared(st)
+        .await?
+        .iter()
+        .map(|p| p.name_any())
+        .collect())
 }
 
 fn form_page(

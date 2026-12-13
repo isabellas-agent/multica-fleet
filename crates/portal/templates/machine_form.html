@@ -1,46 +1,72 @@
 {% extends "base.html" %}
 {% block title %}{% if editing %}Edit {{ form.name }}{% else %}New machine{% endif %} · multica-fleet{% endblock %}
+{% block page %}machines{% endblock %}
 {% block nav %}{% include "_nav.html" %}{% endblock %}
 {% block content %}
-<h1>{% if editing %}Edit <code>{{ form.name }}</code>{% else %}New machine{% endif %}</h1>
-{% if let Some(e) = error %}<p class="error" role="alert">{{ e }}</p>{% endif %}
+<div class="page-header">
+  <div>
+    <div class="crumbs"><a href="/">Machines</a>{% if editing %} / <a href="/machines/{{ form.name }}">{{ form.name }}</a>{% endif %}</div>
+    <h1>{% if editing %}Edit <code>{{ form.name }}</code>{% else %}New machine{% endif %}</h1>
+    {% if editing %}<p>Changes that need a restart are applied according to the update policy below.</p>{% endif %}
+  </div>
+</div>
+{% if let Some(e) = error %}<div class="alert alert-error" role="alert"><p>{{ e }}</p></div>{% endif %}
 <form method="post" action="{% if editing %}/machines/{{ form.name }}/edit{% else %}/machines/new{% endif %}" class="stack">
   <input type="hidden" name="csrf" value="{{ user.csrf }}">
-  {% if !editing %}
-  <label>Name <small class="hint">lowercase, used in Kubernetes; cannot be changed</small>
-    <input name="name" value="{{ form.name }}" required maxlength="30" pattern="[a-z]([a-z0-9-]*[a-z0-9])?">
-  </label>
-  {% endif %}
-  <label>Display name <small class="hint">runtime name in Multica</small>
-    <input name="display_name" value="{{ form.display_name }}" required maxlength="64">
-  </label>
-  <label>Profile
-    <select name="profile">
-      {% for p in profiles %}<option value="{{ p }}"{% if *p == form.profile %} selected{% endif %}>{{ p }}</option>{% endfor %}
-    </select>
-  </label>
-  <label>CLIs <small class="hint">comma-separated; empty = all CLIs of the image</small>
-    <input name="clis" value="{{ form.clis }}" placeholder="claude, codex">
-  </label>
-  <label>Parallel tasks <small class="hint">empty = installation default</small>
-    <input name="max_concurrent_tasks" value="{{ form.max_concurrent_tasks }}" inputmode="numeric">
-  </label>
-  <label>CPU limit <small class="hint">at most {{ max_cpu }}</small> <input name="cpu_limit" value="{{ form.cpu_limit }}" placeholder="{{ default_cpu }}"></label>
-  <label>Memory limit <small class="hint">at most {{ max_memory }}</small> <input name="memory_limit" value="{{ form.memory_limit }}" placeholder="{{ default_memory }}"></label>
-  <label>Data volume <small class="hint">at most {{ max_data }}; can grow later, not shrink</small>
-    <input name="data_size" value="{{ form.data_size }}" placeholder="{{ default_data }}">
-  </label>
-  {% if !tokens.is_empty() %}
-  <fieldset class="stack"><legend>Token sets <small class="hint">passed as environment (<a href="/tokens">manage</a>)</small></legend>
-    {% for (t, on) in tokens %}<label class="check"><input type="checkbox" name="token:{{ t }}"{% if *on %} checked{% endif %}> {{ t }}</label>{% endfor %}
-  </fieldset>
-  {% endif %}
-  <label>Updates that need a restart
-    <select name="policy">
-      <option value="whenIdle"{% if form.policy != "now" %} selected{% endif %}>when no task runs</option>
-      <option value="now"{% if form.policy == "now" %} selected{% endif %}>right away (running tasks are drained)</option>
-    </select>
-  </label>
-  <div><button type="submit">{% if editing %}Save{% else %}Create{% endif %}</button> <a href="/">Cancel</a></div>
+
+  <section class="card">
+    <div class="card-header"><h2>Basics</h2></div>
+    <div class="card-body form-grid">
+      {% if !editing %}
+      <label>Name <small>lowercase, used in Kubernetes; cannot be changed</small>
+        <input name="name" value="{{ form.name }}" required maxlength="30" pattern="[a-z]([a-z0-9-]*[a-z0-9])?" placeholder="devbox">
+      </label>
+      {% endif %}
+      <label>Display name <small>runtime name in Multica</small>
+        <input name="display_name" value="{{ form.display_name }}" required maxlength="64">
+      </label>
+      <label>Machine profile <small>image and VM settings, set by the admins (<a href="/profiles">details</a>)</small>
+        <select name="profile">
+          {% for p in profiles %}<option value="{{ p }}"{% if *p == form.profile %} selected{% endif %}>{{ p }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>CLIs <small>comma-separated; empty = all CLIs of the image</small>
+        <input name="clis" value="{{ form.clis }}" placeholder="claude, codex">
+      </label>
+      <label>Parallel tasks <small>empty = installation default</small>
+        <input name="max_concurrent_tasks" value="{{ form.max_concurrent_tasks }}" inputmode="numeric" placeholder="4">
+      </label>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-header"><h2>Resources</h2></div>
+    <div class="card-body form-grid">
+      <label>CPU limit <small>at most {{ max_cpu }}</small> <input name="cpu_limit" value="{{ form.cpu_limit }}" placeholder="{{ default_cpu }}"></label>
+      <label>Memory limit <small>at most {{ max_memory }}</small> <input name="memory_limit" value="{{ form.memory_limit }}" placeholder="{{ default_memory }}"></label>
+      <label>Data volume <small>at most {{ max_data }}; can grow later, not shrink</small>
+        <input name="data_size" value="{{ form.data_size }}" placeholder="{{ default_data }}">
+      </label>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-header"><div><h2>Environment &amp; updates</h2><p class="hint">Token sets are passed to the machine as environment variables (<a href="/tokens">manage</a>).</p></div></div>
+    <div class="card-body stack">
+      {% if !tokens.is_empty() %}
+      <fieldset><legend>Token sets</legend>
+        <div class="checks">{% for (t, on) in tokens %}<label class="check"><input type="checkbox" name="token:{{ t }}"{% if *on %} checked{% endif %}> {{ t }}</label>{% endfor %}</div>
+      </fieldset>
+      {% else %}<p class="hint">No token sets yet.</p>{% endif %}
+      <label>Updates that need a restart
+        <select name="policy">
+          <option value="whenIdle"{% if form.policy != "now" %} selected{% endif %}>when no task runs</option>
+          <option value="now"{% if form.policy == "now" %} selected{% endif %}>right away (running tasks are drained)</option>
+        </select>
+      </label>
+    </div>
+  </section>
+
+  <div class="form-actions"><button type="submit">{% if editing %}Save changes{% else %}Create machine{% endif %}</button> <a href="/">Cancel</a></div>
 </form>
 {% endblock %}

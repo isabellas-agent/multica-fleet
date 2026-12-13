@@ -1,13 +1,14 @@
 {% for r in rows %}
 <tr>
-  <td><a href="/machines/{{ r.name }}"><strong>{{ r.display_name }}</strong></a><br><code>{{ r.name }}</code></td>
-  <td><span class="phase phase-{{ r.phase }}">{{ r.phase }}</span>{% if let Some(p) = r.problem %}<br><small class="error">{{ p }}</small>{% endif %}</td>
-  <td>{{ r.node }}</td>
-  <td>{{ r.tasks }}</td>
+  <td><a class="cell-title" href="/machines/{{ r.name }}">{{ r.display_name }}</a><small class="cell-sub"><code>{{ r.name }}</code></small></td>
+  <td><span class="phase phase-{{ r.phase }}">{{ r.phase }}</span>{% if let Some(p) = r.problem %}<small class="cell-sub error">{{ p }}</small>{% endif %}</td>
+  <td>{% if r.node.is_empty() %}<span class="hint">–</span>{% else %}<code>{{ r.node }}</code>{% endif %}</td>
+  <td>{% if r.tasks.is_empty() %}<span class="hint">–</span>{% else %}{{ r.tasks }}{% endif %}</td>
   <td>{{ r.resources }}</td>
   <td>{% for c in r.pending %}<span class="tag">{{ c }}</span> {% endfor %}</td>
-  <td class="actions">
-    <a href="/machines/{{ r.name }}/edit">Edit</a>
+  <td>
+    <div class="actions end">
+    <a class="button secondary" href="/machines/{{ r.name }}/edit">Edit</a>
     <form method="post" action="/machines/{{ r.name }}/{% if r.paused %}resume{% else %}pause{% endif %}">
       <input type="hidden" name="csrf" value="{{ token }}">
       <button type="submit" class="secondary">{% if r.paused %}Resume{% else %}Pause{% endif %}</button>
@@ -18,9 +19,10 @@
       <button type="submit" class="secondary" title="Drain running tasks and restart now">Apply now</button>
     </form>
     {% endif %}
-    <a href="/machines/{{ r.name }}/delete" class="danger">Delete</a>
+    <a href="/machines/{{ r.name }}/delete" class="button secondary danger">Delete</a>
+    </div>
   </td>
 </tr>
 {% else %}
-<tr><td colspan="7" class="hint">No machines yet.</td></tr>
+<tr><td colspan="7" class="empty"><strong>No machines yet.</strong><br>Create one to give Multica a runtime of your own.</td></tr>
 {% endfor %}

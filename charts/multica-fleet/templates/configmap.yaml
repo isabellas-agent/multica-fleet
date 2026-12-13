@@ -14,7 +14,6 @@ data:
     "FLEET_MULTICA_APP_URL" $v.multica.appUrl
     "FLEET_PORTAL_REQUIRE_EMAIL_MATCH" $v.portal.requireEmailMatch
     "FLEET_MACHINE_IMAGE" $v.machine.image
-    "FLEET_MACHINE_IMAGES" (include "fleet.join" $v.machine.images)
     "FLEET_MACHINE_RUNTIME_CLASS" $v.machine.runtimeClass
     "FLEET_MACHINE_KATA_RUNTIME_CLASSES" (include "fleet.join" $v.machine.kataRuntimeClasses)
     "FLEET_DEFAULT_MAX_MACHINES_PER_USER" $v.machine.maxMachinesPerUser

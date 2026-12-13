@@ -373,12 +373,12 @@ async fn tokens_and_env_profiles() {
     );
     call(app(&k.uri()), post("/tokens/github/delete", &s, "")).await;
 
-    let (st, _, _) = call(app(&k.uri()), get("/env-profiles", &s)).await;
+    let (st, _, _) = call(app(&k.uri()), get("/agent-envs", &s)).await;
     assert_eq!(st, StatusCode::OK);
     let (st, _, body) = call(
         app(&k.uri()),
         post(
-            "/env-profiles",
+            "/agent-envs",
             &s,
             "name=gitea&description=G&vars=GITEA_HOST%3Dgit.example&mcp=%5B%5D",
         ),
@@ -389,7 +389,7 @@ async fn tokens_and_env_profiles() {
     let (st, _, _) = call(
         app(&k.uri()),
         post(
-            "/env-profiles",
+            "/agent-envs",
             &s,
             "name=gitea&description=G&vars=GITEA_HOST%3Dgit.example&mcp=",
         ),
@@ -436,7 +436,7 @@ async fn tokens_and_env_profiles() {
 }
 
 #[tokio::test]
-async fn profiles_page() {
+async fn profiles_page_is_read_only() {
     let k = kube(vec![common::machine("web", "Online", false, &[])]).await;
     let s = alice();
     let (st, _, body) = call(app(&k.uri()), get("/profiles", &s)).await;
@@ -445,43 +445,21 @@ async fn profiles_page() {
         body.contains("<code>default</code>") && body.contains("<code>img:1</code>"),
         "{body}"
     );
-    let (st, _, body) = call(
-        app(&k.uri()),
-        post(
-            "/profiles/new",
-            &s,
-            "name=big&image=evil%3A1&sandbox=on&env=",
-        ),
-    )
-    .await;
-    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(body.contains("FLEET_MACHINE_IMAGES"));
-    let image = api::config::DEFAULT_MACHINE_IMAGE
-        .replace(':', "%3A")
-        .replace('/', "%2F");
-    let (st, _, _) = call(
-        app(&k.uri()),
-        post(
-            "/profiles/new",
-            &s,
-            &format!("name=big&image={image}&sandbox=off&env=FOO%3D1"),
-        ),
-    )
-    .await;
-    assert_eq!(st, StatusCode::SEE_OTHER);
-    // "default" is used by machine web
-    let (st, _, body) = call(app(&k.uri()), post("/profiles/default/delete", &s, "")).await;
-    assert_eq!(st, StatusCode::CONFLICT);
-    assert!(body.contains("used by: web"));
-    let applied = common::applied(&k).await;
-    let (p, b) = &applied[0];
-    assert_eq!(
-        p,
-        &format!("PATCH {}/fleet-alice-1/machineprofiles/big", common::NS_API)
-    );
-    assert_eq!(b["spec"]["sandbox"], json!("off"));
-    assert_eq!(b["spec"]["env"], json!({"FOO": "1"}));
-    assert_eq!(applied.len(), 1);
+    assert!(body.contains("used by: web"), "{body}");
+    assert!(body.contains("kubectl / GitOps"), "{body}");
+    // no write routes: profiles are declarative
+    for path in [
+        "/profiles/new",
+        "/profiles/default/delete",
+        "/admin/profiles/new",
+    ] {
+        let (st, _, _) = call(app(&k.uri()), post(path, &s, "name=big&image=x")).await;
+        assert!(
+            st == StatusCode::NOT_FOUND || st == StatusCode::METHOD_NOT_ALLOWED,
+            "{path}: {st}"
+        );
+    }
+    assert!(common::applied(&k).await.is_empty());
 }
 
 #[tokio::test]
@@ -522,17 +500,9 @@ async fn admin_page() {
         body.contains("<code>n1</code>") && body.contains("1.0 / 16.0"),
         "{body}"
     );
-    assert!(body.contains(r#"href="/admin/profiles/default/edit""#));
-    // shared profile still used by web
-    assert_eq!(
-        call(
-            app(&k.uri()),
-            post("/admin/profiles/default/delete", &admin, "")
-        )
-        .await
-        .0,
-        StatusCode::CONFLICT
-    );
+    // profiles: read-only list with usage across accounts
+    assert!(body.contains("used by: alice-1/web"), "{body}");
+    assert!(!body.contains("/admin/profiles/"), "{body}");
 
     let (st, _, _) = call(
         app(&k.uri()),

@@ -5,8 +5,9 @@ Per-user [Multica](https://github.com/multica-ai/multica) machines on Kubernetes
 One Multica *machine* is one permanently running pod: the stock `multica daemon` with the agent CLIs
 (Claude Code, Codex, OpenCode 2, Pi, Oh My Pi), a rootful Docker engine and Nix inside a Kata VM, plus
 `fleet-agent` for terminal, health and disk. Users get their own machines and manage them in a web
-portal (OIDC login, their own Multica key): create/edit/pause/delete, profiles, API tokens, env
-profiles, agents, terminal. multica-fleet never speaks the daemon protocol — it manages pods, volumes,
+portal (OIDC login, their own Multica key): create/edit/pause/delete, API tokens, agent environments,
+agents, terminal. Machine profiles (image, VM, Docker, placement) are declarative Kubernetes resources
+maintained by the admins. multica-fleet never speaks the daemon protocol — it manages pods, volumes,
 logins and settings.
 
 Built on top of the `multica-agent-runtime` image (MIT) by niki-on-github.
@@ -20,7 +21,7 @@ Built on top of the `multica-agent-runtime` image (MIT) by niki-on-github.
 
 | Component | Runs as | Role |
 |---|---|---|
-| **portal** (`crates/portal`) | Deployment in `fleet-system` | OIDC login, links a user to their Multica key, all UI (machines, profiles, tokens, env profiles, agents, admin, terminal, audit). Writes CRs and Secrets, never pods. |
+| **portal** (`crates/portal`) | Deployment in `fleet-system` | OIDC login, links a user to their Multica key, all UI (machines, machine profiles read-only, tokens, agent environments, agents, admin, terminal, audit). Writes `Account`/`Machine` CRs and Secrets, never pods or profiles. |
 | **controller** (`crates/controller`) | Deployment in `fleet-system` | Reconciles `Account` (namespace, ServiceAccount, NetworkPolicies, quota, key Secret copy) and `Machine` (PVCs, Service, egress policy, StatefulSet, token Secret, status, drain/update, deletion). Validates `MachineProfile`. |
 | **machine** (`images/machine`) | StatefulSet, 1 replica | Multica daemon with a user key in a Kata VM: CLIs, rootful or rootless Docker, Nix, Chrome/Playwright, `fleet-agent`. |
 | **fleet-agent** (`crates/fleet-agent`) | process inside the machine pod | Bearer-token HTTP on `:8443`: `GET /healthz`, `/v1/status` (daemon `/health`), `/v1/disk`, `POST /v1/drain`, `GET /v1/terminal` (WebSocket PTY), `PUT /v1/files`. |
@@ -31,7 +32,12 @@ API group `fleet.niki-on-github.github.io/v1alpha1`:
 |---|---|---|
 | `Account` (`fa`) | cluster | one per login identity (`issuer`+`subject`) and Multica user; owns the namespace `fleet-<account>`, quota, NetworkPolicies and the copy of the key Secret |
 | `Machine` (`fm`) | namespaced (`fleet-<account>`) | one machine: display name, profile, CLIs, tasks, resources, storage, `envFrom`, paused, update policy |
-| `MachineProfile` | namespaced (own `fleet-<account>`, shared in `fleet-system`) | image, runtime class, Docker/sandbox mode, env, files, node selector, tolerations, egress |
+| `MachineProfile` (`fmp`) | namespaced, **`fleet-system` only** | what a machine runs: image, runtime class, Docker/sandbox mode, env, files, node selector, tolerations, egress, description. Declarative: admins apply them with kubectl / GitOps; every account may use every profile; profiles elsewhere are ignored |
+
+Naming: a **machine profile** (`MachineProfile`) describes the machine (VM, image, Docker). An **agent
+environment** (portal page "Agent environments"; `AGENT_ENV_PROFILE` / "env profile" inside the image)
+is a user's named set of variables and MCP servers for an agent's tasks. **Token sets** are
+user-owned environment variables attached to machines (`envFrom`).
 
 Machine phases: `Pending`, `Starting`, `Online`, `UpdatePending`, `Draining`, `Restarting`, `Paused`,
 `Failed` — see `kubectl get machines -A` and `status.conditions`.
@@ -144,7 +150,7 @@ kubectl create namespace fleet-system
          admins: {anyGroup: ["admins@id.example"]}       # who is an admin
      ingress: {enabled: true, tlsSecretName: fleet-tls}   # or expose the Service yourself
    machine:
-     images: []                                          # extra images users may pick in profiles
+     maximums: {cpuLimit: "16", memoryLimit: 64Gi, dataSize: 1Ti}  # caps users may pick
    storage:
      storageClassName: <rwo class>
      dockerStorageClassName: <block-mode class>
@@ -164,13 +170,27 @@ kubectl create namespace fleet-system
    kubectl get crd | grep fleet.niki-on-github
    ```
 
-4. First use: open `portal.url`, log in, paste your Multica key on `/account`. Then create a
-   `MachineProfile` (`/profiles`, admin: `/admin/profiles/new` for a shared one) and a machine (`/`).
-   Images users may pick: `machine.image` (default `ghcr.io/isabellas-agent/multica-fleet-machine:main`)
-   plus `machine.images` — a user profile's image must be in that allow-list. Shared profiles (in
-   `fleet-system`, admin only) may use any image, runtime class, node selector and tolerations.
+4. Machine profiles (admins, declarative — keep them in Git next to the HelmRelease):
 
-5. Check a machine:
+   ```yaml
+   apiVersion: fleet.niki-on-github.github.io/v1alpha1
+   kind: MachineProfile
+   metadata: {name: default, namespace: fleet-system}
+   spec:
+     description: Standard machine with Docker
+     image: ghcr.io/isabellas-agent/multica-fleet-machine:sha-<short>
+     docker: {enabled: true}      # needs a Kata runtime class
+     sandbox: required            # required | on | off
+     # runtimeClassName: kata-qemu, nodeSelector, tolerations, env, files: optional
+   ```
+
+   `kubectl apply -f` it (or let Flux/Argo CD do it). The portal lists profiles read-only on
+   "Machine profiles" with their validation result; it has no RBAC to change them.
+
+5. First use: open `portal.url`, log in, paste your Multica key on `/account`, then create a machine (`/`)
+   and pick a profile.
+
+6. Check a machine:
 
    ```sh
    kubectl get machines -A                     # phase Online, node, tasks
@@ -230,7 +250,7 @@ cargo test --workspace --locked          # unit + wiremock tests: no cluster nee
 | Symptom | Cause / fix |
 |---|---|
 | `Machine` condition `WrongNamespace` | `Machine`s belong in `fleet-<account>`, never elsewhere. |
-| `ProfileNotFound` / `ProfileInvalid` | Create the `MachineProfile` (own namespace, or shared in `fleet-system`); a user profile's image must be in `machine.image` + `machine.images`; Docker needs a Kata runtime class (`FLEET_MACHINE_KATA_RUNTIME_CLASSES`). |
+| `ProfileNotFound` / `ProfileInvalid` | Apply the `MachineProfile` in `fleet-system` (profiles in other namespaces are ignored); Docker needs a Kata runtime class (`FLEET_MACHINE_KATA_RUNTIME_CLASSES`). The portal's "Machine profiles" page shows why a profile is invalid. |
 | Pod `Pending` | No node with the runtime class (`kubectl get runtimeclass`), block-mode class missing (`docker` PVC stays `Pending`) or not enough CPU/memory for the requests. |
 | `ImagePullBackOff` | The `main` tag moved or the image was never built: use an existing `sha-<short>`/tag and check `kubectl -n fleet-<account> describe pod <machine>-0`. |
 | `Account` not `Ready` | Controller logs (`kubectl -n fleet-system logs deploy/fleet-controller`); the key Secret must be in `fleet-system`. |
@@ -248,7 +268,7 @@ cargo test --workspace --locked          # unit + wiremock tests: no cluster nee
 crates/api            CRDs (Account, Machine, MachineProfile), FLEET_* config, token/URL helpers, crdgen
 crates/multica-client Multica API client (me, runtimes, agents, env)
 crates/controller     Account + Machine reconcilers (pure desired-object builders + kube-runtime loops)
-crates/portal         axum + askama + htmx portal (OIDC, machines, profiles, tokens, agents, admin, terminal, audit)
+crates/portal         axum + askama + htmx portal (OIDC, machines, profiles read-only, tokens, agent environments, agents, admin, terminal, audit)
 crates/fleet-agent    in-pod server: health, status, drain, disk, terminal (PTY/WS), file upload
 charts/multica-fleet  Helm chart: CRDs, controller, portal, values
 images/machine        machine image (Dockerfile, rootfs, licenses) — forked from multica-agent-runtime

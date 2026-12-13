@@ -1,70 +1,103 @@
 {% extends "base.html" %}
 {% block title %}Admin · multica-fleet{% endblock %}
+{% block page %}admin{% endblock %}
 {% block nav %}{% include "_nav.html" %}{% endblock %}
 {% block content %}
-<h1>Admin</h1>
+<div class="page-header">
+  <div>
+    <h1>Admin</h1>
+    <p>All accounts and machines, cluster capacity and the audit log.</p>
+  </div>
+</div>
 
-<h2>Accounts</h2>
-<p class="hint">Empty limit = installation default ({{ default_max }}); shell "default" = {% if shell_users %}on{% else %}off{% endif %} for users, admins per installation setting.</p>
-<table class="machines">
-  <thead><tr><th>Account</th><th>Email</th><th>Machines</th><th>State</th><th>Limit · Shell</th></tr></thead>
-  <tbody>
-  {% for a in accounts %}
-  <tr><td><code>{{ a.name }}</code></td><td>{{ a.email }}</td><td>{{ a.machines }}</td><td>{{ a.ready }}</td>
-    <td><form method="post" action="/admin/accounts/{{ a.name }}" class="actions">
-      <input type="hidden" name="csrf" value="{{ user.csrf }}">
-      <input name="max_machines" value="{{ a.max_machines }}" size="3" inputmode="numeric" placeholder="{{ default_max }}">
-      <select name="shell">{% for v in ["default", "on", "off"] %}<option value="{{ v }}"{% if a.shell == *v %} selected{% endif %}>{{ v }}</option>{% endfor %}</select>
-      <button class="secondary" type="submit">Save</button>
-    </form></td></tr>
-  {% else %}<tr><td colspan="5" class="hint">No accounts.</td></tr>{% endfor %}
-  </tbody>
-</table>
+<div class="stats">
+  <div class="card stat"><div class="label">Accounts</div><div class="value">{{ accounts.len() }}</div></div>
+  <div class="card stat"><div class="label">Machines</div><div class="value">{{ machines.len() }}</div></div>
+  <div class="card stat"><div class="label">Machine profiles</div><div class="value">{{ profiles.len() }}</div></div>
+  <div class="card stat"><div class="label">Nodes</div><div class="value">{{ nodes.len() }}</div></div>
+</div>
 
-<h2>Machines</h2>
-<table class="machines">
-  <thead><tr><th>Account</th><th>Machine</th><th>Phase</th><th>Node</th><th>Tasks</th><th>Resources</th><th></th></tr></thead>
-  <tbody>
-  {% for m in machines %}
-  <tr><td><code>{{ m.account }}</code></td><td>{{ m.row.display_name }}<br><code>{{ m.row.name }}</code></td>
-    <td><span class="phase phase-{{ m.row.phase }}">{{ m.row.phase }}</span>{% if let Some(p) = m.row.problem %}<br><small class="error">{{ p }}</small>{% endif %}</td>
-    <td>{{ m.row.node }}</td><td>{{ m.row.tasks }}</td><td>{{ m.row.resources }}</td>
-    <td class="actions">
-      <form method="post" action="/admin/machines/{{ m.namespace }}/{{ m.row.name }}/{% if m.row.paused %}resume{% else %}pause{% endif %}"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary" type="submit">{% if m.row.paused %}Resume{% else %}Pause{% endif %}</button></form>
-      <form method="post" action="/admin/machines/{{ m.namespace }}/{{ m.row.name }}/delete"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary danger" type="submit">Delete</button></form>
-    </td></tr>
-  {% else %}<tr><td colspan="7" class="hint">No machines.</td></tr>{% endfor %}
-  </tbody>
-</table>
+<section class="card">
+  <div class="card-header"><div><h2>Accounts</h2><p class="hint">Empty limit = installation default ({{ default_max }}); shell "default" = {% if shell_users %}on{% else %}off{% endif %} for users, admins per installation setting.</p></div></div>
+  <div class="table-wrap">
+  <table class="machines">
+    <thead><tr><th>Account</th><th>Email</th><th>Machines</th><th>State</th><th>Limit · Shell</th></tr></thead>
+    <tbody>
+    {% for a in accounts %}
+    <tr><td><code>{{ a.name }}</code></td><td>{{ a.email }}</td><td>{{ a.machines }}</td><td>{{ a.ready }}</td>
+      <td><form method="post" action="/admin/accounts/{{ a.name }}" class="actions">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}">
+        <input class="narrow" name="max_machines" value="{{ a.max_machines }}" size="3" inputmode="numeric" placeholder="{{ default_max }}">
+        <select name="shell">{% for v in ["default", "on", "off"] %}<option value="{{ v }}"{% if a.shell == *v %} selected{% endif %}>{{ v }}</option>{% endfor %}</select>
+        <button class="secondary" type="submit">Save</button>
+      </form></td></tr>
+    {% else %}<tr><td colspan="5" class="empty">No accounts.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
 
-<div class="bar"><h2>Shared profiles</h2><a class="button" href="/admin/profiles/new">New shared profile</a></div>
-<table class="machines">
-  <thead><tr><th>Name</th><th>Image</th><th>Docker</th><th>Sandbox</th><th></th></tr></thead>
-  <tbody>
-  {% for p in profiles %}
-  <tr><td><code>{{ p.name }}</code></td><td><code>{{ p.image }}</code></td><td>{% if p.docker %}yes{% else %}no{% endif %}</td><td>{{ p.sandbox }}</td>
-    <td class="actions"><a href="/admin/profiles/{{ p.name }}/edit">Edit</a>
-      <form method="post" action="/admin/profiles/{{ p.name }}/delete"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary" type="submit">Delete</button></form></td></tr>
-  {% else %}<tr><td colspan="5" class="hint">No shared profiles; users need at least one (e.g. <code>default</code>).</td></tr>{% endfor %}
-  </tbody>
-</table>
+<section class="card">
+  <div class="card-header"><h2>Machines</h2></div>
+  <div class="table-wrap">
+  <table class="machines">
+    <thead><tr><th>Account</th><th>Machine</th><th>Phase</th><th>Node</th><th>Tasks</th><th>Resources</th><th></th></tr></thead>
+    <tbody>
+    {% for m in machines %}
+    <tr><td><code>{{ m.account }}</code></td><td><span class="cell-title">{{ m.row.display_name }}</span><small class="cell-sub"><code>{{ m.row.name }}</code></small></td>
+      <td><span class="phase phase-{{ m.row.phase }}">{{ m.row.phase }}</span>{% if let Some(p) = m.row.problem %}<small class="cell-sub error">{{ p }}</small>{% endif %}</td>
+      <td>{{ m.row.node }}</td><td>{{ m.row.tasks }}</td><td>{{ m.row.resources }}</td>
+      <td><div class="actions end">
+        <form method="post" action="/admin/machines/{{ m.namespace }}/{{ m.row.name }}/{% if m.row.paused %}resume{% else %}pause{% endif %}"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary" type="submit">{% if m.row.paused %}Resume{% else %}Pause{% endif %}</button></form>
+        <form method="post" action="/admin/machines/{{ m.namespace }}/{{ m.row.name }}/delete"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary danger" type="submit">Delete</button></form>
+      </div></td></tr>
+    {% else %}<tr><td colspan="7" class="empty">No machines.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
 
-<h2>Capacity</h2>
-<table class="machines">
-  <thead><tr><th>Node</th><th>Machines</th><th>CPU requested / allocatable</th><th>Memory requested / allocatable</th></tr></thead>
-  <tbody>
-  {% for n in nodes %}<tr><td><code>{{ n.name }}</code></td><td>{{ n.machines }}</td><td>{{ n.cpu }}</td><td>{{ n.memory }}</td></tr>
-  {% else %}<tr><td colspan="4" class="hint">No nodes visible.</td></tr>{% endfor %}
-  </tbody>
-</table>
+<section class="card">
+  <div class="card-header"><div><h2>Machine profiles</h2><p class="hint">Declarative: manage <code>MachineProfile</code> resources in <code>fleet-system</code> with kubectl / GitOps (<code>kubectl -n fleet-system get machineprofiles</code>). The portal never writes them.</p></div><a class="button secondary" href="/profiles">Details</a></div>
+  <div class="table-wrap">
+  <table class="machines">
+    <thead><tr><th>Name</th><th>Image</th><th>Runtime class</th><th>Docker</th><th>Sandbox</th><th>State</th><th>Used by</th></tr></thead>
+    <tbody>
+    {% for p in profiles %}
+    <tr><td><code>{{ p.name }}</code>{% if !p.description.is_empty() %}<small class="cell-sub">{{ p.description }}</small>{% endif %}</td><td><code>{{ p.image }}</code></td><td><code>{{ p.runtime_class }}</code></td>
+      <td>{% if p.docker %}yes{% else %}no{% endif %}</td><td>{{ p.sandbox }}</td>
+      <td>{% match p.valid %}{% when Ok with (_v) %}<span class="badge ok">usable</span>{% when Err with (e) %}<span class="badge bad">invalid</span><small class="cell-sub error">{{ e }}</small>{% endmatch %}</td>
+      <td>{% if p.used_by.is_empty() %}<span class="hint">–</span>{% else %}used by: {{ p.used_by.join(", ") }}{% endif %}</td></tr>
+    {% else %}<tr><td colspan="7" class="empty">No machine profiles; users need at least one (see <a href="/profiles">Machine profiles</a> for an example).</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
 
-<h2>Audit log</h2>
-<table class="machines">
-  <thead><tr><th>Time (UTC)</th><th>Who</th><th>Action</th><th>Target</th><th>Detail</th></tr></thead>
-  <tbody>
-  {% for e in events %}
-  <tr><td><small>{{ e.time }}</small></td><td>{{ e.email }}<br><small class="hint">{{ e.actor }}</small></td><td><code>{{ e.action }}</code></td><td><code>{{ e.target }}</code></td><td>{{ e.detail }}</td></tr>
-  {% else %}<tr><td colspan="5" class="hint">No events (or no FLEET_PORTAL_AUDIT_DIR).</td></tr>{% endfor %}
-  </tbody>
-</table>
+<section class="card">
+  <div class="card-header"><h2>Capacity</h2></div>
+  <div class="table-wrap">
+  <table class="machines">
+    <thead><tr><th>Node</th><th>Machines</th><th>CPU requested / allocatable</th><th>Memory requested / allocatable</th></tr></thead>
+    <tbody>
+    {% for n in nodes %}<tr><td><code>{{ n.name }}</code></td><td>{{ n.machines }}</td><td>{{ n.cpu }}</td><td>{{ n.memory }}</td></tr>
+    {% else %}<tr><td colspan="4" class="empty">No nodes visible.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section class="card">
+  <div class="card-header"><h2>Audit log</h2><span class="hint">last 200 events</span></div>
+  <div class="table-wrap">
+  <table class="machines">
+    <thead><tr><th>Time (UTC)</th><th>Who</th><th>Action</th><th>Target</th><th>Detail</th></tr></thead>
+    <tbody>
+    {% for e in events %}
+    <tr><td><small>{{ e.time }}</small></td><td>{{ e.email }}<small class="cell-sub">{{ e.actor }}</small></td><td><code>{{ e.action }}</code></td><td><code>{{ e.target }}</code></td><td>{{ e.detail }}</td></tr>
+    {% else %}<tr><td colspan="5" class="empty">No events (or no FLEET_PORTAL_AUDIT_DIR).</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
 {% endblock %}

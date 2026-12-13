@@ -1,61 +1,82 @@
 {% extends "base.html" %}
 {% block title %}Agents · multica-fleet{% endblock %}
+{% block page %}agents{% endblock %}
 {% block nav %}{% include "_nav.html" %}{% endblock %}
 {% block content %}
-<div class="bar">
-  <h1>Agents</h1>
+<div class="page-header">
+  <div>
+    <h1>Agents</h1>
+    <p>Multica agents that run on your machines' runtimes, and who else may use those runtimes.</p>
+  </div>
   {% if workspaces.len() > 1 %}
-  <form method="get" action="/agents">
+  <form method="get" action="/agents" class="actions">
     <select name="ws">{% for (id, name) in workspaces %}<option value="{{ id }}"{% if *id == ws %} selected{% endif %}>{{ name }}</option>{% endfor %}</select>
-    <button class="secondary" type="submit">Switch</button>
+    <button class="secondary" type="submit">Switch workspace</button>
   </form>
   {% endif %}
 </div>
-{% if let Some(e) = error %}<p class="error" role="alert">{{ e }}</p>{% endif %}
+{% if let Some(e) = error %}<div class="alert alert-error" role="alert"><p>{{ e }}</p></div>{% endif %}
 
-<h2>Runtimes of your machines</h2>
-<table class="machines">
-  <thead><tr><th>Runtime</th><th>Machine</th><th>Status</th><th>Sharing</th></tr></thead>
-  <tbody>
-  {% for r in runtimes %}
-  <tr><td>{{ r.name }}<br><small class="hint">{{ r.provider }}</small></td><td><a href="/machines/{{ r.machine }}">{{ r.machine }}</a></td><td>{{ r.status }}</td>
-    <td><form method="post" action="/runtimes/{{ r.id }}/sharing" class="actions">
+<section class="card">
+  <div class="card-header"><h2>Runtimes of your machines</h2></div>
+  <div class="table-wrap">
+  <table class="machines">
+    <thead><tr><th>Runtime</th><th>Machine</th><th>Status</th><th>Sharing</th></tr></thead>
+    <tbody>
+    {% for r in runtimes %}
+    <tr><td><span class="cell-title">{{ r.name }}</span><small class="cell-sub">{{ r.provider }}</small></td><td><a href="/machines/{{ r.machine }}">{{ r.machine }}</a></td>
+      <td>{% if r.status == "online" %}<span class="badge ok">online</span>{% else %}<span class="badge idle">{{ r.status }}</span>{% endif %}</td>
+      <td><form method="post" action="/runtimes/{{ r.id }}/sharing" class="actions">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="ws" value="{{ ws }}">
+        <select name="visibility"><option value="private"{% if r.visibility != "public" %} selected{% endif %}>private</option><option value="public"{% if r.visibility == "public" %} selected{% endif %}>public</option></select>
+        <input name="shared_with" value="{{ r.shared_with }}" placeholder="member ids">
+        <button class="secondary" type="submit">Save</button>
+      </form></td></tr>
+    {% else %}<tr><td colspan="4" class="empty">No runtimes yet; they appear once a machine is online.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section class="card">
+  <div class="card-header"><h2>Agents on your machines</h2></div>
+  <div class="card-body">
+  {% for ag in agents %}
+  <details class="profile">
+    <summary><strong>{{ ag.name }}</strong> <span class="hint">{{ ag.runtime }}{% if !ag.model.is_empty() %} · {{ ag.model }}{% endif %}</span>{% if !ag.profile.is_empty() %} <span class="tag">{{ ag.profile }}</span>{% endif %}</summary>
+    <form method="post" action="/agents/{{ ag.id }}" class="stack">
       <input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="ws" value="{{ ws }}">
-      <select name="visibility"><option value="private"{% if r.visibility != "public" %} selected{% endif %}>private</option><option value="public"{% if r.visibility == "public" %} selected{% endif %}>public</option></select>
-      <input name="shared_with" value="{{ r.shared_with }}" placeholder="member ids">
-      <button class="secondary" type="submit">Save</button>
-    </form></td></tr>
-  {% else %}<tr><td colspan="4" class="hint">No runtimes yet; they appear once a machine is online.</td></tr>{% endfor %}
-  </tbody>
-</table>
-
-<h2>Agents on your machines</h2>
-{% for ag in agents %}
-<details class="profile">
-  <summary><strong>{{ ag.name }}</strong> · {{ ag.runtime }}{% if !ag.model.is_empty() %} · {{ ag.model }}{% endif %}{% if !ag.profile.is_empty() %} · <span class="tag">{{ ag.profile }}</span>{% endif %}</summary>
-  <form method="post" action="/agents/{{ ag.id }}" class="stack">
-    <input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="ws" value="{{ ws }}">
-    <label>Name <input name="name" value="{{ ag.name }}" required></label>
-    <label>Runtime <select name="runtime_id">{% for r in runtimes %}<option value="{{ r.id }}"{% if r.id == ag.runtime_id %} selected{% endif %}>{{ r.name }} ({{ r.machine }})</option>{% endfor %}</select></label>
-    <label>Model <input name="model" value="{{ ag.model }}"></label>
-    <label>Description <input name="description" value="{{ ag.description }}"></label>
-    <label>Env profile <select name="env_profile"><option value="">none</option>{% for p in env_profiles %}<option value="{{ p }}"{% if *p == ag.profile %} selected{% endif %}>{{ p }}</option>{% endfor %}</select></label>
-    <button type="submit">Save</button>
-  </form>
-</details>
-{% else %}<p class="hint">No agents on your machines yet.</p>{% endfor %}
+      <div class="form-grid">
+        <label>Name <input name="name" value="{{ ag.name }}" required></label>
+        <label>Runtime <select name="runtime_id">{% for r in runtimes %}<option value="{{ r.id }}"{% if r.id == ag.runtime_id %} selected{% endif %}>{{ r.name }} ({{ r.machine }})</option>{% endfor %}</select></label>
+        <label>Model <input name="model" value="{{ ag.model }}"></label>
+        <label>Agent environment <select name="env_profile"><option value="">none</option>{% for p in env_profiles %}<option value="{{ p }}"{% if *p == ag.profile %} selected{% endif %}>{{ p }}</option>{% endfor %}</select></label>
+        <label class="full">Description <input name="description" value="{{ ag.description }}"></label>
+      </div>
+      <div class="form-actions"><button type="submit">Save</button></div>
+    </form>
+  </details>
+  {% else %}<p class="hint">No agents on your machines yet.</p>{% endfor %}
+  </div>
+</section>
 
 {% if !runtimes.is_empty() %}
-<h2>New agent</h2>
-<form method="post" action="/agents" class="stack">
-  <input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="ws" value="{{ ws }}">
-  <label>Name <input name="name" required></label>
-  <label>Runtime <select name="runtime_id">{% for r in runtimes %}<option value="{{ r.id }}">{{ r.name }} ({{ r.machine }})</option>{% endfor %}</select></label>
-  <label>Model <small class="hint">empty = the CLI's default</small><input name="model"></label>
-  <label>Description <input name="description"></label>
-  <label>Instructions <textarea name="instructions" rows="4"></textarea></label>
-  <label>Env profile <select name="env_profile"><option value="">none</option>{% for p in env_profiles %}<option value="{{ p }}">{{ p }}</option>{% endfor %}</select></label>
-  <button type="submit">Create agent</button>
-</form>
+<section class="card">
+  <div class="card-header"><h2>New agent</h2></div>
+  <div class="card-body">
+    <form method="post" action="/agents" class="stack">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="ws" value="{{ ws }}">
+      <div class="form-grid">
+        <label>Name <input name="name" required></label>
+        <label>Runtime <select name="runtime_id">{% for r in runtimes %}<option value="{{ r.id }}">{{ r.name }} ({{ r.machine }})</option>{% endfor %}</select></label>
+        <label>Model <small>empty = the CLI's default</small><input name="model"></label>
+        <label>Agent environment <small>variables + MCP servers (<a href="/agent-envs">manage</a>)</small><select name="env_profile"><option value="">none</option>{% for p in env_profiles %}<option value="{{ p }}">{{ p }}</option>{% endfor %}</select></label>
+        <label class="full">Description <input name="description"></label>
+        <label class="full">Instructions <textarea name="instructions" rows="4"></textarea></label>
+      </div>
+      <div class="form-actions"><button type="submit">Create agent</button></div>
+    </form>
+  </div>
+</section>
 {% endif %}
 {% endblock %}

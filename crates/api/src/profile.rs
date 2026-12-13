@@ -1,4 +1,6 @@
-//! `MachineProfile`: image and pod settings of machines; own (`fleet-<user>`) or shared (`fleet-system`).
+//! `MachineProfile`: image and pod settings of machines. Declarative only: admins manage them as
+//! Kubernetes resources in `fleet-system` (kubectl / GitOps); every account may use every profile and
+//! the portal shows them read-only. Profiles in other namespaces are ignored.
 
 use std::collections::BTreeMap;
 
@@ -22,9 +24,9 @@ use crate::common::LocalRef;
 )]
 #[serde(rename_all = "camelCase")]
 pub struct MachineProfileSpec {
-    /// Must be in `FLEET_MACHINE_IMAGES` for user profiles.
+    /// Machine image.
     pub image: String,
-    /// Admin only. Empty: `FLEET_MACHINE_RUNTIME_CLASS`.
+    /// Empty: `FLEET_MACHINE_RUNTIME_CLASS`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_class_name: Option<String>,
     #[serde(default)]
@@ -37,16 +39,17 @@ pub struct MachineProfileSpec {
     /// Config files mounted into the machine.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<ProfileFile>,
-    /// Admin only.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub node_selector: BTreeMap<String, String>,
-    /// Admin only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tolerations: Vec<Toleration>,
-    /// NetworkPolicy egress presets; beyond the defaults admin only.
+    /// NetworkPolicy egress presets (P4).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub egress: Vec<String>,
-    /// Shared profiles only.
+    /// One line shown in the portal's profile list and machine form.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Reserved (all profiles are available to every account).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sharing: Option<ProfileSharing>,
 }
@@ -131,33 +134,17 @@ pub struct MachineProfileStatus {
     pub message: Option<String>,
 }
 
-/// Checks a profile before machines use it. `shared` = profile in `fleet-system` (written by admins);
-/// user profiles may only use `FLEET_MACHINE_IMAGES` and no admin-only fields.
-pub fn validate(
-    profile: &MachineProfileSpec,
-    shared: bool,
-    cfg: &crate::Config,
-) -> Result<(), String> {
+/// Checks a profile before machines use it (profiles are admin-written, so only consistency).
+pub fn validate(profile: &MachineProfileSpec, cfg: &crate::Config) -> Result<(), String> {
+    if profile.image.trim().is_empty() {
+        return Err("image is empty".into());
+    }
     let class = runtime_class(profile, cfg);
     if profile.docker.enabled && !cfg.machine_kata_runtime_classes.contains(&class) {
         return Err(format!(
             "Docker needs a Kata runtime class ({}), not {class:?}",
             cfg.machine_kata_runtime_classes.join(", ")
         ));
-    }
-    if !shared {
-        if !cfg.machine_images.contains(&profile.image) {
-            return Err(format!(
-                "image {:?} is not in FLEET_MACHINE_IMAGES",
-                profile.image
-            ));
-        }
-        if profile.runtime_class_name.is_some()
-            || !profile.node_selector.is_empty()
-            || !profile.tolerations.is_empty()
-        {
-            return Err("runtimeClassName, nodeSelector and tolerations are admin-only".into());
-        }
     }
     Ok(())
 }

@@ -33,7 +33,6 @@ pub struct Config {
     pub portal_audit_dir: Option<String>,
     // Machines
     pub machine_image: String,
-    pub machine_images: Vec<String>,
     pub machine_runtime_class: String,
     pub machine_kata_runtime_classes: Vec<String>,
     pub default_max_machines_per_user: u32,
@@ -135,10 +134,6 @@ impl Config {
         let r = Reader(&vars);
         let machine_image = r.string("FLEET_MACHINE_IMAGE", DEFAULT_MACHINE_IMAGE);
         let machine_runtime_class = r.string("FLEET_MACHINE_RUNTIME_CLASS", "kata-qemu");
-        let mut machine_images = r.list("FLEET_MACHINE_IMAGES", &[]);
-        if !machine_images.contains(&machine_image) {
-            machine_images.insert(0, machine_image.clone());
-        }
         Ok(Self {
             multica_server_url: r
                 .opt("FLEET_MULTICA_SERVER_URL")
@@ -155,7 +150,6 @@ impl Config {
             portal_session_key_file: r.opt("FLEET_PORTAL_SESSION_KEY_FILE"),
             portal_session_ttl: r.duration("FLEET_PORTAL_SESSION_TTL", "8h")?,
             portal_audit_dir: r.opt("FLEET_PORTAL_AUDIT_DIR"),
-            machine_images,
             machine_image,
             machine_kata_runtime_classes: r.list(
                 "FLEET_MACHINE_KATA_RUNTIME_CLASSES",
@@ -375,7 +369,6 @@ mod tests {
         assert_eq!(c.portal_session_ttl, Duration::from_secs(8 * 3600));
         assert_eq!(c.machine_runtime_class, "kata-qemu");
         assert_eq!(c.machine_kata_runtime_classes, ["kata-qemu"]);
-        assert_eq!(c.machine_images, [DEFAULT_MACHINE_IMAGE]);
         assert_eq!(c.default_max_machines_per_user, 3);
         assert_eq!(c.default_max_concurrent_tasks, 4);
         assert_eq!(
@@ -429,13 +422,12 @@ mod tests {
     fn overrides_and_errors() {
         let c = cfg(&[
             ("FLEET_MACHINE_IMAGE", "img:2"),
-            ("FLEET_MACHINE_IMAGES", "img:1, img:3"),
             ("FLEET_SHELL_USERS", "TRUE"),
             ("FLEET_STORAGE_RECLAIM_POLICY", "Delete"),
             ("FLEET_STORAGE_CLASS", "  "),
         ])
         .unwrap();
-        assert_eq!(c.machine_images, ["img:2", "img:1", "img:3"]);
+        assert_eq!(c.machine_image, "img:2");
         assert!(c.shell_users);
         assert_eq!(c.storage_reclaim_policy, ReclaimPolicy::Delete);
         assert_eq!(c.storage_class, None);

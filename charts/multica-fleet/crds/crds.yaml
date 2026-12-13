@@ -400,6 +400,9 @@ spec:
         properties:
           spec:
             properties:
+              description:
+                description: One line shown in the portal's profile list and machine form.
+                type: string
               docker:
                 default:
                   enabled: true
@@ -410,7 +413,7 @@ spec:
                     type: boolean
                 type: object
               egress:
-                description: NetworkPolicy egress presets; beyond the defaults admin only.
+                description: NetworkPolicy egress presets (P4).
                 items:
                   type: string
                 type: array
@@ -444,15 +447,14 @@ spec:
                   type: object
                 type: array
               image:
-                description: Must be in `FLEET_MACHINE_IMAGES` for user profiles.
+                description: Machine image.
                 type: string
               nodeSelector:
                 additionalProperties:
                   type: string
-                description: Admin only.
                 type: object
               runtimeClassName:
-                description: 'Admin only. Empty: `FLEET_MACHINE_RUNTIME_CLASS`.'
+                description: 'Empty: `FLEET_MACHINE_RUNTIME_CLASS`.'
                 nullable: true
                 type: string
               sandbox:
@@ -464,7 +466,7 @@ spec:
                 - off
                 type: string
               sharing:
-                description: Shared profiles only.
+                description: Reserved (all profiles are available to every account).
                 nullable: true
                 properties:
                   allAccounts:
@@ -472,7 +474,6 @@ spec:
                     type: boolean
                 type: object
               tolerations:
-                description: Admin only.
                 items:
                   properties:
                     effect:

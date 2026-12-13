@@ -77,13 +77,9 @@ pub struct MachineObjects {
     pub egress: NetworkPolicy,
 }
 
-/// Checks a profile before machines use it. `shared` = profile in `fleet-system` (written by admins).
-pub fn validate_profile(
-    profile: &MachineProfileSpec,
-    shared: bool,
-    cfg: &Config,
-) -> Result<(), String> {
-    api::profile::validate(profile, shared, cfg)
+/// Checks a profile before machines use it.
+pub fn validate_profile(profile: &MachineProfileSpec, cfg: &Config) -> Result<(), String> {
+    api::profile::validate(profile, cfg)
 }
 
 fn runtime_class(profile: &MachineProfileSpec, cfg: &Config) -> String {
@@ -849,22 +845,18 @@ spec:
     #[test]
     fn profile_validation() {
         let c = cfg();
-        assert!(validate_profile(&profile("image: img:1"), false, &c).is_ok());
-        assert!(validate_profile(&profile("image: other"), false, &c).is_err());
-        assert!(validate_profile(&profile("image: other"), true, &c).is_ok());
-        assert!(
-            validate_profile(&profile("image: img:1\nruntimeClassName: runc"), true, &c).is_err()
-        );
+        assert!(validate_profile(&profile("image: img:1"), &c).is_ok());
+        // any image, node selector: profiles are admin-written
+        assert!(validate_profile(&profile("image: other\nnodeSelector: {a: b}"), &c).is_ok());
+        assert!(validate_profile(&profile("image: ' '"), &c).is_err());
+        // Docker needs a Kata class
+        assert!(validate_profile(&profile("image: img:1\nruntimeClassName: runc"), &c).is_err());
         assert!(
             validate_profile(
                 &profile("image: img:1\nruntimeClassName: runc\ndocker: {enabled: false}"),
-                true,
                 &c
             )
             .is_ok()
-        );
-        assert!(
-            validate_profile(&profile("image: img:1\nnodeSelector: {a: b}"), false, &c).is_err()
         );
     }
 }

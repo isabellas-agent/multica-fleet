@@ -14,7 +14,9 @@
   ws.onmessage = (e) => term.write(typeof e.data === "string" ? e.data : new Uint8Array(e.data));
   ws.onclose = (e) => {
     term.write(`\r\n\x1b[2m[closed${e.reason ? ": " + e.reason : ""}]\x1b[0m\r\n`);
-    document.getElementById("terminal-state").textContent = "closed";
+    const st = document.getElementById("terminal-state");
+    st.textContent = "closed";
+    st.className = "badge idle";
   };
   term.onData((d) => ws.readyState === 1 && ws.send(enc.encode(d)));
   const resize = () => {

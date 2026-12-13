@@ -16,8 +16,12 @@ metadata:
   labels: {{- include "fleet.labels" . | nindent 4 }}
 rules:
   - apiGroups: [fleet.niki-on-github.github.io]
-    resources: [accounts, machines, machineprofiles]
+    resources: [accounts, machines]
     verbs: [get, list, watch, create, patch, update, delete]
+  # profiles are declarative (kubectl / GitOps); the portal only shows them
+  - apiGroups: [fleet.niki-on-github.github.io]
+    resources: [machineprofiles]
+    verbs: [get, list, watch]
   - apiGroups: [""]
     resources: [nodes]
     verbs: [get, list]

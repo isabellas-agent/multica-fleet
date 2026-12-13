@@ -1,16 +1,26 @@
 {% extends "base.html" %}
 {% block title %}Machines · multica-fleet{% endblock %}
+{% block page %}machines{% endblock %}
 {% block nav %}{% include "_nav.html" %}{% endblock %}
 {% block content %}
-<div class="bar">
-  <h1>Machines</h1>
-  {% if can_create %}<a class="button" href="/machines/new">New machine</a>
-  {% else %}<span class="hint">Limit of {{ max_machines }} machines reached</span>{% endif %}
+<div class="page-header">
+  <div>
+    <h1>Machines</h1>
+    <p>Each machine runs the Multica daemon with your key in its own VM. Status updates live.</p>
+  </div>
+  <div class="actions">
+    {% if can_create %}<a class="button" href="/machines/new">+ New machine</a>
+    {% else %}<span class="badge idle">Limit of {{ max_machines }} machines reached</span>{% endif %}
+  </div>
 </div>
-<table class="machines">
-  <thead><tr><th>Machine</th><th>Phase</th><th>Node</th><th>Tasks</th><th>Resources</th><th>Pending changes</th><th></th></tr></thead>
-  <tbody hx-ext="sse" sse-connect="/machines/stream" sse-swap="machines">
+<section class="card">
+  <div class="table-wrap">
+  <table class="machines">
+    <thead><tr><th>Machine</th><th>Phase</th><th>Node</th><th>Tasks</th><th>Resources</th><th>Pending changes</th><th></th></tr></thead>
+    <tbody hx-ext="sse" sse-connect="/machines/stream" sse-swap="machines">
 {% include "_machines_rows.html" %}
-  </tbody>
-</table>
+    </tbody>
+  </table>
+  </div>
+</section>
 {% endblock %}
