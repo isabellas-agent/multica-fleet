@@ -1,0 +1,58 @@
+# Every value below ends up as a FLEET_* environment variable (ConfigMap <release>-config).
+# Empty values use the built-in defaults of crates/api/src/config.rs.
+
+multica:
+  serverUrl: ""            # FLEET_MULTICA_SERVER_URL (required), e.g. http://multica-backend.multica.svc:8080
+  appUrl: ""               # FLEET_MULTICA_APP_URL
+
+portal:
+  requireEmailMatch: true  # FLEET_PORTAL_REQUIRE_EMAIL_MATCH
+
+machine:
+  image: ""                # FLEET_MACHINE_IMAGE
+  images: []               # FLEET_MACHINE_IMAGES (allow-list for user profiles)
+  runtimeClass: kata-qemu  # FLEET_MACHINE_RUNTIME_CLASS
+  kataRuntimeClasses: [kata-qemu]   # FLEET_MACHINE_KATA_RUNTIME_CLASSES
+  maxMachinesPerUser: 3    # FLEET_DEFAULT_MAX_MACHINES_PER_USER
+  maxConcurrentTasks: 4    # FLEET_DEFAULT_MAX_CONCURRENT_TASKS
+  resources:
+    cpuRequest: "1"
+    cpuLimit: "8"
+    memoryRequest: 4Gi
+    memoryLimit: 16Gi
+  startTimeout: 10m        # FLEET_MACHINE_START_TIMEOUT
+  updateWait: 6h           # FLEET_MACHINE_UPDATE_WAIT
+  drainTimeout: 2h         # FLEET_MACHINE_DRAIN_TIMEOUT
+  maxParallelUpdates: 2    # FLEET_MACHINE_MAX_PARALLEL_UPDATES
+
+storage:
+  storageClassName: ""          # FLEET_STORAGE_CLASS (home, data)
+  dockerStorageClassName: ""    # FLEET_DOCKER_STORAGE_CLASS (must support volumeMode: Block)
+  sizes: {home: 5Gi, data: 100Gi, docker: 50Gi}
+  reclaimPolicy: Retain         # FLEET_STORAGE_RECLAIM_POLICY
+
+shell:
+  users: false             # FLEET_SHELL_USERS
+  admins: true             # FLEET_SHELL_ADMINS
+  idleTimeout: 30m         # FLEET_SHELL_IDLE_TIMEOUT
+loginCommands: [claude, codex, pi, omp, gh]   # FLEET_LOGIN_COMMANDS
+
+retention:
+  taskDirsCompleted: 14d
+  taskDirsArtifacts: 12h
+  taskDirsIdleChat: 7d
+  taskDirsMax: 30d
+  auditLog: 90d
+
+# Extra FLEET_* variables (name: value), applied last.
+extraConfig: {}
+
+controller:
+  image:
+    repository: ghcr.io/niki-on-github/multica-fleet-controller
+    tag: ""                # default: Chart appVersion
+    pullPolicy: IfNotPresent
+  logLevel: info           # RUST_LOG
+  resources:
+    requests: {cpu: 20m, memory: 64Mi}
+    limits: {memory: 256Mi}

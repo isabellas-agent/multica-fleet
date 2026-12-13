@@ -1,6 +1,6 @@
 # multica-fleet progress
 
-**Next: S7** · Rules: `AGENTS.md` · Plan: `PLAN-SUMMARY.md` (line refs into `plan/multica-fleet/main.typ`)
+**Next: P2a** · Rules: `AGENTS.md` · Plan: `PLAN-SUMMARY.md` (line refs into `plan/multica-fleet/main.typ`)
 
 | Step | What | Status | Notes |
 |------|------|--------|-------|
@@ -12,10 +12,13 @@
 | S5a | controller: Account → desired objects (namespace, NetworkPolicies, quota, SA, key Secret copy), pure fns + tests | done | `controller::account::desired`; ns not owned by Account (finalizer deletes) |
 | S5b | controller: kube-runtime loop for Account (server-side apply, status, finalizer stub), `main` with config | done | compiles, untested on a cluster (no kubectl here); key rotation seen within 10 min requeue |
 | S6 | controller: Machine → StatefulSet/PVC/Secret builder (pure fns + tests) | done | `controller::machine::{desired, validate_profile}`; pod-template hash annotation; no egress NetPol per profile yet (P4) |
-| S7 | controller: Machine reconcile loop, phases, pause, finalizer | todo | after spike results |
-| S8 | controller: update/drain logic (whenIdle/now, parallel limit) | todo | after spike results |
-| S9 | Helm chart (CRDs, controller, RBAC, ConfigMap from values) | todo | |
-| P2 | machine image + fleet-agent | later | split into steps when reached |
+| S9 | Helm chart (CRDs, controller, RBAC, ConfigMap from values) | done | `helm lint` ok (nixpkgs#kubernetes-helm); portal added in P3 |
+| P2a | `images/machine/`: copy Dockerfile + rootfs from multica-agent-runtime, drop web UI/ttyd, entrypoint: `FLEET_DOCKER_DEVICE`, `FLEET_MACHINE_CLIS` | todo | |
+| P2b | `crates/fleet-agent`: token auth, `GET /status` (daemon health), `POST /drain`, disk usage; tests | todo | |
+| P2c | fleet-agent: terminal (PTY over WebSocket), file upload | todo | |
+| P2d | `images/controller/` + `images/portal/` Dockerfiles, GitHub workflow (build, test, images) | todo | |
+| S7 | controller: Machine reconcile loop, phases, pause, finalizer (status via fleet-agent) | todo | needs P2b |
+| S8 | controller: update/drain logic (whenIdle/now, parallel limit) | todo | needs P2b + spike results |
 | P3 | portal | later | split into steps when reached |
 | P4/P5 | policies, ops, migration | later | |
 
