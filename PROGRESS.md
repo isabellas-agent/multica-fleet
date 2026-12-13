@@ -1,6 +1,6 @@
 # multica-fleet progress
 
-**Next: S7c** · Rules: `AGENTS.md` · Plan: `PLAN-SUMMARY.md` (line refs into `plan/multica-fleet/main.typ`)
+**Next: P2c** · Rules: `AGENTS.md` · Plan: `PLAN-SUMMARY.md` (line refs into `plan/multica-fleet/main.typ`)
 
 | Step | What | Status | Notes |
 |------|------|--------|-------|
@@ -19,7 +19,7 @@
 | P2d | `images/controller/` + `images/portal/` Dockerfiles, GitHub workflow (build, test, images); machine image builds fleet-agent + entrypoint starts it (`FLEET_AGENT_TOKEN_FILE`); Multica LICENSE | done | controller image + fleet-agent stage built locally; full machine image only in CI (`.github/workflows/ci.yml`, pushes ghcr.io/<owner>/... on main); portal image in P3 |
 | S7a | controller: machine decision logic (phases, whenIdle/now, drain, pause, parallel limit input) + fleet-agent token Secret/mount | done | `controller::machine_state::decide`; `machine::{agent_token_secret,new_token}` |
 | S7b | controller: Machine reconcile loop: load Account + profile (own ns, else fleet-system), validate, create token Secret once, apply Service/StatefulSet per `decide`, call fleet-agent (`/v1/status`, `/v1/drain`), status (phase, runtimes, activeTasks, pendingChanges, updateWaitingSince), count updates in progress for the parallel limit | done | `controller::machine_controller`; compiles + pure helpers tested, untested on a cluster; `status.runtimes` = daemon `/health` (workspace + runtime id, provider empty), kept while daemon down; profile changes picked up by 60 s requeue (no profile watch yet); volumeClaimTemplates are immutable → storage size changes fail to apply (handle in P4) |
-| S7c | controller: Machine finalizer: drain, delete runtimes via multica-client (agents bound → condition), delete StatefulSet | todo | |
+| S7c | controller: Machine finalizer: drain, delete runtimes via multica-client (agents bound → condition), delete StatefulSet | done | finalizer `fleet.niki-on-github.github.io/machine`; order: drain (if tasks run) → delete StatefulSet → wait for pod gone → delete `status.runtimes` with the account key (409 → condition `Deleting/AgentsBound`, retried every 60 s; 404 = gone). Runtimes never seen in `/health` are not deleted. Admin escape hatch: remove the finalizer by hand |
 | P3 | portal | later | split into steps when reached |
 | P4/P5 | policies, ops, migration | later | |
 

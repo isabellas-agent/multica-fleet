@@ -308,6 +308,7 @@ dependencies = [
  "futures",
  "k8s-openapi",
  "kube",
+ "multica-client",
  "reqwest",
  "serde_json",
  "serde_yaml",
