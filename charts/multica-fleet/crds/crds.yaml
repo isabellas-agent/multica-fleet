@@ -94,6 +94,12 @@ spec:
                         nullable: true
                         type: string
                     type: object
+                  volumes:
+                    description: |-
+                      How long kept volumes (`storage-reclaim-policy: Retain`) survive a deleted machine; empty =
+                      `FLEET_RETENTION_VOLUMES`.
+                    nullable: true
+                    type: string
                 type: object
               shell:
                 description: 'Admin only. Empty: `FLEET_SHELL_USERS` / `FLEET_SHELL_ADMINS`.'

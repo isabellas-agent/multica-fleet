@@ -161,6 +161,8 @@ async fn apply(account: &Account, ctx: &Ctx) -> Result<Action, Error> {
             .await?;
     }
     sync_copies(account, ctx, &ns).await?;
+    // kept volumes of deleted machines expire (R4); also runs while the account is idle
+    crate::machine_controller::sweep_volumes(account, ctx, &ns).await?;
 
     let ready = if key_ref.namespace != SYSTEM_NAMESPACE {
         Condition::new(

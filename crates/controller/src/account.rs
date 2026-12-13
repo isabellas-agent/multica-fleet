@@ -112,11 +112,10 @@ pub fn desired(account: &Account, token: Option<&[u8]>, cfg: &Config) -> Account
         spec: Some(ResourceQuotaSpec {
             hard: Some(BTreeMap::from([
                 ("pods".to_string(), Quantity(max_machines.to_string())),
-                // home, data, docker per machine
-                (
-                    "persistentvolumeclaims".to_string(),
-                    Quantity((max_machines * 3).to_string()),
-                ),
+                // No `persistentvolumeclaims` quota: kept volumes of deleted machines would count
+                // against it and block creating a new machine (cluster test R4). The machine count
+                // is enforced by `pods` here and by the portal (`maxMachines`); kept volumes expire
+                // by `FLEET_RETENTION_VOLUMES`.
                 // safety net behind the portal's per-machine maximums
                 (
                     "limits.cpu".to_string(),
@@ -322,7 +321,8 @@ spec:
         let hard = |o: AccountObjects| o.quota.spec.unwrap().hard.unwrap();
         let h = hard(desired(&account(None), None, &cfg()));
         assert_eq!(h["pods"].0, "3");
-        assert_eq!(h["persistentvolumeclaims"].0, "9");
+        // kept volumes must never block a new machine (R4): no PVC count in the quota
+        assert!(!h.contains_key("persistentvolumeclaims"));
         // 3 × (16 CPU + 1 overhead headroom), 3 × (64Gi + 1Gi)
         assert_eq!(h["limits.cpu"].0, "51000m");
         assert_eq!(

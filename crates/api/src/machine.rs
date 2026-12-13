@@ -106,6 +106,25 @@ pub struct UpdateSettings {
 /// once; the controller removes it after applying (or when nothing is pending).
 pub const APPLY_NOW_ANNOTATION: &str = "fleet.niki-on-github.github.io/apply-now";
 
+/// Set on the volumes of a deleted machine when they are kept (`storage-reclaim-policy: Retain`):
+/// RFC 3339 time of the release, so the retention sweep knows when to delete them and the portal
+/// can show them with their expiry.
+pub const RELEASED_ANNOTATION: &str = "fleet.niki-on-github.github.io/released-at";
+/// Label next to [`RELEASED_ANNOTATION`], so the sweep and the portal can list kept volumes cheaply.
+pub const RELEASED_LABEL: &str = "fleet.niki-on-github.github.io/released";
+/// Volume suffix → the machine name it belonged to (`web-home` → `web`).
+pub const VOLUMES: [&str; 3] = ["home", "data", "docker"];
+
+/// Machine name of a volume claim (`<machine>-home`, `-data`, `-docker`).
+pub fn machine_of_pvc(claim: &str) -> Option<&str> {
+    claim.rsplit_once('-').and_then(|(machine, volume)| {
+        VOLUMES
+            .contains(&volume)
+            .then_some(machine)
+            .filter(|m| !m.is_empty())
+    })
+}
+
 /// When a change that needs a new pod is applied.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

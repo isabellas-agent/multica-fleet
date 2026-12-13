@@ -77,6 +77,10 @@ pub struct ShellSettings {
 pub struct Retention {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_dirs: Option<TaskDirRetention>,
+    /// How long kept volumes (`storage-reclaim-policy: Retain`) survive a deleted machine; empty =
+    /// `FLEET_RETENTION_VOLUMES`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volumes: Option<String>,
 }
 
 /// Durations like `14d`, `12h`, `30m`; passed to the daemon's `MULTICA_GC_*` settings.

@@ -35,6 +35,10 @@ pub fn device_name(account: &str, machine: &str) -> String {
 pub const DOCKER_DEVICE: &str = "/dev/docker-disk";
 /// Annotation on the pod template with the hash of all inputs (detects pending changes).
 pub const HASH_ANNOTATION: &str = "fleet.niki-on-github.github.io/applied-hash";
+pub use api::machine::{RELEASED_ANNOTATION, RELEASED_LABEL, VOLUMES, machine_of_pvc};
+
+/// Variable read by `agent-sandbox`: variables that look secret but are passed into the task sandbox.
+pub const SANDBOX_PASS_ENV: &str = "AGENT_SANDBOX_PASS_ENV";
 
 /// Directory of the fleet-agent token (`token`) in the machine; see `fleet.sh`.
 pub const FLEET_AGENT_TOKEN_DIR: &str = "/etc/fleet-agent";
@@ -517,6 +521,72 @@ pub fn desired(
     }
 }
 
+/// Adds the names of the variables of the machine's attached token sets to
+/// `AGENT_SANDBOX_PASS_ENV`, so they reach the task sandbox: `agent-sandbox` drops every variable
+/// whose name looks secret unless it is listed there (cluster test R2). The values stay in the
+/// Secrets; the controller reads them from the copied token Secrets only to learn their keys.
+/// The pod-template hash is recomputed, so attaching a token set restarts the machine per the
+/// update policy.
+pub fn set_sandbox_pass_env(objs: &mut MachineObjects, keys: &[String]) {
+    let mut names: Vec<String> = keys
+        .iter()
+        .map(|k| k.trim())
+        .filter(|k| !k.is_empty() && !k.starts_with("MULTICA_"))
+        .map(String::from)
+        .collect();
+    names.sort();
+    names.dedup();
+    if names.is_empty() {
+        return;
+    }
+    let Some(sts) = objs.statefulset.spec.as_mut() else {
+        return;
+    };
+    let Some(spec) = sts.template.spec.as_mut() else {
+        return;
+    };
+    let Some(container) = spec.containers.first_mut() else {
+        return;
+    };
+    let envs = container.env.get_or_insert_with(Vec::new);
+    // a profile may already list names (comma or space separated): keep them
+    let existing: Vec<String> = envs
+        .iter()
+        .find(|e| e.name == SANDBOX_PASS_ENV)
+        .and_then(|e| e.value.clone())
+        .unwrap_or_default()
+        .split([',', ' '])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
+    names.extend(existing);
+    names.sort();
+    names.dedup();
+    let value = names.join(",");
+    match envs.iter_mut().find(|e| e.name == SANDBOX_PASS_ENV) {
+        Some(e) => e.value = Some(value),
+        None => envs.push(env(SANDBOX_PASS_ENV, value)),
+    }
+    objs.hash = recompute_hash(&mut sts.template);
+}
+
+/// Hash of a pod template without its own [`HASH_ANNOTATION`] (same input as [`desired`]).
+fn recompute_hash(template: &mut PodTemplateSpec) -> String {
+    let mut bare = template.clone();
+    if let Some(meta) = bare.metadata.as_mut() {
+        meta.annotations = None;
+    }
+    let hash = fnv_hash(&serde_json::to_string(&bare).expect("pod template serializes"));
+    template
+        .metadata
+        .get_or_insert_with(Default::default)
+        .annotations
+        .get_or_insert_with(BTreeMap::new)
+        .insert(HASH_ANNOTATION.to_string(), hash.clone());
+    hash
+}
+
 /// FNV-1a 64: stable across Rust versions (unlike `DefaultHasher`).
 fn fnv_hash(s: &str) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -530,6 +600,14 @@ fn fnv_hash(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pvc_machine_name() {
+        assert_eq!(machine_of_pvc("web-home"), Some("web"));
+        assert_eq!(machine_of_pvc("web-docker"), Some("web"));
+        assert_eq!(machine_of_pvc("web-shm"), None);
+        assert_eq!(machine_of_pvc("web"), None);
+    }
 
     fn account(retention: &str) -> Account {
         serde_yaml::from_str(&format!(
@@ -840,6 +918,77 @@ spec:
         let s = agent_token_secret(&m, &t);
         assert_eq!(s.metadata.namespace.as_deref(), Some("fleet-alice"));
         assert_eq!(s.data.unwrap()["token"].0, t.as_bytes());
+    }
+
+    #[test]
+    fn token_set_keys_reach_the_sandbox() {
+        let mut o = desired(
+            &machine(""),
+            &profile("image: img:1"),
+            &account("{}"),
+            &cfg(),
+        );
+        let before = o.hash.clone();
+        set_sandbox_pass_env(
+            &mut o,
+            &[
+                "CLAUDE_CODE_OAUTH_TOKEN".into(),
+                "GH_TOKEN".into(),
+                "MULTICA_TOKEN".into(),
+                "  ".into(),
+            ],
+        );
+        let envs = o
+            .statefulset
+            .spec
+            .as_ref()
+            .unwrap()
+            .template
+            .spec
+            .as_ref()
+            .unwrap()
+            .containers[0]
+            .env
+            .as_ref()
+            .unwrap();
+        let pass = envs
+            .iter()
+            .find(|e| e.name == SANDBOX_PASS_ENV)
+            .and_then(|e| e.value.clone())
+            .unwrap();
+        assert_eq!(pass, "CLAUDE_CODE_OAUTH_TOKEN,GH_TOKEN");
+        // the hash covers the new env var, so the machine restarts per the update policy
+        assert_ne!(o.hash, before);
+        let annotated = o
+            .statefulset
+            .spec
+            .clone()
+            .unwrap()
+            .template
+            .metadata
+            .unwrap()
+            .annotations;
+        assert_eq!(annotated.unwrap()[HASH_ANNOTATION], o.hash);
+        // applying it again is stable and keeps a value a profile may have set
+        set_sandbox_pass_env(&mut o, &["GH_TOKEN".into()]);
+        let again = o
+            .statefulset
+            .spec
+            .as_ref()
+            .unwrap()
+            .template
+            .spec
+            .as_ref()
+            .unwrap()
+            .containers[0]
+            .env
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|e| e.name == SANDBOX_PASS_ENV)
+            .and_then(|e| e.value.clone())
+            .unwrap();
+        assert_eq!(again, "CLAUDE_CODE_OAUTH_TOKEN,GH_TOKEN");
     }
 
     #[test]

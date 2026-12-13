@@ -31,6 +31,10 @@ pub struct Config {
     pub portal_session_ttl: Duration,
     /// Directory for the audit log (daily JSONL files); unset = log output only.
     pub portal_audit_dir: Option<String>,
+    /// YAML with the model picker's catalogue (runtime provider → model ids); unset = built-in.
+    pub portal_models_file: Option<String>,
+    /// YAML with the usage plugins; unset = built-in defaults.
+    pub portal_usage_file: Option<String>,
     // Machines
     pub machine_image: String,
     pub machine_runtime_class: String,
@@ -68,6 +72,9 @@ pub struct Config {
     pub retention_task_dirs_idle_chat: Duration,
     pub retention_task_dirs_max: Duration,
     pub retention_audit_log: Duration,
+    /// How long volumes kept with `FLEET_STORAGE_RECLAIM_POLICY=Retain` survive a deleted machine
+    /// before the controller deletes their PVCs; `0` = keep them forever (and never sweep).
+    pub retention_volumes: Duration,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -150,6 +157,8 @@ impl Config {
             portal_session_key_file: r.opt("FLEET_PORTAL_SESSION_KEY_FILE"),
             portal_session_ttl: r.duration("FLEET_PORTAL_SESSION_TTL", "8h")?,
             portal_audit_dir: r.opt("FLEET_PORTAL_AUDIT_DIR"),
+            portal_models_file: r.opt("FLEET_PORTAL_MODELS_FILE"),
+            portal_usage_file: r.opt("FLEET_PORTAL_USAGE_FILE"),
             machine_image,
             machine_kata_runtime_classes: r.list(
                 "FLEET_MACHINE_KATA_RUNTIME_CLASSES",
@@ -203,6 +212,7 @@ impl Config {
                 .duration("FLEET_RETENTION_TASK_DIRS_IDLE_CHAT", "7d")?,
             retention_task_dirs_max: r.duration("FLEET_RETENTION_TASK_DIRS_MAX", "30d")?,
             retention_audit_log: r.duration("FLEET_RETENTION_AUDIT_LOG", "90d")?,
+            retention_volumes: r.duration("FLEET_RETENTION_VOLUMES", "14d")?,
         })
     }
 
@@ -398,6 +408,7 @@ mod tests {
             Duration::from_secs(14 * 86_400)
         );
         assert_eq!(c.retention_audit_log, Duration::from_secs(90 * 86_400));
+        assert_eq!(c.retention_volumes, Duration::from_secs(14 * 86_400));
     }
 
     #[test]

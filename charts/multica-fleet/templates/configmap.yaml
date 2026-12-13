@@ -44,6 +44,7 @@ data:
     "FLEET_RETENTION_TASK_DIRS_IDLE_CHAT" $v.retention.taskDirsIdleChat
     "FLEET_RETENTION_TASK_DIRS_MAX" $v.retention.taskDirsMax
     "FLEET_RETENTION_AUDIT_LOG" $v.retention.auditLog
+    "FLEET_RETENTION_VOLUMES" $v.retention.volumes
   }}
   {{- $cfg = merge (deepCopy $v.extraConfig) $cfg }}
   {{- range $k, $val := $cfg }}

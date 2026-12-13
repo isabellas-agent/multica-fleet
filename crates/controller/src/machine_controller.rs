@@ -30,7 +30,8 @@ use tracing::{info, warn};
 use crate::Ctx;
 use crate::account::{KEY_SECRET, MANAGER};
 use crate::machine::{
-    HASH_ANNOTATION, agent_secret_name, agent_token_secret, desired, device_name, egress_name,
+    HASH_ANNOTATION, RELEASED_ANNOTATION, RELEASED_LABEL, agent_secret_name, agent_token_secret,
+    desired, device_name, egress_name, machine_of_pvc, pvc_name, set_sandbox_pass_env,
     validate_profile,
 };
 use crate::machine_state::{Observed, Plan, Wanted, decide};
@@ -46,6 +47,28 @@ pub enum Error {
     Token(#[from] std::io::Error),
     #[error("finalizer: {0}")]
     Finalizer(#[source] Box<kube::runtime::finalizer::Error<Error>>),
+    /// A step of the deletion is not done yet. It must be an error: kube-runtime removes the
+    /// finalizer as soon as the cleanup closure returns `Ok`, whatever `Action` it carries
+    /// (cluster test R3).
+    #[error("cleanup pending: {0}")]
+    CleanupPending(String),
+}
+
+/// The cleanup asked to run again later (not a failure: no warning, shorter requeue).
+pub fn cleanup_pending_duration(e: &Error) -> Option<Duration> {
+    let inner = match e {
+        Error::CleanupPending(_) => return Some(Duration::from_secs(10)),
+        Error::Finalizer(f) => f.as_ref(), // kube-runtime wraps the closure's error
+        _ => return None,
+    };
+    match inner {
+        kube::runtime::finalizer::Error::ApplyFailed(e)
+        | kube::runtime::finalizer::Error::CleanupFailed(e) => match e {
+            Error::CleanupPending(_) => Some(Duration::from_secs(10)),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 pub const FINALIZER: &str = "fleet.niki-on-github.github.io/machine";
@@ -68,6 +91,11 @@ pub async fn run(ctx: Arc<Ctx>) {
             Err(kube::runtime::controller::Error::ObjectNotFound(obj)) => {
                 tracing::debug!(machine = %obj.name, ns = ?obj.namespace, "gone, skipped")
             }
+            Err(kube::runtime::controller::Error::ReconcilerFailed(e, obj))
+                if cleanup_pending_duration(&e).is_some() =>
+            {
+                tracing::debug!(%obj, "deletion in progress")
+            }
             Err(e) => warn!("machine reconcile failed: {e}"),
         }
     })
@@ -75,6 +103,10 @@ pub async fn run(ctx: Arc<Ctx>) {
 }
 
 fn error_policy(_: Arc<Machine>, err: &Error, _: Arc<Ctx>) -> Action {
+    if let Some(d) = cleanup_pending_duration(err) {
+        tracing::debug!("{err}");
+        return Action::requeue(d);
+    }
     warn!("{err}");
     Action::requeue(Duration::from_secs(30))
 }
@@ -440,7 +472,21 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
     }
 
     let token = agent_token(ctx, &machine, &ns).await?;
-    let objs = desired(&machine, &profile, &account, cfg);
+    let mut objs = desired(&machine, &profile, &account, cfg);
+    // The controller puts token sets into the pod env (`envFrom`), but `agent-sandbox` drops every
+    // variable that looks secret unless it is listed in `AGENT_SANDBOX_PASS_ENV`: add the keys of
+    // the attached Secrets, so token sets reach the tasks (cluster test R2).
+    let mut pass_env = Vec::new();
+    for e in &machine.spec.env_from {
+        if let Some(s) = Api::<Secret>::namespaced(ctx.client.clone(), &ns)
+            .get_opt(&e.secret_ref.name)
+            .await?
+            && let Some(data) = s.data
+        {
+            pass_env.extend(data.keys().cloned());
+        }
+    }
+    set_sandbox_pass_env(&mut objs, &pass_env);
     let sts_api = Api::<StatefulSet>::namespaced(ctx.client.clone(), &ns);
     let current = sts_api.get_opt(&name).await?;
     let pod = Api::<Pod>::namespaced(ctx.client.clone(), &ns)
@@ -590,6 +636,96 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
     Ok(Action::requeue(Duration::from_secs(secs)))
 }
 
+/// Marks the volumes of a deleted machine as released (`Retain` policy): the account's retention
+/// sweep deletes them after the retention, and the portal lists them as kept volumes (R4).
+async fn release_volumes(ctx: &Ctx, ns: &str, machine: &str) -> Result<(), Error> {
+    if ctx.config.storage_reclaim_policy != api::config::ReclaimPolicy::Retain {
+        return Ok(()); // ownerReferences take the volumes with the Machine
+    }
+    let now = Timestamp::now().to_string();
+    let api = Api::<PersistentVolumeClaim>::namespaced(ctx.client.clone(), ns);
+    for volume in crate::machine::VOLUMES {
+        let name = pvc_name(machine, volume);
+        let Some(pvc) = api.get_opt(&name).await? else {
+            continue;
+        };
+        if pvc.annotations().contains_key(RELEASED_ANNOTATION) {
+            continue;
+        }
+        let body = json!({"metadata": {
+            "annotations": {RELEASED_ANNOTATION: now},
+            "labels": {RELEASED_LABEL: "true"},
+        }});
+        api.patch(&name, &PatchParams::default(), &Patch::Merge(&body))
+            .await?;
+        info!(pvc = %name, %ns, "volume kept, release time recorded");
+    }
+    Ok(())
+}
+
+/// Deletes kept volumes of deleted machines whose retention has expired (R4). Runs with every
+/// Account reconcile (at least every 10 min).
+pub async fn sweep_volumes(account: &Account, ctx: &Ctx, ns: &str) -> Result<(), kube::Error> {
+    let retention = match account
+        .spec
+        .retention
+        .as_ref()
+        .and_then(|r| r.volumes.as_deref())
+        .and_then(api::config::parse_duration)
+    {
+        Some(d) if d.is_zero() => return Ok(()), // keep forever
+        Some(d) => d,
+        None => ctx.config.retention_volumes,
+    };
+    if retention.is_zero() {
+        return Ok(());
+    }
+    let api = Api::<PersistentVolumeClaim>::namespaced(ctx.client.clone(), ns);
+    let kept = match api
+        .list(&ListParams::default().labels(&format!("{}=true", crate::machine::RELEASED_LABEL)))
+        .await
+    {
+        Ok(l) => l.items,
+        Err(kube::Error::Api(e)) if e.code == 404 => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    if kept.is_empty() {
+        return Ok(());
+    }
+    // a machine recreated under the same name still uses its volumes
+    let live: Vec<String> = Api::<Machine>::namespaced(ctx.client.clone(), ns)
+        .list(&ListParams::default())
+        .await?
+        .items
+        .iter()
+        .map(|m| m.name_any())
+        .collect();
+    let cutoff = Timestamp::now().as_second() - retention.as_secs() as i64;
+    for pvc in kept {
+        let name = pvc.name_any();
+        let Some(machine) = machine_of_pvc(&name).map(String::from) else {
+            continue;
+        };
+        if live.contains(&machine) {
+            continue;
+        }
+        let released = pvc
+            .annotations()
+            .get(RELEASED_ANNOTATION)
+            .and_then(|t| t.parse::<Timestamp>().ok());
+        match released {
+            Some(t) if t.as_second() <= cutoff => {}
+            _ => continue,
+        }
+        match api.delete(&name, &DeleteParams::default()).await {
+            Ok(_) => info!(pvc = %name, %ns, "kept volume deleted (retention expired)"),
+            Err(kube::Error::Api(e)) if e.code == 404 => {}
+            Err(e) => warn!(pvc = %name, %ns, error = %e, "deleting a kept volume failed"),
+        }
+    }
+    Ok(())
+}
+
 /// Next step of deleting a machine (plan: Pausing and deleting L410–416).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CleanupStep {
@@ -714,9 +850,10 @@ async fn cleanup(machine: &Machine, ctx: &Ctx) -> Result<Action, Error> {
             info!(machine = %name, %ns, "drained, StatefulSet deleted");
             let c = Condition::new("Deleting", false, "Draining", "waiting for the pod to stop");
             write_status(ctx, machine, &deleting(&prev, c, prev.runtimes.clone())).await?;
-            Ok(Action::requeue(Duration::from_secs(10)))
+            // Not `Ok`: that would remove the finalizer right here (R3) and skip the steps below.
+            Err(Error::CleanupPending("waiting for the pod to stop".into()))
         }
-        CleanupStep::WaitForPod => Ok(Action::requeue(Duration::from_secs(15))),
+        CleanupStep::WaitForPod => Err(Error::CleanupPending("waiting for the pod to stop".into())),
         CleanupStep::DeleteRuntimes => {
             let Some(key) = secrets
                 .get_opt(KEY_SECRET)
@@ -725,6 +862,7 @@ async fn cleanup(machine: &Machine, ctx: &Ctx) -> Result<Action, Error> {
             else {
                 if prev.runtimes.is_empty() {
                     warn!(machine = %name, %ns, "no account key: runtimes in Multica (if any) are not deleted");
+                    release_volumes(ctx, &ns, &name).await?;
                     return Ok(Action::await_change());
                 }
                 let c = Condition::new(
@@ -772,6 +910,8 @@ async fn cleanup(machine: &Machine, ctx: &Ctx) -> Result<Action, Error> {
             }
             if left.is_empty() {
                 info!(machine = %name, %ns, runtimes = all.len(), "runtimes deleted");
+                // Kept volumes get a release time; the account's retention sweep deletes them later.
+                release_volumes(ctx, &ns, &name).await?;
                 return Ok(Action::await_change());
             }
             let c = runtime_delete_condition(&errors);
