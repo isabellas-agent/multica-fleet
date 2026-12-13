@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use api::{Account, Condition, Config, Machine, SYSTEM_NAMESPACE, account_namespace};
+use api::{Account, Condition, Machine, SYSTEM_NAMESPACE, account_namespace};
 use futures::StreamExt;
 use k8s_openapi::api::core::v1::{Namespace, ResourceQuota, Secret, ServiceAccount};
 use k8s_openapi::api::networking::v1::NetworkPolicy;
@@ -12,7 +12,7 @@ use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams};
 use kube::runtime::controller::{Action, Controller};
 use kube::runtime::finalizer::{Event, finalizer};
 use kube::runtime::watcher;
-use kube::{Client, Resource, ResourceExt};
+use kube::{Resource, ResourceExt};
 use serde_json::json;
 use tracing::{info, warn};
 
@@ -20,10 +20,7 @@ use crate::account::{KEY_SOURCE_FIELD, MANAGER, desired};
 
 pub const FINALIZER: &str = "fleet.niki-on-github.github.io/account";
 
-pub struct Ctx {
-    pub client: Client,
-    pub config: Config,
-}
+pub use crate::Ctx;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

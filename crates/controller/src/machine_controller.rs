@@ -1,0 +1,688 @@
+//! Reconcile loop of `Machine` (plan: Updates and restarts L393–408, Pausing L410–416).
+//!
+//! Each round gathers an [`Observed`] (StatefulSet, pod, fleet-agent `/v1/status`, updates running
+//! elsewhere), asks [`decide`] what to do, drains through fleet-agent, applies the StatefulSet and
+//! writes the status. Deletion (drain, delete runtimes in Multica) follows in S7c; until then the
+//! owned objects go with the garbage collector.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use api::machine::RuntimeRef;
+use api::{
+    Account, Condition, MACHINE_LABEL, Machine, MachinePhase, MachineProfile, MachineProfileSpec,
+    MachineStatus, SYSTEM_NAMESPACE,
+};
+use futures::StreamExt;
+use k8s_openapi::api::apps::v1::StatefulSet;
+use k8s_openapi::api::core::v1::{Container, Pod, Secret, Service};
+use k8s_openapi::jiff::Timestamp;
+use kube::api::{Api, ListParams, Patch, PatchParams, PostParams};
+use kube::runtime::controller::{Action, Controller};
+use kube::runtime::watcher;
+use kube::{Resource, ResourceExt};
+use serde_json::{Value, json};
+use tracing::{info, warn};
+
+use crate::Ctx;
+use crate::account::MANAGER;
+use crate::machine::{
+    FLEET_AGENT_PORT, HASH_ANNOTATION, agent_secret_name, agent_token_secret, desired, new_token,
+    validate_profile,
+};
+use crate::machine_state::{Observed, Plan, Wanted, decide};
+
+/// Name of the machine's container in the pod template.
+const MAIN_CONTAINER: &str = "machine";
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("kubernetes: {0}")]
+    Kube(#[from] kube::Error),
+    #[error("token: {0}")]
+    Token(#[from] std::io::Error),
+}
+
+pub async fn run(ctx: Arc<Ctx>) {
+    let client = ctx.client.clone();
+    let owned = watcher::Config::default().labels(MACHINE_LABEL);
+    Controller::new(
+        Api::<Machine>::all(client.clone()),
+        watcher::Config::default(),
+    )
+    .owns(Api::<StatefulSet>::all(client), owned)
+    .shutdown_on_signal()
+    .run(reconcile, error_policy, ctx)
+    .for_each(|res| async move {
+        match res {
+            Ok((obj, _)) => info!(machine = %obj.name, ns = ?obj.namespace, "reconciled"),
+            Err(e) => warn!("machine reconcile failed: {e}"),
+        }
+    })
+    .await;
+}
+
+fn error_policy(_: Arc<Machine>, err: &Error, _: Arc<Ctx>) -> Action {
+    warn!("{err}");
+    Action::requeue(Duration::from_secs(30))
+}
+
+fn ssa() -> PatchParams {
+    PatchParams::apply(MANAGER).force()
+}
+
+/// Account of a machine namespace `fleet-<account>`.
+pub fn account_of_namespace(ns: &str) -> Option<&str> {
+    ns.strip_prefix("fleet-").filter(|a| !a.is_empty())
+}
+
+/// What fleet-agent's `/v1/status` reported.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AgentStatus {
+    pub daemon_reachable: bool,
+    pub active_tasks: Option<i64>,
+    pub runtimes: Vec<RuntimeRef>,
+}
+
+/// Parses fleet-agent's `/v1/status` (daemon `/health` under `daemon`).
+pub fn parse_agent_status(v: &Value) -> AgentStatus {
+    let runtimes = v["daemon"]["workspaces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|ws| {
+            let ws_id = ws["id"].as_str().unwrap_or_default().to_string();
+            ws["runtimes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(move |id| RuntimeRef {
+                    id: id.into(),
+                    workspace_id: ws_id.clone(),
+                    ..Default::default()
+                })
+        })
+        .collect();
+    AgentStatus {
+        daemon_reachable: v["daemon_reachable"].as_bool().unwrap_or(false),
+        active_tasks: v["active_task_count"].as_i64(),
+        runtimes,
+    }
+}
+
+/// Another update may start: fewer than `max` other machines are draining or restarting.
+pub fn update_slot_free(all: &[Machine], me: &Machine, max: u32) -> bool {
+    let busy = all
+        .iter()
+        .filter(|m| m.namespace() != me.namespace() || m.name_any() != me.name_any())
+        .filter(|m| {
+            m.status.as_ref().is_some_and(|s| {
+                matches!(s.phase, MachinePhase::Draining | MachinePhase::Restarting)
+            })
+        })
+        .count();
+    busy < max as usize
+}
+
+fn duration_since(t: Timestamp, now: Timestamp) -> Duration {
+    let ms = now.as_millisecond().saturating_sub(t.as_millisecond());
+    Duration::from_millis(ms.max(0) as u64)
+}
+
+/// Builds the decision input from what the API server and fleet-agent returned.
+pub fn observe(
+    sts: Option<&StatefulSet>,
+    pod: Option<&Pod>,
+    agent: &AgentStatus,
+    prev: &MachineStatus,
+    slot_free: bool,
+    now: Timestamp,
+) -> Observed {
+    let Some(sts) = sts else {
+        return Observed {
+            update_slot_free: slot_free,
+            ..Default::default()
+        };
+    };
+    let ready = sts
+        .status
+        .as_ref()
+        .and_then(|s| s.ready_replicas)
+        .unwrap_or(0);
+    let starting_for = pod
+        .filter(|_| ready == 0)
+        .and_then(|p| p.metadata.creation_timestamp.as_ref())
+        .map(|t| duration_since(t.0, now));
+    Observed {
+        exists: true,
+        running_hash: sts
+            .spec
+            .as_ref()
+            .and_then(|s| s.template.metadata.as_ref())
+            .and_then(|m| m.annotations.as_ref())
+            .and_then(|a| a.get(HASH_ANNOTATION))
+            .cloned(),
+        replicas: sts.spec.as_ref().and_then(|s| s.replicas).unwrap_or(1),
+        ready,
+        daemon_reachable: agent.daemon_reachable,
+        active_tasks: agent.active_tasks,
+        // Drain and apply happen in the same round, so a later round never owes a drain.
+        drain_requested: false,
+        waiting_for: prev
+            .update_waiting_since
+            .as_deref()
+            .and_then(|s| s.parse::<Timestamp>().ok())
+            .map(|t| duration_since(t, now)),
+        starting_for,
+        update_slot_free: slot_free,
+    }
+}
+
+/// Phase shown to users. A drained pod keeps terminating (grace period = drain timeout) and its
+/// replacement starts afterwards; both count against the parallel update limit.
+pub fn shown_phase(plan: MachinePhase, prev: MachinePhase, pod_terminating: bool) -> MachinePhase {
+    use MachinePhase::*;
+    match plan {
+        Online | Starting if pod_terminating => Draining,
+        Starting if matches!(prev, Draining | Restarting) => Restarting,
+        p => p,
+    }
+}
+
+fn main_container(sts: &StatefulSet) -> Option<&Container> {
+    sts.spec
+        .as_ref()?
+        .template
+        .spec
+        .as_ref()?
+        .containers
+        .iter()
+        .find(|c| c.name == MAIN_CONTAINER)
+}
+
+/// What a pending restart would change, for `status.pendingChanges`. Compares only fields the
+/// API server does not default, so a running StatefulSet does not show phantom changes.
+pub fn pending_changes(current: &StatefulSet, wanted: &StatefulSet) -> Vec<String> {
+    let mut out = Vec::new();
+    let (c, w) = (main_container(current), main_container(wanted));
+    if c.and_then(|c| c.image.as_ref()) != w.and_then(|w| w.image.as_ref()) {
+        out.push("image".to_string());
+    }
+    if c.and_then(|c| c.resources.as_ref()) != w.and_then(|w| w.resources.as_ref()) {
+        out.push("resources".to_string());
+    }
+    let plain_env = |c: Option<&Container>| -> Vec<(String, Option<String>)> {
+        c.and_then(|c| c.env.as_ref())
+            .into_iter()
+            .flatten()
+            .map(|e| (e.name.clone(), e.value.clone()))
+            .collect()
+    };
+    if plain_env(c) != plain_env(w) || c.map(|c| &c.env_from) != w.map(|w| &w.env_from) {
+        out.push("env".to_string());
+    }
+    let pod = |s: &StatefulSet| {
+        s.spec
+            .as_ref()
+            .and_then(|s| s.template.spec.as_ref())
+            .map(|p| {
+                (
+                    p.runtime_class_name.clone(),
+                    p.node_selector.clone(),
+                    p.tolerations.clone(),
+                )
+            })
+    };
+    if pod(current) != pod(wanted) {
+        out.push("profile".to_string());
+    }
+    if out.is_empty() {
+        out.push("podTemplate".to_string());
+    }
+    out
+}
+
+/// Profile in the machine's namespace (own, validated as user input), else shared in `fleet-system`.
+async fn load_profile(
+    ctx: &Ctx,
+    ns: &str,
+    name: &str,
+) -> Result<Option<(MachineProfileSpec, bool)>, Error> {
+    if let Some(p) = Api::<MachineProfile>::namespaced(ctx.client.clone(), ns)
+        .get_opt(name)
+        .await?
+    {
+        return Ok(Some((p.spec, false)));
+    }
+    Ok(
+        Api::<MachineProfile>::namespaced(ctx.client.clone(), SYSTEM_NAMESPACE)
+            .get_opt(name)
+            .await?
+            .map(|p| (p.spec, true)),
+    )
+}
+
+/// The fleet-agent token; the Secret is created once with a random token.
+async fn agent_token(ctx: &Ctx, machine: &Machine, ns: &str) -> Result<String, Error> {
+    let api = Api::<Secret>::namespaced(ctx.client.clone(), ns);
+    let name = agent_secret_name(&machine.name_any());
+    let secret = match api.get_opt(&name).await? {
+        Some(s) => s,
+        None => {
+            api.create(
+                &PostParams::default(),
+                &agent_token_secret(machine, &new_token()?),
+            )
+            .await?
+        }
+    };
+    Ok(secret
+        .data
+        .and_then(|mut d| d.remove("token"))
+        .map(|b| String::from_utf8_lossy(&b.0).into_owned())
+        .unwrap_or_default())
+}
+
+fn agent_url(machine: &str, ns: &str) -> String {
+    format!("http://{machine}-0.{machine}.{ns}.svc:{FLEET_AGENT_PORT}")
+}
+
+async fn agent_status(ctx: &Ctx, url: &str, token: &str) -> AgentStatus {
+    let res = async {
+        ctx.http
+            .get(format!("{url}/v1/status"))
+            .bearer_auth(token)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await
+    }
+    .await;
+    match res {
+        Ok(v) => parse_agent_status(&v),
+        Err(_) => AgentStatus::default(),
+    }
+}
+
+async fn agent_drain(ctx: &Ctx, url: &str, token: &str) -> Result<(), String> {
+    let r = ctx
+        .http
+        .post(format!("{url}/v1/drain"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    r.error_for_status().map(|_| ()).map_err(|e| e.to_string())
+}
+
+async fn write_status(ctx: &Ctx, machine: &Machine, status: &MachineStatus) -> Result<(), Error> {
+    let body = json!({
+        "apiVersion": "fleet.niki-on-github.github.io/v1alpha1",
+        "kind": "Machine",
+        "status": status,
+    });
+    Api::<Machine>::namespaced(ctx.client.clone(), &machine.namespace().unwrap_or_default())
+        .patch_status(&machine.name_any(), &ssa(), &Patch::Apply(body))
+        .await?;
+    Ok(())
+}
+
+/// Keeps the running machine as is and reports why the spec cannot be applied.
+async fn not_ready(
+    ctx: &Ctx,
+    machine: &Machine,
+    prev: &MachineStatus,
+    reason: &str,
+    message: String,
+) -> Result<Action, Error> {
+    let status = MachineStatus {
+        conditions: vec![Condition::new("Ready", false, reason, message)],
+        observed_generation: machine.meta().generation,
+        ..prev.clone()
+    };
+    write_status(ctx, machine, &status).await?;
+    Ok(Action::requeue(Duration::from_secs(60)))
+}
+
+async fn reconcile(machine: Arc<Machine>, ctx: Arc<Ctx>) -> Result<Action, Error> {
+    if machine.meta().deletion_timestamp.is_some() {
+        return Ok(Action::await_change());
+    }
+    let name = machine.name_any();
+    let ns = machine.namespace().unwrap_or_default();
+    let prev = machine.status.clone().unwrap_or_default();
+    let cfg = &ctx.config;
+
+    let Some(account_name) = account_of_namespace(&ns) else {
+        return not_ready(
+            &ctx,
+            &machine,
+            &prev,
+            "WrongNamespace",
+            "machines live in fleet-<account>".into(),
+        )
+        .await;
+    };
+    let Some(account) = Api::<Account>::all(ctx.client.clone())
+        .get_opt(account_name)
+        .await?
+    else {
+        let msg = format!("Account {account_name} not found");
+        return not_ready(&ctx, &machine, &prev, "AccountNotFound", msg).await;
+    };
+    let Some((profile, shared)) = load_profile(&ctx, &ns, &machine.spec.profile).await? else {
+        let msg = format!("MachineProfile {} not found", machine.spec.profile);
+        return not_ready(&ctx, &machine, &prev, "ProfileNotFound", msg).await;
+    };
+    if let Err(msg) = validate_profile(&profile, shared, cfg) {
+        return not_ready(&ctx, &machine, &prev, "ProfileInvalid", msg).await;
+    }
+
+    let token = agent_token(&ctx, &machine, &ns).await?;
+    let objs = desired(&machine, &profile, &account, cfg);
+    let sts_api = Api::<StatefulSet>::namespaced(ctx.client.clone(), &ns);
+    let current = sts_api.get_opt(&name).await?;
+    let pod = Api::<Pod>::namespaced(ctx.client.clone(), &ns)
+        .get_opt(&format!("{name}-0"))
+        .await?;
+    let url = agent_url(&name, &ns);
+    let agent = match &pod {
+        Some(_) => agent_status(&ctx, &url, &token).await,
+        None => AgentStatus::default(),
+    };
+    let all = Api::<Machine>::all(ctx.client.clone())
+        .list(&ListParams::default())
+        .await?
+        .items;
+    let slot_free = update_slot_free(&all, &machine, cfg.machine_max_parallel_updates);
+    let now = Timestamp::now();
+    let observed = observe(
+        current.as_ref(),
+        pod.as_ref(),
+        &agent,
+        &prev,
+        slot_free,
+        now,
+    );
+    let wanted = Wanted {
+        hash: objs.hash.clone(),
+        paused: machine.spec.paused,
+        policy: machine.spec.update.clone().unwrap_or_default().policy,
+        update_wait: cfg.machine_update_wait,
+        start_timeout: cfg.machine_start_timeout,
+    };
+    let plan: Plan = decide(&observed, &wanted);
+
+    // The Service never restarts anything: keep it current every round.
+    Api::<Service>::namespaced(ctx.client.clone(), &ns)
+        .patch(&name, &ssa(), &Patch::Apply(&objs.service))
+        .await?;
+
+    let mut drain_error = None;
+    if plan.drain {
+        if let Err(e) = agent_drain(&ctx, &url, &token).await {
+            drain_error = Some(e);
+        } else {
+            info!(machine = %name, %ns, "drain requested");
+        }
+    }
+    // Never replace a pod with running tasks whose daemon did not accept the drain.
+    let applied = plan.apply && drain_error.is_none();
+    if applied {
+        sts_api
+            .patch(&name, &ssa(), &Patch::Apply(&objs.statefulset))
+            .await?;
+    }
+
+    let waiting_pending = plan.pending && !applied;
+    let pod_terminating = pod
+        .as_ref()
+        .is_some_and(|p| p.metadata.deletion_timestamp.is_some());
+    let phase = shown_phase(plan.phase, prev.phase, pod_terminating);
+    let running_image = if applied {
+        Some(&objs.statefulset)
+    } else {
+        current.as_ref()
+    }
+    .and_then(main_container)
+    .and_then(|c| c.image.clone());
+    let ready = match (&drain_error, phase) {
+        (Some(e), _) => Condition::new("Ready", false, "DrainFailed", e.clone()),
+        (None, MachinePhase::Online) => Condition::new("Ready", true, "Online", "daemon online"),
+        (None, MachinePhase::Failed) => Condition::new(
+            "Ready",
+            false,
+            "StartTimeout",
+            format!(
+                "not ready after {}",
+                api::config::go_duration(cfg.machine_start_timeout)
+            ),
+        ),
+        (None, p) => Condition::new("Ready", false, &format!("{p:?}"), format!("{p:?}")),
+    };
+    let status = MachineStatus {
+        phase,
+        node: pod
+            .as_ref()
+            .and_then(|p| p.spec.as_ref())
+            .and_then(|s| s.node_name.clone()),
+        image: running_image,
+        // Keep the last known runtimes while the daemon is down: deletion needs them (S7c).
+        runtimes: if agent.daemon_reachable {
+            agent.runtimes.clone()
+        } else {
+            prev.runtimes.clone()
+        },
+        active_tasks: agent
+            .active_tasks
+            .map(|n| n.clamp(0, u32::MAX as i64) as u32),
+        pending_changes: match (&current, waiting_pending) {
+            (Some(cur), true) => pending_changes(cur, &objs.statefulset),
+            _ => vec![],
+        },
+        applied_hash: if applied {
+            Some(objs.hash.clone())
+        } else {
+            observed.running_hash.clone()
+        },
+        update_waiting_since: if plan.start_waiting {
+            Some(now.to_string())
+        } else if waiting_pending {
+            prev.update_waiting_since.clone()
+        } else {
+            None
+        },
+        conditions: vec![ready],
+        observed_generation: machine.meta().generation,
+    };
+    write_status(&ctx, &machine, &status).await?;
+
+    let secs = match phase {
+        MachinePhase::Online | MachinePhase::Paused | MachinePhase::Failed => 60,
+        MachinePhase::UpdatePending => 30,
+        _ => 10,
+    };
+    Ok(Action::requeue(Duration::from_secs(secs)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
+
+    fn machine(ns: &str, name: &str, phase: Option<MachinePhase>) -> Machine {
+        let mut m = Machine::new(name, Default::default());
+        m.metadata.namespace = Some(ns.into());
+        m.status = phase.map(|phase| MachineStatus {
+            phase,
+            ..Default::default()
+        });
+        m
+    }
+
+    fn ts(s: &str) -> Timestamp {
+        s.parse().unwrap()
+    }
+
+    fn sts(yaml: &str) -> StatefulSet {
+        serde_yaml::from_str(yaml).unwrap()
+    }
+
+    const STS: &str = r#"
+metadata: {name: web}
+spec:
+  replicas: 1
+  serviceName: web
+  selector: {matchLabels: {a: b}}
+  template:
+    metadata:
+      annotations: {fleet.niki-on-github.github.io/applied-hash: h1}
+    spec:
+      runtimeClassName: kata
+      containers:
+        - name: machine
+          image: img:1
+          resources: {limits: {cpu: "2"}}
+          env: [{name: A, value: "1"}]
+status: {replicas: 1, readyReplicas: 1}
+"#;
+
+    #[test]
+    fn account_from_namespace() {
+        assert_eq!(account_of_namespace("fleet-alice"), Some("alice"));
+        assert_eq!(account_of_namespace("fleet-"), None);
+        assert_eq!(account_of_namespace("default"), None);
+    }
+
+    #[test]
+    fn agent_status_with_runtimes() {
+        let v = json!({
+            "daemon_reachable": true,
+            "active_task_count": 2,
+            "daemon": {"workspaces": [
+                {"id": "ws1", "runtimes": ["r1", "r2"]},
+                {"id": "ws2", "runtimes": ["r3"]}
+            ]}
+        });
+        let s = parse_agent_status(&v);
+        assert!(s.daemon_reachable);
+        assert_eq!(s.active_tasks, Some(2));
+        let ids: Vec<_> = s
+            .runtimes
+            .iter()
+            .map(|r| (r.workspace_id.as_str(), r.id.as_str()))
+            .collect();
+        assert_eq!(ids, [("ws1", "r1"), ("ws1", "r2"), ("ws2", "r3")]);
+    }
+
+    #[test]
+    fn agent_status_daemon_down() {
+        let s = parse_agent_status(&json!({"daemon_reachable": false, "error": "x"}));
+        assert_eq!(s, AgentStatus::default());
+    }
+
+    #[test]
+    fn parallel_limit_counts_other_busy_machines() {
+        let me = machine("fleet-a", "m", Some(MachinePhase::Draining));
+        let all = vec![
+            me.clone(),
+            machine("fleet-b", "m", Some(MachinePhase::Restarting)),
+            machine("fleet-c", "m", Some(MachinePhase::Online)),
+            machine("fleet-d", "m", None),
+        ];
+        assert!(update_slot_free(&all, &me, 2));
+        assert!(!update_slot_free(&all, &me, 1));
+        assert!(!update_slot_free(&all, &me, 0));
+    }
+
+    #[test]
+    fn observe_missing_statefulset() {
+        let o = observe(
+            None,
+            None,
+            &AgentStatus::default(),
+            &MachineStatus::default(),
+            true,
+            ts("2026-01-01T00:00:00Z"),
+        );
+        assert!(!o.exists);
+        assert!(o.update_slot_free);
+    }
+
+    #[test]
+    fn observe_running_statefulset() {
+        let s = sts(STS);
+        let prev = MachineStatus {
+            update_waiting_since: Some("2026-01-01T00:00:00Z".into()),
+            ..Default::default()
+        };
+        let agent = AgentStatus {
+            daemon_reachable: true,
+            active_tasks: Some(1),
+            runtimes: vec![],
+        };
+        let o = observe(
+            Some(&s),
+            None,
+            &agent,
+            &prev,
+            false,
+            ts("2026-01-01T01:00:00Z"),
+        );
+        assert!(o.exists);
+        assert_eq!(o.running_hash.as_deref(), Some("h1"));
+        assert_eq!((o.replicas, o.ready), (1, 1));
+        assert_eq!(o.active_tasks, Some(1));
+        assert_eq!(o.waiting_for, Some(Duration::from_secs(3600)));
+        assert_eq!(o.starting_for, None);
+        assert!(!o.update_slot_free);
+    }
+
+    #[test]
+    fn observe_starting_pod() {
+        let mut s = sts(STS);
+        s.status.as_mut().unwrap().ready_replicas = None;
+        let mut pod = Pod::default();
+        pod.metadata.creation_timestamp = Some(Time(ts("2026-01-01T00:00:00Z")));
+        let o = observe(
+            Some(&s),
+            Some(&pod),
+            &AgentStatus::default(),
+            &MachineStatus::default(),
+            true,
+            ts("2026-01-01T00:05:00Z"),
+        );
+        assert_eq!(o.ready, 0);
+        assert_eq!(o.starting_for, Some(Duration::from_secs(300)));
+    }
+
+    #[test]
+    fn phase_while_old_pod_drains_and_new_starts() {
+        use MachinePhase::*;
+        assert_eq!(shown_phase(Online, Online, true), Draining);
+        assert_eq!(shown_phase(Starting, Draining, false), Restarting);
+        assert_eq!(shown_phase(Starting, Restarting, false), Restarting);
+        assert_eq!(shown_phase(Online, Restarting, false), Online);
+        assert_eq!(shown_phase(Starting, Pending, false), Starting);
+        assert_eq!(shown_phase(Paused, Online, true), Paused);
+    }
+
+    #[test]
+    fn pending_changes_names_what_differs() {
+        let cur = sts(STS);
+        let same = cur.clone();
+        assert_eq!(pending_changes(&cur, &same), ["podTemplate"]);
+
+        let wanted = sts(&STS
+            .replace("img:1", "img:2")
+            .replace("cpu: \"2\"", "cpu: \"4\"")
+            .replace("value: \"1\"", "value: \"2\"")
+            .replace("runtimeClassName: kata", "runtimeClassName: kata-qemu"));
+        assert_eq!(
+            pending_changes(&cur, &wanted),
+            ["image", "resources", "env", "profile"]
+        );
+    }
+}

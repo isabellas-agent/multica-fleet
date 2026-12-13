@@ -1,6 +1,6 @@
 # multica-fleet progress
 
-**Next: S7b** · Rules: `AGENTS.md` · Plan: `PLAN-SUMMARY.md` (line refs into `plan/multica-fleet/main.typ`)
+**Next: S7c** · Rules: `AGENTS.md` · Plan: `PLAN-SUMMARY.md` (line refs into `plan/multica-fleet/main.typ`)
 
 | Step | What | Status | Notes |
 |------|------|--------|-------|
@@ -18,7 +18,7 @@
 | P2c | fleet-agent: terminal (PTY over WebSocket), file upload | todo | needed by portal (P3); do after S7c |
 | P2d | `images/controller/` + `images/portal/` Dockerfiles, GitHub workflow (build, test, images); machine image builds fleet-agent + entrypoint starts it (`FLEET_AGENT_TOKEN_FILE`); Multica LICENSE | done | controller image + fleet-agent stage built locally; full machine image only in CI (`.github/workflows/ci.yml`, pushes ghcr.io/<owner>/... on main); portal image in P3 |
 | S7a | controller: machine decision logic (phases, whenIdle/now, drain, pause, parallel limit input) + fleet-agent token Secret/mount | done | `controller::machine_state::decide`; `machine::{agent_token_secret,new_token}` |
-| S7b | controller: Machine reconcile loop: load Account + profile (own ns, else fleet-system), validate, create token Secret once, apply Service/StatefulSet per `decide`, call fleet-agent (`/v1/status`, `/v1/drain`), status (phase, runtimes, activeTasks, pendingChanges, updateWaitingSince), count updates in progress for the parallel limit | todo | |
+| S7b | controller: Machine reconcile loop: load Account + profile (own ns, else fleet-system), validate, create token Secret once, apply Service/StatefulSet per `decide`, call fleet-agent (`/v1/status`, `/v1/drain`), status (phase, runtimes, activeTasks, pendingChanges, updateWaitingSince), count updates in progress for the parallel limit | done | `controller::machine_controller`; compiles + pure helpers tested, untested on a cluster; `status.runtimes` = daemon `/health` (workspace + runtime id, provider empty), kept while daemon down; profile changes picked up by 60 s requeue (no profile watch yet); volumeClaimTemplates are immutable → storage size changes fail to apply (handle in P4) |
 | S7c | controller: Machine finalizer: drain, delete runtimes via multica-client (agents bound → condition), delete StatefulSet | todo | |
 | P3 | portal | later | split into steps when reached |
 | P4/P5 | policies, ops, migration | later | |
@@ -28,7 +28,8 @@
 - Toolchain: rust 1.99 via nix works in agent runtime (`nix shell nixpkgs#cargo ...`, see AGENTS.md).
 - Verified: daemon `MULTICA_GC_*` parse Go-style durations; `MULTICA_<CLI>_PATH` to a missing absolute path disables a CLI (agents_probe.go).
 - Multica API source: `git clone --depth 1 --branch v0.15.0 --filter=blob:none --sparse https://github.com/multica-ai/multica` + `git sparse-checkout set server/internal/handler server/cmd/server` (routes in `cmd/server/router.go`).
-- fleet-agent token: Secret `<machine>-fleet-agent` (key `token`) mounted at `/etc/fleet-agent`; S7b creates it once with `new_token()`.
+- fleet-agent token: Secret `<machine>-fleet-agent` (key `token`) mounted at `/etc/fleet-agent`; created once by the Machine loop.
+- Machine loop: drain + apply in the same round; fleet-agent URL `http://<m>-0.<m>.<ns>.svc:8443`; `Ctx` (client, config, http) lives in `controller/src/lib.rs`.
 - Drain assumption to confirm in spike 3a: after `POST /shutdown` the daemon finishes running tasks while the pod is terminating (grace = drain timeout).
 - Source of the machine image: `https://github.com/niki-on-github/multica-agent-runtime` (MIT),
   clone shallow outside the repo when needed.

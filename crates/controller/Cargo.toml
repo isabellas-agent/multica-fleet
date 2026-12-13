@@ -9,6 +9,7 @@ publish = false
 api.workspace = true
 futures = "0.3.34"
 k8s-openapi.workspace = true
+reqwest.workspace = true
 kube = { workspace = true, features = ["client", "runtime", "derive", "rustls-tls"] }
 serde_json.workspace = true
 thiserror = "2.0.21"

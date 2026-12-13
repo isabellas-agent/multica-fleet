@@ -344,12 +344,16 @@ spec:
                 items:
                   properties:
                     id:
+                      description: Multica runtime ID, as reported by the daemon's `/health`.
                       type: string
                     provider:
+                      description: CLI provider (`claude`, `codex`, ...); empty until looked up in Multica.
+                      type: string
+                    workspaceId:
+                      description: Multica workspace the runtime is registered in.
                       type: string
                   required:
                   - id
-                  - provider
                   type: object
                 type: array
               updateWaitingSince:

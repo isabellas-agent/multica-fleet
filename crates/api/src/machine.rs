@@ -129,8 +129,14 @@ pub enum MachinePhase {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeRef {
+    /// CLI provider (`claude`, `codex`, ...); empty until looked up in Multica.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub provider: String,
+    /// Multica runtime ID, as reported by the daemon's `/health`.
     pub id: String,
+    /// Multica workspace the runtime is registered in.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub workspace_id: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

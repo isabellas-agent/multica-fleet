@@ -1,6 +1,7 @@
 use std::sync::Arc;
+use std::time::Duration;
 
-use controller::account_controller::{self, Ctx};
+use controller::{Ctx, account_controller, machine_controller};
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -10,8 +11,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
     let config = api::Config::from_env()?;
     let client = kube::Client::try_default().await?;
+    let http = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(10))
+        .build()?;
     tracing::info!(server = %config.multica_server_url, "multica-fleet controller starting");
-    let ctx = Arc::new(Ctx { client, config });
-    account_controller::run(ctx).await;
+    let ctx = Arc::new(Ctx {
+        client,
+        config,
+        http,
+    });
+    tokio::join!(
+        account_controller::run(ctx.clone()),
+        machine_controller::run(ctx)
+    );
     Ok(())
 }
