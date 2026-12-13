@@ -1,0 +1,324 @@
+//! fleet-agent: small server inside a machine pod (plan: Components L281–283, appendix L846–847).
+//! Reachable only from the portal and controller (NetworkPolicy) and with the machine's token.
+//!
+//! | Route | Auth | Purpose |
+//! |---|---|---|
+//! | `GET /healthz` | no | liveness of fleet-agent itself |
+//! | `GET /v1/status` | token | daemon `/health` (active tasks, runtimes, CLIs) |
+//! | `POST /v1/drain` | token | daemon `/shutdown`: stop claiming, finish running tasks |
+//! | `GET /v1/disk` | token | size/used/available of the machine's volumes |
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::extract::{Request, State};
+use axum::http::{StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+pub struct AgentState {
+    pub token: String,
+    /// e.g. `http://127.0.0.1:19514`
+    pub daemon_url: String,
+    /// Mount points reported by `/v1/disk`.
+    pub disk_paths: Vec<String>,
+    pub http: reqwest::Client,
+}
+
+impl AgentState {
+    pub fn new(token: String, daemon_url: String, disk_paths: Vec<String>) -> Self {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .expect("http client");
+        Self {
+            token,
+            daemon_url: daemon_url.trim_end_matches('/').into(),
+            disk_paths,
+            http,
+        }
+    }
+}
+
+pub fn router(state: Arc<AgentState>) -> Router {
+    let v1 = Router::new()
+        .route("/v1/status", get(status))
+        .route("/v1/drain", post(drain))
+        .route("/v1/disk", get(disk))
+        .route_layer(middleware::from_fn_with_state(state.clone(), auth));
+    Router::new()
+        .route("/healthz", get(|| async { "ok" }))
+        .merge(v1)
+        .with_state(state)
+}
+
+/// Constant-time comparison, so the token cannot be guessed byte by byte from timings.
+fn token_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+async fn auth(State(st): State<Arc<AgentState>>, req: Request, next: Next) -> Response {
+    let given = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("");
+    if st.token.is_empty() || !token_eq(given.as_bytes(), st.token.as_bytes()) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "unauthorized"})),
+        )
+            .into_response();
+    }
+    next.run(req).await
+}
+
+#[derive(Serialize)]
+struct Status {
+    /// The daemon answered `/health`.
+    daemon_reachable: bool,
+    active_task_count: Option<i64>,
+    /// Full daemon health document (runtimes, agents, active and recent tasks).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    daemon: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+async fn status(State(st): State<Arc<AgentState>>) -> Json<Status> {
+    let res = async {
+        let r = st
+            .http
+            .get(format!("{}/health", st.daemon_url))
+            .send()
+            .await?;
+        r.error_for_status()?.json::<Value>().await
+    }
+    .await;
+    Json(match res {
+        Ok(health) => Status {
+            daemon_reachable: true,
+            active_task_count: health.get("active_task_count").and_then(Value::as_i64),
+            daemon: Some(health),
+            error: None,
+        },
+        Err(e) => Status {
+            daemon_reachable: false,
+            active_task_count: None,
+            daemon: None,
+            error: Some(e.to_string()),
+        },
+    })
+}
+
+async fn drain(State(st): State<Arc<AgentState>>) -> Response {
+    match st
+        .http
+        .post(format!("{}/shutdown", st.daemon_url))
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => {
+            tracing::info!("drain requested: daemon stops claiming and finishes running tasks");
+            (StatusCode::ACCEPTED, Json(json!({"status": "draining"}))).into_response()
+        }
+        Ok(r) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({"error": format!("daemon returned {}", r.status())})),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct DiskUsage {
+    pub path: String,
+    pub size_bytes: u64,
+    pub used_bytes: u64,
+    pub avail_bytes: u64,
+}
+
+/// Parses `df -B1 --output=target,size,used,avail` output.
+pub fn parse_df(out: &str) -> Vec<DiskUsage> {
+    out.lines()
+        .skip(1)
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            let n = f.len();
+            if n < 4 {
+                return None;
+            }
+            Some(DiskUsage {
+                path: f[..n - 3].join(" "),
+                size_bytes: f[n - 3].parse().ok()?,
+                used_bytes: f[n - 2].parse().ok()?,
+                avail_bytes: f[n - 1].parse().ok()?,
+            })
+        })
+        .collect()
+}
+
+async fn disk(State(st): State<Arc<AgentState>>) -> Response {
+    let paths: Vec<&String> = st
+        .disk_paths
+        .iter()
+        .filter(|p| std::path::Path::new(p.as_str()).exists())
+        .collect();
+    if paths.is_empty() {
+        return Json(Vec::<DiskUsage>::new()).into_response();
+    }
+    let out = tokio::process::Command::new("df")
+        .args(["-B1", "--output=target,size,used,avail"])
+        .args(&paths)
+        .output()
+        .await;
+    match out {
+        Ok(o) => Json(parse_df(&String::from_utf8_lossy(&o.stdout))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn app(daemon: &str) -> Router {
+        router(Arc::new(AgentState::new(
+            "secret".into(),
+            daemon.into(),
+            vec!["/".into()],
+        )))
+    }
+
+    async fn call(app: Router, m: &str, uri: &str, token: Option<&str>) -> (StatusCode, Value) {
+        let mut req = Request::builder().method(m).uri(uri);
+        if let Some(t) = token {
+            req = req.header("authorization", format!("Bearer {t}"));
+        }
+        let resp = app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+        let status = resp.status();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    #[tokio::test]
+    async fn auth_required_except_healthz() {
+        let (s, _) = call(app("http://127.0.0.1:9"), "GET", "/healthz", None).await;
+        assert_eq!(s, StatusCode::OK);
+        let (s, _) = call(app("http://127.0.0.1:9"), "GET", "/v1/status", None).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        let (s, _) = call(
+            app("http://127.0.0.1:9"),
+            "GET",
+            "/v1/status",
+            Some("wrong"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn status_reports_daemon_health() {
+        let daemon = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/health"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "daemon_id": "d1", "active_task_count": 2, "agents": ["claude"],
+                "workspaces": [{"id": "ws", "runtimes": ["r1"]}]
+            })))
+            .mount(&daemon)
+            .await;
+        let (s, body) = call(app(&daemon.uri()), "GET", "/v1/status", Some("secret")).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(body["daemon_reachable"], json!(true));
+        assert_eq!(body["active_task_count"], json!(2));
+        assert_eq!(body["daemon"]["workspaces"][0]["runtimes"][0], json!("r1"));
+    }
+
+    #[tokio::test]
+    async fn status_when_daemon_is_down() {
+        let (s, body) = call(
+            app("http://127.0.0.1:9"),
+            "GET",
+            "/v1/status",
+            Some("secret"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(body["daemon_reachable"], json!(false));
+        assert!(body["error"].is_string());
+    }
+
+    #[tokio::test]
+    async fn drain_posts_shutdown() {
+        let daemon = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/shutdown"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"status": "shutting down"})),
+            )
+            .expect(1)
+            .mount(&daemon)
+            .await;
+        let (s, body) = call(app(&daemon.uri()), "POST", "/v1/drain", Some("secret")).await;
+        assert_eq!(s, StatusCode::ACCEPTED);
+        assert_eq!(body["status"], json!("draining"));
+    }
+
+    #[tokio::test]
+    async fn disk_reports_root() {
+        let (s, body) = call(app("http://127.0.0.1:9"), "GET", "/v1/disk", Some("secret")).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(body[0]["path"], json!("/"));
+        assert!(body[0]["size_bytes"].as_u64().unwrap() > 0);
+    }
+
+    #[test]
+    fn df_parsing() {
+        let out = "Mounted on        1B-blocks       Used      Avail\n/data   100 40 60\n/my dir 10 1 9\nbad\n";
+        let d = parse_df(out);
+        assert_eq!(d.len(), 2);
+        assert_eq!(
+            d[0],
+            DiskUsage {
+                path: "/data".into(),
+                size_bytes: 100,
+                used_bytes: 40,
+                avail_bytes: 60
+            }
+        );
+        assert_eq!(d[1].path, "/my dir");
+    }
+
+    #[test]
+    fn token_compare() {
+        assert!(token_eq(b"abc", b"abc"));
+        assert!(!token_eq(b"abc", b"abd"));
+        assert!(!token_eq(b"abc", b"ab"));
+    }
+}
