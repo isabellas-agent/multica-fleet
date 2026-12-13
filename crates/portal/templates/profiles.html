@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Profiles · multica-fleet{% endblock %}
+{% block nav %}{% include "_nav.html" %}{% endblock %}
+{% block content %}
+<div class="bar"><h1>Machine profiles</h1><a class="button" href="/profiles/new">New profile</a></div>
+{% if let Some(e) = error %}<p class="error" role="alert">{{ e }}</p>{% endif %}
+<h2>Your profiles</h2>
+<table class="machines">
+  <thead><tr><th>Name</th><th>Image</th><th>Docker</th><th>Sandbox</th><th>Env</th><th></th></tr></thead>
+  <tbody>
+  {% for p in own %}
+  <tr><td><code>{{ p.name }}</code></td><td><code>{{ p.image }}</code></td><td>{% if p.docker %}yes{% else %}no{% endif %}</td><td>{{ p.sandbox }}</td>
+    <td>{% for k in p.env %}<span class="tag">{{ k }}</span> {% endfor %}</td>
+    <td class="actions"><a href="/profiles/{{ p.name }}/edit">Edit</a>
+      <form method="post" action="/profiles/{{ p.name }}/delete"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary" type="submit">Delete</button></form></td></tr>
+  {% else %}<tr><td colspan="6" class="hint">None yet; machines can use the shared profiles below.</td></tr>{% endfor %}
+  </tbody>
+</table>
+<h2>Shared profiles</h2>
+<p class="hint">Maintained by the admins; read-only.</p>
+<table class="machines">
+  <thead><tr><th>Name</th><th>Image</th><th>Docker</th><th>Sandbox</th><th>Env</th></tr></thead>
+  <tbody>
+  {% for p in shared %}
+  <tr><td><code>{{ p.name }}</code></td><td><code>{{ p.image }}</code></td><td>{% if p.docker %}yes{% else %}no{% endif %}</td><td>{{ p.sandbox }}</td>
+    <td>{% for k in p.env %}<span class="tag">{{ k }}</span> {% endfor %}</td></tr>
+  {% else %}<tr><td colspan="5" class="hint">No shared profiles.</td></tr>{% endfor %}
+  </tbody>
+</table>
+{% endblock %}

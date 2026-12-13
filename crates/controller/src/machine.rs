@@ -73,35 +73,11 @@ pub fn validate_profile(
     shared: bool,
     cfg: &Config,
 ) -> Result<(), String> {
-    let class = runtime_class(profile, cfg);
-    if profile.docker.enabled && !cfg.machine_kata_runtime_classes.contains(&class) {
-        return Err(format!(
-            "Docker needs a Kata runtime class ({}), not {class:?}",
-            cfg.machine_kata_runtime_classes.join(", ")
-        ));
-    }
-    if !shared {
-        if !cfg.machine_images.contains(&profile.image) {
-            return Err(format!(
-                "image {:?} is not in FLEET_MACHINE_IMAGES",
-                profile.image
-            ));
-        }
-        if profile.runtime_class_name.is_some()
-            || !profile.node_selector.is_empty()
-            || !profile.tolerations.is_empty()
-        {
-            return Err("runtimeClassName, nodeSelector and tolerations are admin-only".into());
-        }
-    }
-    Ok(())
+    api::profile::validate(profile, shared, cfg)
 }
 
 fn runtime_class(profile: &MachineProfileSpec, cfg: &Config) -> String {
-    profile
-        .runtime_class_name
-        .clone()
-        .unwrap_or_else(|| cfg.machine_runtime_class.clone())
+    api::profile::runtime_class(profile, cfg)
 }
 
 fn env(name: &str, value: impl Into<String>) -> EnvVar {

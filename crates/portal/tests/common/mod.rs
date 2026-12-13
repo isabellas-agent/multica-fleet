@@ -91,6 +91,23 @@ pub async fn kube_with(items: Vec<Value>, machines: Vec<Value>) -> MockServer {
         .respond_with(list("MachineProfileList", vec![]))
         .mount(&s)
         .await;
+    let prof = format!("^{NS_API}/fleet-[a-z0-9-]+/machineprofiles/[a-z0-9-]+$");
+    Mock::given(method("GET"))
+        .and(path_regex(prof.clone()))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+            "kind": "Status", "apiVersion": "v1", "status": "Failure",
+            "reason": "NotFound", "code": 404, "message": "not found"
+        })))
+        .mount(&s)
+        .await;
+    Mock::given(wiremock::matchers::any())
+        .and(path_regex(prof))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "apiVersion": "fleet.niki-on-github.github.io/v1alpha1", "kind": "MachineProfile",
+            "metadata": {"name": "x"}, "spec": {"image": "img:1"}
+        })))
+        .mount(&s)
+        .await;
     Mock::given(wiremock::matchers::any())
         .and(path_regex(one))
         .respond_with(ResponseTemplate::new(200).set_body_json(machine("x", "Pending", false, &[])))

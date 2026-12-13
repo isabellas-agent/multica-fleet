@@ -434,3 +434,52 @@ async fn tokens_and_env_profiles() {
         json!("env-profiles")
     );
 }
+
+#[tokio::test]
+async fn profiles_page() {
+    let k = kube(vec![common::machine("web", "Online", false, &[])]).await;
+    let s = alice();
+    let (st, _, body) = call(app(&k.uri()), get("/profiles", &s)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        body.contains("<code>default</code>") && body.contains("<code>img:1</code>"),
+        "{body}"
+    );
+    let (st, _, body) = call(
+        app(&k.uri()),
+        post(
+            "/profiles/new",
+            &s,
+            "name=big&image=evil%3A1&sandbox=on&env=",
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.contains("FLEET_MACHINE_IMAGES"));
+    let image = api::config::DEFAULT_MACHINE_IMAGE
+        .replace(':', "%3A")
+        .replace('/', "%2F");
+    let (st, _, _) = call(
+        app(&k.uri()),
+        post(
+            "/profiles/new",
+            &s,
+            &format!("name=big&image={image}&sandbox=off&env=FOO%3D1"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    // "default" is used by machine web
+    let (st, _, body) = call(app(&k.uri()), post("/profiles/default/delete", &s, "")).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert!(body.contains("used by: web"));
+    let applied = common::applied(&k).await;
+    let (p, b) = &applied[0];
+    assert_eq!(
+        p,
+        &format!("PATCH {}/fleet-alice-1/machineprofiles/big", common::NS_API)
+    );
+    assert_eq!(b["spec"]["sandbox"], json!("off"));
+    assert_eq!(b["spec"]["env"], json!({"FOO": "1"}));
+    assert_eq!(applied.len(), 1);
+}

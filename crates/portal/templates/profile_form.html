@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Profile · multica-fleet{% endblock %}
+{% block nav %}{% include "_nav.html" %}{% endblock %}
+{% block content %}
+<h1>{% if editing %}Edit profile <code>{{ form.name }}</code>{% else %}New profile{% endif %}</h1>
+{% if let Some(e) = error %}<p class="error" role="alert">{{ e }}</p>{% endif %}
+<form method="post" action="{% if editing %}/profiles/{{ form.name }}/edit{% else %}/profiles/new{% endif %}" class="stack">
+  <input type="hidden" name="csrf" value="{{ user.csrf }}">
+  {% if !editing %}<label>Name <input name="name" value="{{ form.name }}" required maxlength="30"></label>{% endif %}
+  <label>Image
+    <select name="image">{% for i in images %}<option value="{{ i }}"{% if *i == form.image %} selected{% endif %}>{{ i }}</option>{% endfor %}</select>
+  </label>
+  <label class="check"><input type="checkbox" name="docker"{% if form.docker.is_some() %} checked{% endif %}> Docker inside the machine (rootful dockerd in the VM)</label>
+  <label>Sandbox per task
+    <select name="sandbox">
+      {% for (v, label) in [("required", "required (fail if bubblewrap is missing)"), ("on", "on"), ("off", "off")] %}
+      <option value="{{ v }}"{% if form.sandbox == *v %} selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select>
+  </label>
+  <label>Environment <small class="hint">one <code>KEY=value</code> per line; use token sets for secrets</small>
+    <textarea name="env" rows="4" spellcheck="false">{{ form.env }}</textarea></label>
+  <div><button type="submit">{% if editing %}Save{% else %}Create{% endif %}</button> <a href="/profiles">Cancel</a></div>
+</form>
+<p class="hint">Changing a profile restarts its machines according to their update policy.</p>
+{% endblock %}
