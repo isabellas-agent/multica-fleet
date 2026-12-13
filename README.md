@@ -17,8 +17,12 @@ design and a few copied rootfs scripts is
 [niki-on-github/multica-agent-runtime](https://github.com/niki-on-github/multica-agent-runtime) (MIT; see
 "License").
 
-- Plan: `plan/multica-fleet/main.typ` (Typst) + `plan/multica-fleet/multica-fleet-plan.pdf`, condensed in
-  `PLAN-SUMMARY.md`
+- Documentation: `docs/` — [architecture](docs/architecture.md), [portal](docs/portal.md),
+  [operations](docs/operations.md) and [implementation status + open points](docs/status.md). This is the
+  source of truth for what is implemented and why.
+- Original design: `plan/multica-fleet/main.typ` (Typst) + `plan/multica-fleet/multica-fleet-plan.pdf`,
+  condensed in `PLAN-SUMMARY.md` — kept for history; where it differs from the code, `docs/` and this
+  README win.
 - Progress / step log: `PROGRESS.md`
 - Repository rules for agents: `AGENTS.md`
 
@@ -26,8 +30,8 @@ design and a few copied rootfs scripts is
 
 | Component | Runs as | Role |
 |---|---|---|
-| **portal** (`crates/portal`) | Deployment in `fleet-system` | OIDC login, links a user to their Multica key, all UI (machines, machine profiles read-only, tokens, agent environments, agents, admin, terminal, audit). Writes `Account`/`Machine` CRs and Secrets, never pods or profiles. |
-| **controller** (`crates/controller`) | Deployment in `fleet-system` | Reconciles `Account` (namespace, ServiceAccount, NetworkPolicies, quota, key Secret copy) and `Machine` (PVCs, Service, egress policy, StatefulSet, token Secret, status, drain/update, deletion). Validates `MachineProfile`. |
+| **portal** (`crates/portal`) | Deployment in `fleet-system` | OIDC login, links a user to their Multica key, all UI (machines + kept volumes, machine profiles read-only, tokens, agent environments, agents with a model picker, usage statistics, audit log, admin, terminal). Writes `Account`/`Machine` CRs and Secrets, never pods or profiles. |
+| **controller** (`crates/controller`) | Deployment in `fleet-system` | Reconciles `Account` (namespace, ServiceAccount, NetworkPolicies, quota, key Secret copy, kept-volume expiry) and `Machine` (PVCs, Service, egress policy, StatefulSet, token Secret, status, drain/update, deletion). Validates `MachineProfile`. |
 | **machine** (`images/machine`) | StatefulSet, 1 replica | Multica daemon with a user key in a Kata VM: CLIs, rootful or rootless Docker, Nix, Chrome/Playwright, `fleet-agent`. |
 | **fleet-agent** (`crates/fleet-agent`) | process inside the machine pod | Bearer-token HTTP on `:8443`: `GET /healthz`, `/v1/status` (daemon `/health`), `/v1/disk`, `POST /v1/drain`, `GET /v1/terminal` (WebSocket PTY), `PUT /v1/files`. |
 
@@ -52,6 +56,8 @@ Isolation and storage:
 - Namespace per account `fleet-<account>`; default-deny ingress+egress, ingress only from `fleet-system`,
   DNS allowed. Each machine additionally gets an allow-all **egress** policy (it has to reach the Multica
   server, registries and the internet); per-profile egress presets are P4.
+- Kept volumes of deleted machines expire automatically (`retention.volumes`, default `14d`, `0` = keep
+  forever), never count against the account quota, and can be deleted from the portal's machines page.
 - Volumes per machine, owned by the controller (not by the StatefulSet, so they can grow):
   `<machine>-home` → `/home/agent`, `<machine>-data` → `/data`, `<machine>-docker` (block mode) →
   `/dev/docker-disk`, formatted ext4 and mounted at `/data/docker` by the entrypoint when
@@ -273,15 +279,17 @@ cargo test --workspace --locked          # unit + wiremock tests: no cluster nee
 crates/api            CRDs (Account, Machine, MachineProfile), FLEET_* config, token/URL helpers, crdgen
 crates/multica-client Multica API client (me, runtimes, agents, env)
 crates/controller     Account + Machine reconcilers (pure desired-object builders + kube-runtime loops)
-crates/portal         axum + askama + htmx portal (OIDC, machines, profiles read-only, tokens, agent environments, agents, admin, terminal, audit)
+crates/portal         axum + askama + htmx portal (OIDC, machines, profiles read-only, tokens, agent
+                      environments, agents, usage, audit, admin, terminal)
 crates/fleet-agent    in-pod server: health, status, drain, disk, terminal (PTY/WS), file upload
 charts/multica-fleet  Helm chart: CRDs, controller, portal, values
 images/machine        machine image (Dockerfile, rootfs, licenses) — built here; rootfs scripts partly from
                       niki-on-github/multica-agent-runtime (MIT)
 images/controller     controller image
 images/portal         portal image
-spike                 P0 cluster spike: two throwaway machines, no CRDs
-plan/multica-fleet    plan (Typst source, PDF)
+docs                  living documentation: architecture, portal, operations, status/open points
+spike                 P0 cluster spike: two throwaway machines, no CRDs (namespace multica-system)
+plan/multica-fleet    original plan (Typst source, PDF) — history, not the source of truth
 ```
 
 ## License

@@ -1,0 +1,94 @@
+# Operations
+
+## Requirements
+
+- Kubernetes with the [Kata Containers](https://katacontainers.io) runtime class the machines use
+  (default `kata-qemu`), a storage class for `home`/`data` and one that supports
+  `volumeMode: Block` for the Docker volume.
+- A Multica server ≥ v0.15.0 reachable from the portal and the controller.
+- An OIDC provider (Kanidm, Entra ID, …) for the portal.
+- The chart is installed into namespace `fleet-system`; it refuses any other namespace.
+
+Quick install: see `../README.md` → "Install". The rest of this page is about running it.
+
+## Configuration
+
+Everything is an environment variable (chart values → ConfigMap → env). The full list with defaults
+is `crates/api/src/config.rs` and `charts/multica-fleet/values.yaml`; the ones that matter in
+operation:
+
+| Value | Meaning |
+|---|---|
+| `machine.maxMachinesPerUser` | `pods` quota per account and the portal's machine limit |
+| `machine.maximums.*` | per-machine CPU/memory/data maximum a user may pick |
+| `storage.reclaimPolicy` | `Retain` (default) keeps volumes of deleted machines, `Delete` removes them with the machine |
+| `retention.volumes` | how long kept volumes survive a deleted machine (`0` = forever); overwritable per account (`Account.spec.retention.volumes`) |
+| `retention.taskDirs*` | daemon GC of task directories (`MULTICA_GC_*`), clamped by `taskDirsMax` |
+| `retention.auditLog` | audit JSONL retention |
+| `portal.models` | model picker catalogue (provider → model ids) |
+| `portal.usage` | usage plugins (see `portal.md`) |
+| `portal.auditLog.enabled` | audit log on a PVC; off = log output only |
+| `machineProfiles` (`kubectl apply`) | what machines run; the portal never writes them |
+
+Token sets and agent environments are per account and are managed in the UI; they end up as Secrets
+in `fleet-system` and are copied into `fleet-<account>` by the controller.
+
+## Upgrade
+
+1. Bump `controller.image.tag` / `portal.image.tag` (CI publishes `main` and `sha-<short>`; pin the
+   `sha-` tag in production) and `helm upgrade`.
+2. The machine image is only pulled when a machine restarts: bump `MachineProfile.spec.image` (or
+   the default `FLEET_MACHINE_IMAGE`) and the change becomes a pending update, applied per the
+   machine's update policy (when idle, or "apply now").
+3. CRDs: `helm upgrade` does **not** update CRDs. After a version with changed CRDs, apply
+   `charts/multica-fleet/crds/crds.yaml`
+   (`kubectl apply -f charts/multica-fleet/crds/crds.yaml`). The Rust test
+   `chart_crds_up_to_date` keeps that file generated from the types.
+
+Machines keep running through portal/controller upgrades; only the machine image change restarts
+them.
+
+## Kept volumes and quota
+
+With `Retain`, a deleted machine's `home`/`data`/`docker` PVCs stay in its namespace and are deleted
+automatically once `retention.volumes` has passed since the deletion (the account reconcile sweeps
+them at least every 10 minutes). The portal's machines page lists kept volumes with their expiry and
+a "delete now" button. Kept volumes do **not** count against the account quota.
+
+To keep the data of a specific machine forever, set `Account.spec.retention.volumes: "0"` for that
+account before deleting it (or restore from a backup).
+
+## Backup
+
+The chart does not back up machine volumes (VolSync is not wired in — see `status.md`). What lives
+where:
+
+- Machine `home` volume: the daemon's identity and logins, agent homes and the repo cache.
+  Losing it means new runtimes and fresh logins for the CLIs.
+- Machine `data` volume: task workspaces and agent data.
+- Multica keeps tasks, agents and conversations itself; the runtimes are re-registered by the
+  daemon on start.
+- Audit log PVC (`portal.auditLog`): the audit trail; snapshot it with whatever the cluster uses.
+
+## Troubleshooting
+
+| Symptom | Where to look |
+|---|---|
+| `Machine` stuck in `Pending` | `kubectl -n fleet-<acc> describe machine <name>`, conditions `Ready`, `StorageApplied`; controller log |
+| `ProfileNotFound` / `ProfileInvalid` | the `MachineProfile` must be in `fleet-system`; Docker needs a Kata runtime class (`machine.kataRuntimeClasses`) |
+| Update never applied | `status.pendingChanges` + `status.updateWaitingSince`; the update policy `whenIdle` waits for active tasks, and `machine.maxParallelUpdates` limits parallel restarts |
+| Runtime stays online after machine deletion | finalizer conditions `Deleting` — `AgentsBound` means an agent is still bound to the runtime; finish or move it, then the controller deletes it and removes the finalizer |
+| Machine cannot be created | the create page maps quota refusals to a readable message; check `kubectl -n fleet-<acc> get resourcequota fleet -o yaml` |
+| Claude tasks say "Not logged in" | the token set must be attached (`envFrom`) — the controller adds its variable names to `AGENT_SANDBOX_PASS_ENV` automatically after this change; if an older controller runs, the profile must set it |
+| Portal login redirects or 500s | client secret in `fleet-system`, redirect URI `<portal.url>/auth/<id>/callback`, `portal.url` must be the public URL (cookies are `__Host-` over https) |
+| Portal cannot reach Multica / OIDC | NetworkPolicy, `SSL_CERT_FILE`/`caBundle` with a private CA |
+
+## Cluster tests
+
+There is no automated e2e test: the controller and portal are tested against mock Kubernetes and
+Multica APIs (wiremock), and cluster behaviour is verified by hand and recorded in `PROGRESS.md`
+(round 1 and round 2 findings F1–F7, R1–R4, G1, C1/C2). `spike/CHECKLIST.md` is the manifest-level
+checklist; `README.md` has the "Cluster test" section.
+
+When running a round: bump the GitRepository/image tags, apply the current `MachineProfile`s, then
+walk the checklist and write findings (severity, cause, workaround) into the issue and `PROGRESS.md`.

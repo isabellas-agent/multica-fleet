@@ -16,13 +16,13 @@ Two Multica machines for one user, each a 1-replica StatefulSet in a Kata VM wit
 kubectl apply -f spike/namespace.yaml
 cp spike/secret.example.yaml spike/secret.yaml   # fill in, git-ignored
 kubectl apply -f spike/secret.yaml -f spike/machine-a.yaml -f spike/machine-b.yaml
-kubectl -n fleet-spike get pods -w
+kubectl -n multica-system get pods -w
 ```
 
 Helpers:
 
 ```sh
-x() { kubectl -n fleet-spike exec "$1" -c machine -- "${@:2}"; }
+x() { kubectl -n multica-system exec "$1" -c machine -- "${@:2}"; }
 x spike-a-0 curl -s 127.0.0.1:19514/health | jq '{active_task_count, runtimes}'
 x spike-a-0 runtime-doctor
 x spike-a-0 docker info --format '{{.Driver}} {{.DockerRootDir}}'   # expect overlay2 /data/docker/...
@@ -38,11 +38,11 @@ x spike-a-0 docker info --format '{{.Driver}} {{.DockerRootDir}}'   # expect ove
 | 3b | Reconnect grace for tasks queued during a restart | queue tasks, `kubectl delete pod`, time until they fail (`queued_expired`) or run after restart | |
 | 4 | Connected apps (MCP), `multica env start`, `multica repo checkout` work | one task using each | |
 | 5 | Node loss: no second pod while the old one may run | multi-node only: stop kubelet / power off node of `spike-a-0`; pod stays `Terminating`/`Unknown`, no new one until forced | |
-| 6 | Idle resource use (Kata VM, daemon, dockerd) | `kubectl top pod -n fleet-spike` after 10 min idle; node view of the VM (`ps`/`free` on the node) | |
+| 6 | Idle resource use (Kata VM, daemon, dockerd) | `kubectl top pod -n multica-system` after 10 min idle; node view of the VM (`ps`/`free` on the node) | |
 | 7 | Docker on the block volume uses overlay2; sandbox works | `docker info` above; `x spike-a-0 runtime-doctor` | |
 
 ## Clean up
 
 ```sh
-kubectl delete ns fleet-spike   # PVCs from volumeClaimTemplates go with the namespace
+kubectl delete ns multica-system   # PVCs from volumeClaimTemplates go with the namespace
 ```
