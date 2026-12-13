@@ -6,3 +6,10 @@ license.workspace = true
 publish = false
 
 [dependencies]
+api.workspace = true
+k8s-openapi.workspace = true
+kube = { workspace = true, features = ["client", "runtime", "derive", "rustls-tls"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+serde_yaml.workspace = true
