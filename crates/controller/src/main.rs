@@ -16,6 +16,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .timeout(Duration::from_secs(10))
         .build()?;
     tracing::info!(server = %config.multica_server_url, "multica-fleet controller starting");
+    if let Some(w) = multica_client::check_server_version(&http, &config.multica_server_url).await {
+        tracing::warn!("{w}");
+    }
     let agent_key = config.read_agent_key()?;
     let ctx = Arc::new(Ctx {
         client,

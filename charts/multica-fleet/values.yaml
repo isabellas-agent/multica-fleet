@@ -29,6 +29,9 @@ portal:
   resources:
     requests: {cpu: 20m, memory: 64Mi}
     limits: {memory: 256Mi}
+  extraEnv: []             # list of EnvVar
+  extraVolumes: []         # list of Volume
+  extraVolumeMounts: []    # list of VolumeMount
   auditLog:                # FLEET_PORTAL_AUDIT_DIR on a PVC; disabled = log output only
     enabled: true
     size: 1Gi
@@ -90,6 +93,14 @@ retention:
 # Extra FLEET_* variables (name: value), applied last.
 extraConfig: {}
 
+# Private CA for the OIDC issuers / the Multica server (e.g. a trust-manager Bundle synced as a
+# ConfigMap into fleet-system). Mounted into portal and controller at /etc/fleet/ca/<key> and set
+# as SSL_CERT_FILE, which REPLACES the system roots: the bundle must also hold the public roots you
+# need (trust-manager: `useDefaultCAs: true`).
+caBundle:
+  configMap: ""            # e.g. ca-bundle
+  key: ca.crt
+
 controller:
   image:
     repository: ghcr.io/isabellas-agent/multica-fleet-controller
@@ -100,3 +111,6 @@ controller:
   resources:
     requests: {cpu: 20m, memory: 64Mi}
     limits: {memory: 256Mi}
+  extraEnv: []
+  extraVolumes: []
+  extraVolumeMounts: []

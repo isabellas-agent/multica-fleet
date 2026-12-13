@@ -72,13 +72,24 @@ Isolation and storage:
 - A reachable Multica installation (server `http://…:8080`, the app URL) and one **personal access key**
   per user, which the user pastes into the portal. The portal checks with `GET /api/me` that the key
   belongs to the same email as the login (`portal.requireEmailMatch`).
-- The machine image pins the Multica backend version it ships (`v0.15.0`); keep the server compatible.
+- The machine image pins the Multica backend version it ships (`v0.15.0`) and `multica-client` follows
+  its handlers: the server must be **`v0.15.0` or newer**. Controller and portal read the server version
+  from `GET /api/config` at startup and log a warning when it is older (or unreachable).
+- **Network:** not only the machines but also the **portal and controller** (pods
+  `app.kubernetes.io/name: multica-fleet` in `fleet-system`) must reach `multica.serverUrl`. A
+  NetworkPolicy in front of the Multica backend must admit `fleet-system`, otherwise the key paste fails
+  with "Multica is not reachable … (timed out)" after the 10 s client timeout.
 
 ### OIDC
 
 At least one provider (Kanidm, Entra ID, Keycloak, …) with groups for access/admin. Redirect URI per
 provider: `<portal.url>/auth/<provider-id>/callback`. The client secret lives in a Secret in
 `fleet-system` and is read at portal startup (`portal.providers[].clientSecretRef`).
+
+Issuer behind a **private CA**: set `caBundle.configMap` (e.g. a trust-manager Bundle synced into
+`fleet-system`, with `useDefaultCAs: true`); it is mounted into portal and controller and used as
+`SSL_CERT_FILE`. `portal.extraEnv` / `extraVolumes` / `extraVolumeMounts` (same for `controller`) cover
+anything else.
 
 ### Images
 
@@ -225,6 +236,8 @@ cargo test --workspace --locked          # unit + wiremock tests: no cluster nee
 | `Account` not `Ready` | Controller logs (`kubectl -n fleet-system logs deploy/fleet-controller`); the key Secret must be in `fleet-system`. |
 | Portal login redirects back / `500` after OIDC | Client secret missing in `fleet-system`, wrong redirect URI (`<portal.url>/auth/<id>/callback`), or `portal.url` not the public URL (cookie is `__Host-` when `https`). |
 | Terminal opens but stays blank | `shell` disabled for the account (`Account.spec.shell.enabled`, `shell.users`/`shell.admins`) or the browser origin ≠ `portal.url`. |
+| Key paste / agents page: "Multica is not reachable at … (timed out)" | Portal → Multica blocked, usually a NetworkPolicy in front of the Multica backend that does not admit `fleet-system` (see Requirements → Multica). |
+| Controller/portal log "Multica server … is vX, older than 0.15.0" | Upgrade the Multica server (back up its database first). |
 | Machines unreachable from portal/controller | `fleet-<account>` NetworkPolicy ingress is only from `fleet-system`; keep the portal there. |
 | `helm upgrade` loses sessions | It does not: the session key Secret is kept (`helm.sh/resource-policy: keep`). Rotating it logs everyone out. |
 | Machines keep an old image after a CI push | A moved tag is not re-pulled (`main` with `IfNotPresent`). Pin `sha-<short>` in the profile and edit the profile: the machine updates once idle (`whenIdle`). Same for the controller/portal `image.tag` per upgrade. |

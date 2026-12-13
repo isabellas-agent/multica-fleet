@@ -62,6 +62,13 @@ async fn main() {
         config.portal_audit_dir.clone().map(Into::into),
         config.retention_audit_log,
     );
+    let http = multica_client::http_client(
+        multica_client::CONNECT_TIMEOUT,
+        multica_client::REQUEST_TIMEOUT,
+    );
+    if let Some(w) = multica_client::check_server_version(&http, &config.multica_server_url).await {
+        tracing::warn!("{w}");
+    }
     let listen = config.portal_listen.clone();
     let app = router(Portal {
         config,
@@ -69,10 +76,7 @@ async fn main() {
         cookie,
         oidc,
         kube,
-        http: multica_client::http_client(
-            multica_client::CONNECT_TIMEOUT,
-            multica_client::REQUEST_TIMEOUT,
-        ),
+        http,
         agent_key,
         agent_url_override: None,
         audit,

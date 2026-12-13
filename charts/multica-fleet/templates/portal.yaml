@@ -137,6 +137,12 @@ spec:
             {{- if $p.auditLog.enabled }}
             - {name: FLEET_PORTAL_AUDIT_DIR, value: /var/lib/multica-fleet/audit}
             {{- end }}
+            {{- with .Values.caBundle.configMap }}
+            - {name: SSL_CERT_FILE, value: /etc/fleet/ca/{{ $.Values.caBundle.key }}}
+            {{- end }}
+            {{- with .Values.portal.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           ports:
             - {name: http, containerPort: 8080}
           readinessProbe:
@@ -151,6 +157,12 @@ spec:
             - {name: agent-key, mountPath: /etc/fleet/agent-key, readOnly: true}
             {{- if $p.auditLog.enabled }}
             - {name: audit, mountPath: /var/lib/multica-fleet/audit}
+            {{- end }}
+            {{- if .Values.caBundle.configMap }}
+            - {name: ca-bundle, mountPath: /etc/fleet/ca, readOnly: true}
+            {{- end }}
+            {{- with .Values.portal.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
             {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
@@ -167,6 +179,13 @@ spec:
         {{- if $p.auditLog.enabled }}
         - name: audit
           persistentVolumeClaim: {claimName: {{ $name }}-audit}
+        {{- end }}
+        {{- with .Values.caBundle.configMap }}
+        - name: ca-bundle
+          configMap: {name: {{ . }}}
+        {{- end }}
+        {{- with .Values.portal.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
         {{- end }}
 ---
 apiVersion: v1

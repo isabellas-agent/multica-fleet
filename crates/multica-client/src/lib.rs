@@ -64,6 +64,52 @@ impl Error {
     }
 }
 
+/// Multica version whose handlers this client follows (and whose daemon the machine image ships).
+pub const MULTICA_VERSION: &str = "0.15.0";
+
+#[derive(Deserialize)]
+struct ServerConfig {
+    #[serde(default)]
+    server_version: Option<String>,
+}
+
+/// `GET /api/config` (no key needed): the server's version, `None` if it does not say (dev build).
+pub async fn server_version(http: &reqwest::Client, base_url: &str) -> Result<Option<String>> {
+    let url = format!("{}/api/config", base_url.trim_end_matches('/'));
+    let resp = Client::send(http.get(url)).await?;
+    let c: ServerConfig = resp.json().await?;
+    Ok(c.server_version.filter(|v| !v.trim().is_empty()))
+}
+
+/// `a < b` for versions like `v0.14.3` / `0.15.0` (leading `v`, pre-release suffix ignored).
+pub fn version_older(a: &str, b: &str) -> bool {
+    let parts = |v: &str| -> Vec<u64> {
+        v.trim()
+            .trim_start_matches('v')
+            .split(['-', '+'])
+            .next()
+            .unwrap_or_default()
+            .split('.')
+            .map(|p| p.parse().unwrap_or(0))
+            .collect()
+    };
+    parts(a) < parts(b)
+}
+
+/// Startup check: warns when the server is older than [`MULTICA_VERSION`] or unreachable.
+/// Returns the message it logged (tests).
+pub async fn check_server_version(http: &reqwest::Client, base_url: &str) -> Option<String> {
+    let msg = match server_version(http, base_url).await {
+        Ok(Some(v)) if version_older(&v, MULTICA_VERSION) => format!(
+            "Multica server at {base_url} is {v}, older than {MULTICA_VERSION} that multica-fleet \
+             and its machine image need: upgrade the server"
+        ),
+        Ok(_) => return None,
+        Err(e) => format!("Multica server at {base_url}: version check failed: {e}"),
+    };
+    Some(msg)
+}
+
 /// Connect timeout for [`http_client`].
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// Whole-request timeout for [`http_client`].
@@ -381,6 +427,33 @@ mod tests {
         let me = client.me().await.unwrap();
         assert_eq!(me.id, "u1");
         assert_eq!(me.email, "a@example");
+    }
+
+    #[test]
+    fn versions() {
+        assert!(version_older("v0.14.3", "0.15.0"));
+        assert!(!version_older("v0.15.0", "0.15.0"));
+        assert!(!version_older("0.15.1-rc1", "0.15.0"));
+        assert!(!version_older("1.0.0", "0.15.0"));
+    }
+
+    #[tokio::test]
+    async fn server_version_check() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/config"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"server_version": "v0.14.3"})),
+            )
+            .mount(&server)
+            .await;
+        let http = http_client(CONNECT_TIMEOUT, REQUEST_TIMEOUT);
+        let msg = check_server_version(&http, &server.uri()).await.unwrap();
+        assert!(msg.contains("v0.14.3, older than 0.15.0"), "{msg}");
+        let down = check_server_version(&http, "http://127.0.0.1:9")
+            .await
+            .unwrap();
+        assert!(down.contains("version check failed"), "{down}");
     }
 
     #[tokio::test]

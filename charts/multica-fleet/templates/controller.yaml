@@ -83,8 +83,20 @@ spec:
           env:
             - {name: RUST_LOG, value: {{ .Values.controller.logLevel | quote }}}
             - {name: FLEET_AGENT_KEY_FILE, value: /etc/fleet/agent-key/key}
+            {{- with .Values.caBundle.configMap }}
+            - {name: SSL_CERT_FILE, value: /etc/fleet/ca/{{ $.Values.caBundle.key }}}
+            {{- end }}
+            {{- with .Values.controller.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           volumeMounts:
             - {name: agent-key, mountPath: /etc/fleet/agent-key, readOnly: true}
+            {{- if .Values.caBundle.configMap }}
+            - {name: ca-bundle, mountPath: /etc/fleet/ca, readOnly: true}
+            {{- end }}
+            {{- with .Values.controller.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -93,3 +105,10 @@ spec:
       volumes:
         - name: agent-key
           secret: {secretName: {{ .Release.Name }}-agent-key}
+        {{- with .Values.caBundle.configMap }}
+        - name: ca-bundle
+          configMap: {name: {{ . }}}
+        {{- end }}
+        {{- with .Values.controller.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
