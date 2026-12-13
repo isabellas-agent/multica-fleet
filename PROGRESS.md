@@ -45,6 +45,7 @@
 | T5 | cluster test F2: quota does not cap CPU/memory/storage | done | new `FLEET_MAX_MACHINE_CPU_LIMIT` (16), `FLEET_MAX_MACHINE_MEMORY_LIMIT` (64Gi), `FLEET_MAX_STORAGE_DATA_SIZE` (1Ti) (chart `machine.maximums`), checked at load (`api::config::parse_quantity`); portal form refuses larger values ("CPU limit: at most 16.") and shows the maximums; account ResourceQuota adds `limits.cpu`/`limits.memory` = maxMachines × (max + 1 core / 1 GiB Kata overhead headroom). No storage quota: retained PVCs of deleted machines would count against it |
 | T6 | cluster test G1, C1/C2 notes: chart extras, Multica version check, network note | done | chart: `caBundle.{configMap,key}` (mounted at `/etc/fleet/ca`, `SSL_CERT_FILE`, portal + controller), `portal/controller.extraEnv/extraVolumes/extraVolumeMounts` (helm template checked). `multica_client::{MULTICA_VERSION, server_version, check_server_version}`: `GET /api/config` `server_version` at controller/portal startup, warning if older than 0.15.0 or unreachable. README: server ≥ v0.15.0, portal+controller must reach `multica.serverUrl` (NetworkPolicy), private CA, troubleshooting rows |
 | T7 | declarative machine profiles, clearer naming, modern portal UI (HOME-19 follow-up) | done | **Profiles:** `MachineProfile`s only in `fleet-system`, managed with kubectl/GitOps; controller ignores other namespaces (`ProfileNotFound … in fleet-system`); `api::profile::validate(spec, cfg)` (no user/admin split; image non-empty, Docker ⇒ Kata); new `spec.description`; `FLEET_MACHINE_IMAGES` / chart `machine.images` removed. Portal: `/profiles` read-only (settings, validity, "used by"), example YAML for admins; per-user profile CRUD and `/admin/profiles/*` removed; portal RBAC `machineprofiles` get/list/watch only. **Naming:** "Env profiles" → "Agent environments" (`/agent-envs`; image keeps `AGENT_ENV_PROFILE`), README naming paragraph. **UI:** sidebar layout (Workspace / Configuration / Settings, active page via `body[data-page]`), cards, stat tiles, status pills, two-column machine page, light/dark, still CSP-clean (no inline styles/JS) |
+| D1 | README wording: `multica-agent-runtime` is an inspiration, not a dependency (HOME-20) | done | no `ghcr.io/niki-on-github` image anywhere in Dockerfile/chart/CI — `images/machine` is built here from public base images; README now says that, the repo layout line says "built here; rootfs scripts partly from …", License section notes the copied rootfs files (MIT © niki-on-github) |
 | P4/P5 | policies, ops, migration | later | egress presets (`MachineProfile.spec.egress`), ops runbooks, migration |
 
 ## Resume notes (overwrite each run, ≤10 lines)
@@ -59,7 +60,8 @@
 - Machine egress is allow-all (`<machine>-egress`); per-profile presets are P4.
 - Drain assumption to confirm in spike 3a: after `POST /shutdown` the daemon finishes running tasks while the pod is terminating.
 - Nothing ran on a cluster yet: `README.md` → "Cluster test" and `spike/CHECKLIST.md` are the human steps.
-- Source of the machine image: `https://github.com/niki-on-github/multica-agent-runtime` (MIT).
+- Machine image: built in this repo from public base images; inspiration + a few copied rootfs scripts from
+  `https://github.com/niki-on-github/multica-agent-runtime` (MIT). No dependency on its published image.
 
 ## Spike results (filled in by a human)
 
