@@ -1,0 +1,669 @@
+//! Desired objects of a `Machine` (plan: Machine pod L345–358, Storage L537–566, Retention L594–610).
+//! Pure functions; the reconcile loop decides *when* a changed StatefulSet may be applied.
+
+use std::collections::BTreeMap;
+
+use api::config::{ReclaimPolicy, go_duration};
+use api::{ACCOUNT_LABEL, Account, Config, MACHINE_LABEL, Machine, MachineProfileSpec};
+use k8s_openapi::api::apps::v1::{
+    StatefulSet, StatefulSetPersistentVolumeClaimRetentionPolicy, StatefulSetSpec,
+};
+use k8s_openapi::api::core::v1::{
+    ConfigMapVolumeSource, Container, EmptyDirVolumeSource, EnvFromSource, EnvVar,
+    PersistentVolumeClaim, PersistentVolumeClaimSpec, PodSecurityContext, PodSpec, PodTemplateSpec,
+    ResourceRequirements, SecretEnvSource, SecurityContext, Service, ServicePort, ServiceSpec,
+    Toleration, Volume, VolumeDevice, VolumeMount, VolumeResourceRequirements,
+};
+use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
+use kube::{Resource, ResourceExt};
+
+use crate::account::{KEY_SECRET, MACHINE_SERVICE_ACCOUNT, MANAGER};
+
+/// Port of the daemon's local health server (`GET /health`, `POST /shutdown`).
+pub const DAEMON_PORT: i32 = 19514;
+/// Port of `fleet-agent` in the machine pod.
+pub const FLEET_AGENT_PORT: i32 = 8443;
+/// Block device the entrypoint formats and mounts for Docker data.
+pub const DOCKER_DEVICE: &str = "/dev/docker-disk";
+/// Annotation on the pod template with the hash of all inputs (detects pending changes).
+pub const HASH_ANNOTATION: &str = "fleet.niki-on-github.github.io/applied-hash";
+
+pub struct MachineObjects {
+    pub statefulset: StatefulSet,
+    pub service: Service,
+    /// Hash of the pod template; differs from the running one → restart needed.
+    pub hash: String,
+}
+
+/// Checks a profile before machines use it. `shared` = profile in `fleet-system` (written by admins).
+pub fn validate_profile(
+    profile: &MachineProfileSpec,
+    shared: bool,
+    cfg: &Config,
+) -> Result<(), String> {
+    let class = runtime_class(profile, cfg);
+    if profile.docker.enabled && !cfg.machine_kata_runtime_classes.contains(&class) {
+        return Err(format!(
+            "Docker needs a Kata runtime class ({}), not {class:?}",
+            cfg.machine_kata_runtime_classes.join(", ")
+        ));
+    }
+    if !shared {
+        if !cfg.machine_images.contains(&profile.image) {
+            return Err(format!(
+                "image {:?} is not in FLEET_MACHINE_IMAGES",
+                profile.image
+            ));
+        }
+        if profile.runtime_class_name.is_some()
+            || !profile.node_selector.is_empty()
+            || !profile.tolerations.is_empty()
+        {
+            return Err("runtimeClassName, nodeSelector and tolerations are admin-only".into());
+        }
+    }
+    Ok(())
+}
+
+fn runtime_class(profile: &MachineProfileSpec, cfg: &Config) -> String {
+    profile
+        .runtime_class_name
+        .clone()
+        .unwrap_or_else(|| cfg.machine_runtime_class.clone())
+}
+
+fn env(name: &str, value: impl Into<String>) -> EnvVar {
+    EnvVar {
+        name: name.into(),
+        value: Some(value.into()),
+        ..Default::default()
+    }
+}
+
+fn q(s: &str) -> Quantity {
+    Quantity(s.to_string())
+}
+
+/// Builds the StatefulSet and headless Service of a machine.
+pub fn desired(
+    machine: &Machine,
+    profile: &MachineProfileSpec,
+    account: &Account,
+    cfg: &Config,
+) -> MachineObjects {
+    let name = machine.name_any();
+    let ns = machine.namespace().unwrap_or_default();
+    let acc = account.name_any();
+    let spec = &machine.spec;
+
+    let labels = BTreeMap::from([
+        (ACCOUNT_LABEL.to_string(), acc.clone()),
+        (MACHINE_LABEL.to_string(), name.clone()),
+    ]);
+    let mut obj_labels = labels.clone();
+    obj_labels.insert("app.kubernetes.io/managed-by".into(), MANAGER.into());
+    let meta = ObjectMeta {
+        name: Some(name.clone()),
+        namespace: Some(ns.clone()),
+        labels: Some(obj_labels),
+        owner_references: machine.controller_owner_ref(&()).map(|o| vec![o]),
+        ..Default::default()
+    };
+
+    // ---- environment
+    let retention = account
+        .spec
+        .retention
+        .as_ref()
+        .and_then(|r| r.task_dirs.clone())
+        .unwrap_or_default();
+    let gc =
+        |user: &Option<String>, default| go_duration(cfg.clamp_retention(user.as_deref(), default));
+    let mut envs = vec![
+        env(
+            "DIND_MODE",
+            if profile.docker.enabled {
+                "rootful"
+            } else {
+                "off"
+            },
+        ),
+        env("AGENT_SANDBOX", profile.sandbox.as_env()),
+        env("MULTICA_SERVER_URL", &cfg.multica_server_url),
+        env("MULTICA_DAEMON_DEVICE_NAME", format!("{acc}-{name}")),
+        env("MULTICA_AGENT_RUNTIME_NAME", &spec.display_name),
+        env(
+            "MULTICA_DAEMON_MAX_CONCURRENT_TASKS",
+            spec.max_concurrent_tasks
+                .unwrap_or(cfg.default_max_concurrent_tasks)
+                .to_string(),
+        ),
+        env("MULTICA_DAEMON_PORT", DAEMON_PORT.to_string()),
+        env(
+            "MULTICA_GC_COMPLETED_TASK_TTL",
+            gc(&retention.completed, cfg.retention_task_dirs_completed),
+        ),
+        env(
+            "MULTICA_GC_ARTIFACT_TTL",
+            gc(&retention.artifacts, cfg.retention_task_dirs_artifacts),
+        ),
+        env(
+            "MULTICA_GC_IDLE_CHAT_CHECKOUT_TTL",
+            gc(&retention.idle_chat, cfg.retention_task_dirs_idle_chat),
+        ),
+    ];
+    if let Some(app) = &cfg.multica_app_url {
+        envs.push(env("MULTICA_APP_URL", app));
+    }
+    if !spec.clis.is_empty() {
+        // read by the machine image's entrypoint (P2): only these CLIs are offered to the daemon
+        envs.push(env("FLEET_MACHINE_CLIS", spec.clis.join(",")));
+    }
+    if profile.docker.enabled {
+        envs.push(env("FLEET_DOCKER_DEVICE", DOCKER_DEVICE));
+    }
+    for (k, v) in &profile.env {
+        if !envs.iter().any(|e| &e.name == k) {
+            envs.push(env(k, v));
+        }
+    }
+
+    let secret_env = |n: &str| EnvFromSource {
+        secret_ref: Some(SecretEnvSource {
+            name: n.into(),
+            optional: Some(false),
+        }),
+        ..Default::default()
+    };
+    let mut env_from = vec![secret_env(KEY_SECRET)];
+    env_from.extend(spec.env_from.iter().map(|e| secret_env(&e.secret_ref.name)));
+
+    // ---- resources
+    let r = spec.resources.clone().unwrap_or_default();
+    let pick = |v: &Option<String>, d: &String| q(v.as_deref().unwrap_or(d));
+    let resources = ResourceRequirements {
+        requests: Some(BTreeMap::from([
+            (
+                "cpu".into(),
+                pick(&r.cpu_request, &cfg.default_machine_cpu_request),
+            ),
+            (
+                "memory".into(),
+                pick(&r.memory_request, &cfg.default_machine_memory_request),
+            ),
+        ])),
+        limits: Some(BTreeMap::from([
+            (
+                "cpu".into(),
+                pick(&r.cpu_limit, &cfg.default_machine_cpu_limit),
+            ),
+            (
+                "memory".into(),
+                pick(&r.memory_limit, &cfg.default_machine_memory_limit),
+            ),
+        ])),
+        ..Default::default()
+    };
+
+    // ---- volumes
+    let mount = |n: &str, p: &str| VolumeMount {
+        name: n.into(),
+        mount_path: p.into(),
+        ..Default::default()
+    };
+    let mut mounts = vec![
+        mount("home", "/home/agent"),
+        mount("data", "/data"),
+        mount("shm", "/dev/shm"),
+        mount("tmp", "/tmp"),
+    ];
+    let mut volumes = vec![
+        Volume {
+            name: "shm".into(),
+            empty_dir: Some(EmptyDirVolumeSource {
+                medium: Some("Memory".into()),
+                size_limit: Some(q("2Gi")),
+            }),
+            ..Default::default()
+        },
+        Volume {
+            name: "tmp".into(),
+            empty_dir: Some(Default::default()),
+            ..Default::default()
+        },
+    ];
+    for (i, f) in profile.files.iter().enumerate() {
+        let vol = format!("file-{i}");
+        let key = f
+            .key
+            .clone()
+            .unwrap_or_else(|| f.path.rsplit('/').next().unwrap_or(&f.path).to_string());
+        volumes.push(Volume {
+            name: vol.clone(),
+            config_map: Some(ConfigMapVolumeSource {
+                name: f.config_map_ref.name.clone(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        mounts.push(VolumeMount {
+            name: vol,
+            mount_path: f.path.clone(),
+            sub_path: Some(key),
+            read_only: Some(true),
+            ..Default::default()
+        });
+    }
+
+    let storage = spec.storage.clone().unwrap_or_default();
+    let pvc = |n: &str, size: &str, class: &Option<String>, block: bool| PersistentVolumeClaim {
+        metadata: ObjectMeta {
+            name: Some(n.into()),
+            labels: Some(labels.clone()),
+            ..Default::default()
+        },
+        spec: Some(PersistentVolumeClaimSpec {
+            access_modes: Some(vec!["ReadWriteOnce".into()]),
+            storage_class_name: class.clone(),
+            volume_mode: block.then(|| "Block".into()),
+            resources: Some(VolumeResourceRequirements {
+                requests: Some(BTreeMap::from([("storage".into(), q(size))])),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut claims = vec![
+        pvc(
+            "home",
+            storage.home.as_deref().unwrap_or(&cfg.storage_home_size),
+            &cfg.storage_class,
+            false,
+        ),
+        pvc(
+            "data",
+            storage.data.as_deref().unwrap_or(&cfg.storage_data_size),
+            &cfg.storage_class,
+            false,
+        ),
+    ];
+    let mut devices = None;
+    if profile.docker.enabled {
+        claims.push(pvc(
+            "docker",
+            storage
+                .docker
+                .as_deref()
+                .unwrap_or(&cfg.storage_docker_size),
+            &cfg.docker_storage_class,
+            true,
+        ));
+        devices = Some(vec![VolumeDevice {
+            name: "docker".into(),
+            device_path: DOCKER_DEVICE.into(),
+        }]);
+    }
+
+    let container = Container {
+        name: "machine".into(),
+        image: Some(profile.image.clone()),
+        args: Some(vec!["daemon".into()]),
+        env: Some(envs),
+        env_from: Some(env_from),
+        resources: Some(resources),
+        security_context: Some(SecurityContext {
+            // privileged inside the Kata VM only (privileged_without_host_devices = true)
+            privileged: Some(profile.docker.enabled),
+            run_as_user: Some(0),
+            ..Default::default()
+        }),
+        volume_mounts: Some(mounts),
+        volume_devices: devices,
+        ports: Some(vec![k8s_openapi::api::core::v1::ContainerPort {
+            name: Some("fleet-agent".into()),
+            container_port: FLEET_AGENT_PORT,
+            ..Default::default()
+        }]),
+        ..Default::default()
+    };
+
+    let pod_spec = PodSpec {
+        runtime_class_name: Some(runtime_class(profile, cfg)),
+        service_account_name: Some(MACHINE_SERVICE_ACCOUNT.into()),
+        automount_service_account_token: Some(false),
+        enable_service_links: Some(false),
+        termination_grace_period_seconds: Some(cfg.machine_drain_timeout.as_secs() as i64),
+        security_context: Some(PodSecurityContext {
+            fs_group: Some(1000),
+            fs_group_change_policy: Some("OnRootMismatch".into()),
+            ..Default::default()
+        }),
+        node_selector: (!profile.node_selector.is_empty()).then(|| profile.node_selector.clone()),
+        tolerations: (!profile.tolerations.is_empty()).then(|| {
+            profile
+                .tolerations
+                .iter()
+                .map(|t| Toleration {
+                    key: t.key.clone(),
+                    operator: t.operator.clone(),
+                    value: t.value.clone(),
+                    effect: t.effect.clone(),
+                    toleration_seconds: t.toleration_seconds,
+                })
+                .collect()
+        }),
+        containers: vec![container],
+        volumes: Some(volumes),
+        ..Default::default()
+    };
+
+    let mut template = PodTemplateSpec {
+        metadata: Some(ObjectMeta {
+            labels: Some(labels.clone()),
+            ..Default::default()
+        }),
+        spec: Some(pod_spec),
+    };
+    let hash = fnv_hash(&serde_json::to_string(&template).expect("pod template serializes"));
+    template.metadata.as_mut().unwrap().annotations = Some(BTreeMap::from([(
+        HASH_ANNOTATION.to_string(),
+        hash.clone(),
+    )]));
+
+    let reclaim = match cfg.storage_reclaim_policy {
+        ReclaimPolicy::Retain => "Retain",
+        ReclaimPolicy::Delete => "Delete",
+    };
+    let statefulset = StatefulSet {
+        metadata: meta.clone(),
+        spec: Some(StatefulSetSpec {
+            replicas: Some(if spec.paused { 0 } else { 1 }),
+            service_name: Some(name.clone()),
+            selector: LabelSelector {
+                match_labels: Some(labels.clone()),
+                ..Default::default()
+            },
+            template,
+            volume_claim_templates: Some(claims),
+            persistent_volume_claim_retention_policy: Some(
+                StatefulSetPersistentVolumeClaimRetentionPolicy {
+                    when_deleted: Some(reclaim.into()),
+                    when_scaled: Some("Retain".into()),
+                },
+            ),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    let service = Service {
+        metadata: meta,
+        spec: Some(ServiceSpec {
+            cluster_ip: Some("None".into()),
+            selector: Some(labels),
+            ports: Some(vec![ServicePort {
+                name: Some("fleet-agent".into()),
+                port: FLEET_AGENT_PORT,
+                ..Default::default()
+            }]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    MachineObjects {
+        statefulset,
+        service,
+        hash,
+    }
+}
+
+/// FNV-1a 64: stable across Rust versions (unlike `DefaultHasher`).
+fn fnv_hash(s: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn account(retention: &str) -> Account {
+        serde_yaml::from_str(&format!(
+            r#"
+apiVersion: fleet.niki-on-github.github.io/v1alpha1
+kind: Account
+metadata: {{name: alice, uid: "a"}}
+spec:
+  owner: {{issuer: "https://id", subject: "s"}}
+  multica: {{userID: "u1", keySecretRef: {{namespace: fleet-system, name: k}}}}
+  retention: {retention}
+"#
+        ))
+        .unwrap()
+    }
+
+    fn machine(extra: &str) -> Machine {
+        serde_yaml::from_str(&format!(
+            r#"
+apiVersion: fleet.niki-on-github.github.io/v1alpha1
+kind: Machine
+metadata: {{name: web, namespace: fleet-alice, uid: "m"}}
+spec:
+  displayName: "alice · web"
+  envFrom: [{{secretRef: {{name: tokens}}}}]
+  {extra}
+"#
+        ))
+        .unwrap()
+    }
+
+    fn profile(yaml: &str) -> MachineProfileSpec {
+        serde_yaml::from_str(yaml).unwrap()
+    }
+
+    fn cfg() -> Config {
+        Config::from_vars([
+            ("FLEET_MULTICA_SERVER_URL", "http://multica:8080"),
+            ("FLEET_DOCKER_STORAGE_CLASS", "zvol"),
+            ("FLEET_MACHINE_IMAGES", "img:1"),
+        ])
+        .unwrap()
+    }
+
+    fn container(o: &MachineObjects) -> &Container {
+        &o.statefulset
+            .spec
+            .as_ref()
+            .unwrap()
+            .template
+            .spec
+            .as_ref()
+            .unwrap()
+            .containers[0]
+    }
+
+    fn env_of<'a>(o: &'a MachineObjects, name: &str) -> Option<&'a str> {
+        container(o)
+            .env
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|e| e.name == name)?
+            .value
+            .as_deref()
+    }
+
+    #[test]
+    fn statefulset_with_defaults() {
+        let o = desired(
+            &machine(""),
+            &profile("image: img:1"),
+            &account("{}"),
+            &cfg(),
+        );
+        let sts = o.statefulset.spec.as_ref().unwrap();
+        assert_eq!(sts.replicas, Some(1));
+        assert_eq!(sts.service_name.as_deref(), Some("web"));
+        let pod = sts.template.spec.as_ref().unwrap();
+        assert_eq!(pod.runtime_class_name.as_deref(), Some("kata-qemu"));
+        assert_eq!(pod.termination_grace_period_seconds, Some(7200));
+        assert_eq!(pod.automount_service_account_token, Some(false));
+        let c = container(&o);
+        assert_eq!(c.security_context.as_ref().unwrap().privileged, Some(true));
+        assert_eq!(
+            c.resources.as_ref().unwrap().limits.as_ref().unwrap()["memory"].0,
+            "16Gi"
+        );
+        let from: Vec<_> = c
+            .env_from
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|e| e.secret_ref.as_ref().unwrap().name.clone())
+            .collect();
+        assert_eq!(from, ["multica-key", "tokens"]);
+        assert_eq!(env_of(&o, "DIND_MODE"), Some("rootful"));
+        assert_eq!(
+            env_of(&o, "MULTICA_AGENT_RUNTIME_NAME"),
+            Some("alice · web")
+        );
+        assert_eq!(env_of(&o, "MULTICA_DAEMON_MAX_CONCURRENT_TASKS"), Some("4"));
+        assert_eq!(env_of(&o, "MULTICA_GC_COMPLETED_TASK_TTL"), Some("336h"));
+
+        let claims = sts.volume_claim_templates.as_ref().unwrap();
+        let names: Vec<_> = claims
+            .iter()
+            .map(|c| c.metadata.name.clone().unwrap())
+            .collect();
+        assert_eq!(names, ["home", "data", "docker"]);
+        let docker = claims[2].spec.as_ref().unwrap();
+        assert_eq!(docker.volume_mode.as_deref(), Some("Block"));
+        assert_eq!(docker.storage_class_name.as_deref(), Some("zvol"));
+        assert_eq!(
+            c.volume_devices.as_ref().unwrap()[0].device_path,
+            DOCKER_DEVICE
+        );
+        assert_eq!(
+            sts.persistent_volume_claim_retention_policy
+                .as_ref()
+                .unwrap()
+                .when_deleted
+                .as_deref(),
+            Some("Retain")
+        );
+        assert_eq!(
+            o.statefulset.metadata.owner_references.as_ref().unwrap()[0].kind,
+            "Machine"
+        );
+    }
+
+    #[test]
+    fn paused_no_docker_and_overrides() {
+        let m = machine(
+            "paused: true\n  clis: [claude, pi]\n  maxConcurrentTasks: 2\n  resources: {memoryLimit: 32Gi}\n  storage: {data: 200Gi}",
+        );
+        let p = profile(
+            "image: img:1\ndocker: {enabled: false}\nsandbox: off\nenv: {A: b, DIND_MODE: x}",
+        );
+        let o = desired(
+            &m,
+            &p,
+            &account("{taskDirs: {completed: 90d, artifacts: 1h}}"),
+            &cfg(),
+        );
+        let sts = o.statefulset.spec.as_ref().unwrap();
+        assert_eq!(sts.replicas, Some(0));
+        assert_eq!(sts.volume_claim_templates.as_ref().unwrap().len(), 2);
+        assert_eq!(
+            sts.volume_claim_templates.as_ref().unwrap()[1]
+                .spec
+                .as_ref()
+                .unwrap()
+                .resources
+                .as_ref()
+                .unwrap()
+                .requests
+                .as_ref()
+                .unwrap()["storage"]
+                .0,
+            "200Gi"
+        );
+        let c = container(&o);
+        assert_eq!(c.security_context.as_ref().unwrap().privileged, Some(false));
+        assert!(c.volume_devices.is_none());
+        assert_eq!(
+            c.resources.as_ref().unwrap().limits.as_ref().unwrap()["memory"].0,
+            "32Gi"
+        );
+        assert_eq!(env_of(&o, "DIND_MODE"), Some("off")); // profile env cannot override
+        assert_eq!(env_of(&o, "A"), Some("b"));
+        assert_eq!(env_of(&o, "AGENT_SANDBOX"), Some("off"));
+        assert_eq!(env_of(&o, "FLEET_MACHINE_CLIS"), Some("claude,pi"));
+        assert_eq!(env_of(&o, "MULTICA_DAEMON_MAX_CONCURRENT_TASKS"), Some("2"));
+        assert_eq!(env_of(&o, "MULTICA_GC_COMPLETED_TASK_TTL"), Some("720h")); // clamped to 30d
+        assert_eq!(env_of(&o, "MULTICA_GC_ARTIFACT_TTL"), Some("1h"));
+    }
+
+    #[test]
+    fn hash_changes_with_inputs_but_not_with_pause() {
+        let a = account("{}");
+        let p = profile("image: img:1");
+        let h1 = desired(&machine(""), &p, &a, &cfg()).hash;
+        assert_eq!(h1, desired(&machine(""), &p, &a, &cfg()).hash);
+        assert_eq!(h1, desired(&machine("paused: true"), &p, &a, &cfg()).hash);
+        assert_ne!(
+            h1,
+            desired(&machine(""), &profile("image: img:2"), &a, &cfg()).hash
+        );
+        assert_ne!(
+            h1,
+            desired(&machine("maxConcurrentTasks: 8"), &p, &a, &cfg()).hash
+        );
+    }
+
+    #[test]
+    fn profile_files_are_mounted() {
+        let p = profile(
+            "image: img:1\nfiles: [{configMapRef: {name: pi-models}, path: /home/agent/.pi/agent/models.json}]",
+        );
+        let o = desired(&machine(""), &p, &account("{}"), &cfg());
+        let m = container(&o)
+            .volume_mounts
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|m| m.name == "file-0")
+            .unwrap();
+        assert_eq!(m.sub_path.as_deref(), Some("models.json"));
+        assert_eq!(m.mount_path, "/home/agent/.pi/agent/models.json");
+    }
+
+    #[test]
+    fn profile_validation() {
+        let c = cfg();
+        assert!(validate_profile(&profile("image: img:1"), false, &c).is_ok());
+        assert!(validate_profile(&profile("image: other"), false, &c).is_err());
+        assert!(validate_profile(&profile("image: other"), true, &c).is_ok());
+        assert!(
+            validate_profile(&profile("image: img:1\nruntimeClassName: runc"), true, &c).is_err()
+        );
+        assert!(
+            validate_profile(
+                &profile("image: img:1\nruntimeClassName: runc\ndocker: {enabled: false}"),
+                true,
+                &c
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_profile(&profile("image: img:1\nnodeSelector: {a: b}"), false, &c).is_err()
+        );
+    }
+}

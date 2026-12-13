@@ -2,3 +2,4 @@
 
 pub mod account;
 pub mod account_controller;
+pub mod machine;
