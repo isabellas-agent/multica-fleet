@@ -14,6 +14,17 @@ pub const MACHINE_LABEL: &str = "fleet.niki-on-github.github.io/machine";
 /// Namespace of the installation (portal, controller, key Secrets, shared profiles).
 pub const SYSTEM_NAMESPACE: &str = "fleet-system";
 
+/// Label on Secrets in `fleet-system` the controller copies into the account namespace
+/// (value `"true"`; with [`ACCOUNT_LABEL`] and the [`COPY_AS_ANNOTATION`] target name).
+pub const COPY_LABEL: &str = "fleet.niki-on-github.github.io/copy";
+/// Name of the copy in `fleet-<account>`.
+pub const COPY_AS_ANNOTATION: &str = "fleet.niki-on-github.github.io/copy-as";
+/// Label on copies; copies without a source are deleted.
+pub const COPIED_LABEL: &str = "fleet.niki-on-github.github.io/copied";
+/// Secret (in `fleet-<account>`) with env profiles (`<name>.json`), mounted into every machine at
+/// `/etc/multica-agent-runtime/profiles`.
+pub const ENV_PROFILES_SECRET: &str = "env-profiles";
+
 /// Namespace of an account's machines.
 pub fn account_namespace(account: &str) -> String {
     format!("fleet-{account}")

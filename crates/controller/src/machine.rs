@@ -313,6 +313,24 @@ pub fn desired(
         });
     }
 
+    // env profiles (portal, copied from fleet-system); optional, updates reach the pod without a restart
+    volumes.push(Volume {
+        name: "env-profiles".into(),
+        secret: Some(SecretVolumeSource {
+            secret_name: Some(api::ENV_PROFILES_SECRET.into()),
+            optional: Some(true),
+            default_mode: Some(0o440),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    mounts.push(VolumeMount {
+        name: "env-profiles".into(),
+        mount_path: "/etc/multica-agent-runtime/profiles".into(),
+        read_only: Some(true),
+        ..Default::default()
+    });
+
     let storage = spec.storage.clone().unwrap_or_default();
     // Retain: the PVCs outlive the Machine. Delete: garbage-collected with the Machine (after the
     // finalizer has stopped the pod).

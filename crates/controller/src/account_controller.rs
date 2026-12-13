@@ -16,7 +16,7 @@ use kube::{Resource, ResourceExt};
 use serde_json::json;
 use tracing::{info, warn};
 
-use crate::account::{KEY_SOURCE_FIELD, MANAGER, desired};
+use crate::account::{KEY_SOURCE_FIELD, MANAGER, copies, desired};
 
 pub const FINALIZER: &str = "fleet.niki-on-github.github.io/account";
 
@@ -30,13 +30,57 @@ pub enum Error {
     Finalizer(#[source] Box<kube::runtime::finalizer::Error<Error>>),
 }
 
+/// Tokens and env profiles the portal keeps in `fleet-system`: copied into the account namespace;
+/// copies whose source is gone are deleted.
+async fn sync_copies(account: &Account, ctx: &Ctx, ns: &str) -> Result<(), Error> {
+    let name = account.name_any();
+    let sources = Api::<Secret>::namespaced(ctx.client.clone(), SYSTEM_NAMESPACE)
+        .list(&ListParams::default().labels(&format!(
+            "{}={name},{}=true",
+            api::ACCOUNT_LABEL,
+            api::COPY_LABEL
+        )))
+        .await?
+        .items;
+    let wanted = copies(account, &sources);
+    let target = Api::<Secret>::namespaced(ctx.client.clone(), ns);
+    for s in &wanted {
+        target
+            .patch(&s.name_any(), &ssa(), &Patch::Apply(s))
+            .await?;
+    }
+    let existing = target
+        .list(&ListParams::default().labels(&format!("{}=true", api::COPIED_LABEL)))
+        .await?
+        .items;
+    for s in existing {
+        if !wanted.iter().any(|w| w.name_any() == s.name_any()) {
+            info!(account = %name, secret = %s.name_any(), "removing copy without source");
+            target
+                .delete(&s.name_any(), &DeleteParams::default())
+                .await?;
+        }
+    }
+    Ok(())
+}
+
 pub async fn run(ctx: Arc<Ctx>) {
     let client = ctx.client.clone();
     let accounts: Api<Account> = Api::all(client.clone());
     let owned = watcher::Config::default().labels(api::ACCOUNT_LABEL);
     Controller::new(accounts, watcher::Config::default())
         .owns(Api::<Secret>::all(client.clone()), owned.clone())
-        .owns(Api::<ResourceQuota>::all(client.clone()), owned)
+        .owns(Api::<ResourceQuota>::all(client.clone()), owned.clone())
+        // key, tokens and env profiles the portal writes in fleet-system
+        .watches(
+            Api::<Secret>::namespaced(client.clone(), SYSTEM_NAMESPACE),
+            owned,
+            |s: Secret| {
+                s.labels()
+                    .get(api::ACCOUNT_LABEL)
+                    .map(|a| kube::runtime::reflector::ObjectRef::<Account>::new(a))
+            },
+        )
         .shutdown_on_signal()
         .run(reconcile, error_policy, ctx)
         .for_each(|res| async move {
@@ -114,6 +158,7 @@ async fn apply(account: &Account, ctx: &Ctx) -> Result<Action, Error> {
             .patch(&secret.name_any(), &ssa(), &Patch::Apply(secret))
             .await?;
     }
+    sync_copies(account, ctx, &ns).await?;
 
     let ready = if key_ref.namespace != SYSTEM_NAMESPACE {
         Condition::new(

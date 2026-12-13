@@ -185,6 +185,64 @@ fn network_policies(account: &Account) -> Vec<NetworkPolicy> {
 }
 
 #[cfg(test)]
+mod copy_tests {
+    use super::*;
+
+    fn src(acc: &str, copy: bool, target: Option<&str>) -> Secret {
+        let mut labels = BTreeMap::from([(api::ACCOUNT_LABEL.to_string(), acc.to_string())]);
+        if copy {
+            labels.insert(api::COPY_LABEL.into(), "true".into());
+        }
+        Secret {
+            metadata: ObjectMeta {
+                name: Some(format!("src-{}", target.unwrap_or("x"))),
+                namespace: Some(SYSTEM_NAMESPACE.into()),
+                labels: Some(labels),
+                annotations: target.map(|t| {
+                    BTreeMap::from([(api::COPY_AS_ANNOTATION.to_string(), t.to_string())])
+                }),
+                ..Default::default()
+            },
+            data: Some(BTreeMap::from([(
+                "K".to_string(),
+                ByteString(b"v".to_vec()),
+            )])),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn copies_only_marked_valid_own_secrets() {
+        let a: Account = serde_yaml::from_str(
+            "apiVersion: fleet.niki-on-github.github.io/v1alpha1\nkind: Account\nmetadata: {name: alice, uid: u}\nspec: {owner: {issuer: i, subject: s}, multica: {userID: m, keySecretRef: {namespace: fleet-system, name: k}}}",
+        )
+        .unwrap();
+        let c = copies(
+            &a,
+            &[
+                src("alice", true, Some("gh-token")),
+                src("alice", true, Some("env-profiles")),
+                src("bob", true, Some("bob-token")),
+                src("alice", false, Some("not-marked")),
+                src("alice", true, None),
+                src("alice", true, Some("multica-key")),
+                src("alice", true, Some("web-fleet-agent")),
+                src("alice", true, Some("Bad_Name")),
+                src("alice", true, Some("gh-token")),
+            ],
+        );
+        let names: Vec<_> = c.iter().map(|s| s.metadata.name.clone().unwrap()).collect();
+        assert_eq!(names, ["gh-token", "env-profiles"]);
+        assert_eq!(c[0].metadata.namespace.as_deref(), Some("fleet-alice"));
+        assert_eq!(
+            c[0].metadata.labels.as_ref().unwrap()[api::COPIED_LABEL],
+            "true"
+        );
+        assert_eq!(c[0].data.as_ref().unwrap()["K"].0, b"v");
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -259,4 +317,57 @@ spec:
         let deny = o.network_policies[0].spec.as_ref().unwrap();
         assert!(deny.ingress.is_none() && deny.egress.is_none());
     }
+}
+
+/// Names a copy may not take (controller-managed Secrets in the account namespace).
+fn reserved(name: &str) -> bool {
+    name == KEY_SECRET || name.ends_with("-fleet-agent")
+}
+
+/// Copies of the account's Secrets in `fleet-system` marked with [`api::COPY_LABEL`] (tokens, env
+/// profiles), named by [`api::COPY_AS_ANNOTATION`]. Invalid or reserved names are skipped.
+pub fn copies(account: &Account, sources: &[Secret]) -> Vec<Secret> {
+    let acc = account.metadata.name.clone().unwrap_or_default();
+    let mut out: Vec<Secret> = vec![];
+    for src in sources {
+        let labels = src.metadata.labels.clone().unwrap_or_default();
+        if labels.get(api::ACCOUNT_LABEL) != Some(&acc)
+            || labels.get(api::COPY_LABEL).map(String::as_str) != Some("true")
+        {
+            continue;
+        }
+        let Some(target) = src
+            .metadata
+            .annotations
+            .as_ref()
+            .and_then(|a| a.get(api::COPY_AS_ANNOTATION))
+        else {
+            continue;
+        };
+        let valid = (1..=63).contains(&target.len())
+            && target.starts_with(|c: char| c.is_ascii_lowercase())
+            && !target.ends_with('-')
+            && target
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if !valid
+            || reserved(target)
+            || out
+                .iter()
+                .any(|o| o.metadata.name.as_deref() == Some(target))
+        {
+            continue;
+        }
+        let mut meta = meta(account, target);
+        meta.labels
+            .get_or_insert_with(Default::default)
+            .insert(api::COPIED_LABEL.into(), "true".into());
+        out.push(Secret {
+            metadata: meta,
+            type_: Some("Opaque".into()),
+            data: src.data.clone(),
+            ..Default::default()
+        });
+    }
+    out
 }
