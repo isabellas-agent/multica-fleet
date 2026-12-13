@@ -37,6 +37,27 @@
   </tbody>
 </table>
 
+<div class="bar"><h2>Shared profiles</h2><a class="button" href="/admin/profiles/new">New shared profile</a></div>
+<table class="machines">
+  <thead><tr><th>Name</th><th>Image</th><th>Docker</th><th>Sandbox</th><th></th></tr></thead>
+  <tbody>
+  {% for p in profiles %}
+  <tr><td><code>{{ p.name }}</code></td><td><code>{{ p.image }}</code></td><td>{% if p.docker %}yes{% else %}no{% endif %}</td><td>{{ p.sandbox }}</td>
+    <td class="actions"><a href="/admin/profiles/{{ p.name }}/edit">Edit</a>
+      <form method="post" action="/admin/profiles/{{ p.name }}/delete"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary" type="submit">Delete</button></form></td></tr>
+  {% else %}<tr><td colspan="5" class="hint">No shared profiles; users need at least one (e.g. <code>default</code>).</td></tr>{% endfor %}
+  </tbody>
+</table>
+
+<h2>Capacity</h2>
+<table class="machines">
+  <thead><tr><th>Node</th><th>Machines</th><th>CPU requested / allocatable</th><th>Memory requested / allocatable</th></tr></thead>
+  <tbody>
+  {% for n in nodes %}<tr><td><code>{{ n.name }}</code></td><td>{{ n.machines }}</td><td>{{ n.cpu }}</td><td>{{ n.memory }}</td></tr>
+  {% else %}<tr><td colspan="4" class="hint">No nodes visible.</td></tr>{% endfor %}
+  </tbody>
+</table>
+
 <h2>Audit log</h2>
 <table class="machines">
   <thead><tr><th>Time (UTC)</th><th>Who</th><th>Action</th><th>Target</th><th>Detail</th></tr></thead>

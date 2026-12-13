@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Shared profile · multica-fleet{% endblock %}
+{% block nav %}{% include "_nav.html" %}{% endblock %}
+{% block content %}
+<h1>{% if editing %}Shared profile <code>{{ form.name }}</code>{% else %}New shared profile{% endif %}</h1>
+{% if let Some(e) = error %}<p class="error" role="alert">{{ e }}</p>{% endif %}
+<form method="post" action="{% if editing %}/admin/profiles/{{ form.name }}/edit{% else %}/admin/profiles/new{% endif %}" class="stack">
+  <input type="hidden" name="csrf" value="{{ user.csrf }}">
+  {% if !editing %}<label>Name <input name="name" value="{{ form.name }}" required maxlength="30"></label>{% endif %}
+  <label>Image <input name="image" value="{{ form.image }}" required></label>
+  <label class="check"><input type="checkbox" name="docker"{% if form.docker.is_some() %} checked{% endif %}> Docker inside the machine</label>
+  <label>Sandbox per task
+    <select name="sandbox">{% for v in ["required", "on", "off"] %}<option value="{{ v }}"{% if form.sandbox == *v %} selected{% endif %}>{{ v }}</option>{% endfor %}</select>
+  </label>
+  <label>Runtime class <small class="hint">empty = installation default</small><input name="runtime_class" value="{{ form.runtime_class }}"></label>
+  <label>Node selector <small class="hint">one <code>key=value</code> per line</small><textarea name="node_selector" rows="2">{{ form.node_selector }}</textarea></label>
+  <label>Environment <small class="hint">one <code>KEY=value</code> per line</small><textarea name="env" rows="4" spellcheck="false">{{ form.env }}</textarea></label>
+  <div><button type="submit">{% if editing %}Save{% else %}Create{% endif %}</button> <a href="/admin">Cancel</a></div>
+</form>
+{% endblock %}

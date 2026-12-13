@@ -61,6 +61,15 @@ pub async fn kube_with(items: Vec<Value>, machines: Vec<Value>) -> MockServer {
         .respond_with(list("MachineList", machines.clone()))
         .mount(&s)
         .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/nodes"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "apiVersion": "v1", "kind": "NodeList", "metadata": {},
+            "items": [{"metadata": {"name": "n1"},
+                       "status": {"allocatable": {"cpu": "16", "memory": "64Gi"}}}]
+        })))
+        .mount(&s)
+        .await;
     for m in &machines {
         let name = m["metadata"]["name"].as_str().unwrap().to_string();
         Mock::given(method("GET"))

@@ -1,6 +1,6 @@
 # multica-fleet progress
 
-**Next: P3h2** · Rules: `AGENTS.md` · Plan: `PLAN-SUMMARY.md` (line refs into `plan/multica-fleet/main.typ`)
+**Next: P3i** · Rules: `AGENTS.md` · Plan: `PLAN-SUMMARY.md` (line refs into `plan/multica-fleet/main.typ`)
 
 | Step | What | Status | Notes |
 |------|------|--------|-------|
@@ -32,7 +32,7 @@
 | P3f3 | portal: profiles page (own CRUD with validation, shared read-only) | done | `portal::profiles` (`/profiles`, nav). Form: image (from `FLEET_MACHINE_IMAGES`), docker, sandbox, env (`KEY=value`, `MULTICA_*` etc. refused); other fields kept; validation moved to `api::profile::{validate, runtime_class}` (controller wraps it). Delete refused (409) while a machine uses the profile |
 | P3g | agents page through the Multica API (create/edit, env profile, runtime sharing) (L430–431, L840–849) | done | `portal::agents` (`/agents?ws=`, nav). Key read from the account's key Secret in fleet-system. Only runtimes in the account's `Machine.status.runtimes` and agents on them are shown/changed (checked server-side before every write). Env profile = `AGENT_ENV_PROFILE` in custom env (other vars kept). Sharing: visibility private/public + `shared_with` member ids (free text; no member picker — Multica members API not in the plan list). Errors come back as `?error=` on redirect |
 | P3h1 | admin page: all accounts (limits, shell on/off), all machines (pause/resume/delete), audit log (L433, L516–526) | done | `portal::admin` (`/admin`, nav link for admins only; every route checks `session.admin`). Account settings = merge patch `spec.limits.maxMachines` / `spec.shell.enabled` (null = default), separate from the portal's SSA fields. Machine actions only in `fleet-*` namespaces. Audit log = last 200 events from `FLEET_PORTAL_AUDIT_DIR`; admin actions audited (`admin.account`, `admin.machine.*`). Admins get no terminal into other accounts (terminal only resolves the admin's own account) |
-| P3h2 | admin: shared profiles (create/edit, admin-only fields), capacity per node | todo | |
+| P3h2 | admin: shared profiles (create/edit, admin-only fields), capacity per node | done | `/admin/profiles/new`, `/admin/profiles/{n}/edit|delete` (fleet-system; `api::profile::validate(shared=true)`: any image, runtime class, node selector; Docker needs a Kata class); delete refused (409) while any machine uses the name. Capacity = per Node: machines on it (`status.node`), sum of machine CPU/memory requests (or defaults) vs allocatable. Portal RBAC needs `nodes` list (P3i) |
 | P3i | chart + image: portal Deployment, RBAC (Secrets in fleet-system, CRDs), Service/Ingress, OIDC secrets; `images/portal/Dockerfile`, CI | todo | |
 | P4/P5 | policies, ops, migration | later | |
 

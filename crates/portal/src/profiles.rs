@@ -35,7 +35,7 @@ pub struct ProfileRow {
     pub env: Vec<String>,
 }
 
-fn row(p: &MachineProfile) -> ProfileRow {
+pub fn row(p: &MachineProfile) -> ProfileRow {
     ProfileRow {
         name: p.name_any(),
         image: p.spec.image.clone(),

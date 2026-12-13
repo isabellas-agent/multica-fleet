@@ -518,6 +518,21 @@ async fn admin_page() {
         "{body}"
     );
     assert!(body.contains(r#"action="/admin/machines/fleet-alice-1/web/pause""#));
+    assert!(
+        body.contains("<code>n1</code>") && body.contains("1.0 / 16.0"),
+        "{body}"
+    );
+    assert!(body.contains(r#"href="/admin/profiles/default/edit""#));
+    // shared profile still used by web
+    assert_eq!(
+        call(
+            app(&k.uri()),
+            post("/admin/profiles/default/delete", &admin, "")
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
 
     let (st, _, _) = call(
         app(&k.uri()),
