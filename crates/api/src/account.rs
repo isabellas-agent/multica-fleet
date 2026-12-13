@@ -1,0 +1,103 @@
+//! `Account`: one per user (login identity + Multica server), cluster-scoped, written by the portal.
+
+use kube::CustomResource;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::common::{Condition, NamespacedSecretRef};
+
+#[derive(CustomResource, Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[kube(
+    group = "fleet.niki-on-github.github.io",
+    version = "v1alpha1",
+    kind = "Account",
+    status = "AccountStatus",
+    shortname = "fa",
+    category = "fleet",
+    printcolumn(name = "Email", type_ = "string", json_path = ".spec.owner.email"),
+    printcolumn(name = "Namespace", type_ = "string", json_path = ".status.namespace"),
+    printcolumn(
+        name = "Ready",
+        type_ = "string",
+        json_path = ".status.conditions[?(@.type==\"Ready\")].status"
+    )
+)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSpec {
+    pub owner: Owner,
+    pub multica: MulticaLink,
+    /// Admin only. Empty: installation defaults (`FLEET_DEFAULT_*`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<AccountLimits>,
+    /// Admin only. Empty: `FLEET_SHELL_USERS` / `FLEET_SHELL_ADMINS`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<ShellSettings>,
+    /// Set by the user, clamped to the admin limits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention: Option<Retention>,
+}
+
+/// Login identity: `(issuer, subject)` is the key; email is for display and the email check.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Owner {
+    pub issuer: String,
+    pub subject: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+}
+
+/// Link to the user's Multica identity.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MulticaLink {
+    /// Multica user id from `GET /api/me`.
+    #[serde(rename = "userID")]
+    pub user_id: String,
+    /// Secret (in `fleet-system`) with key `token`: the personal access key.
+    pub key_secret_ref: NamespacedSecretRef,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountLimits {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_machines: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ShellSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Retention {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_dirs: Option<TaskDirRetention>,
+}
+
+/// Durations like `14d`, `12h`, `30m`; passed to the daemon's `MULTICA_GC_*` settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskDirRetention {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifacts: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_chat: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conditions: Vec<Condition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_generation: Option<i64>,
+}

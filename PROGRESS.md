@@ -1,12 +1,12 @@
 # multica-fleet progress
 
-**Next: S2** · Rules: `AGENTS.md` · Plan: `PLAN-SUMMARY.md` (line refs into `plan/multica-fleet/main.typ`)
+**Next: S3** · Rules: `AGENTS.md` · Plan: `PLAN-SUMMARY.md` (line refs into `plan/multica-fleet/main.typ`)
 
 | Step | What | Status | Notes |
 |------|------|--------|-------|
 | S0 | bootstrap: PROGRESS, PLAN-SUMMARY, AGENTS.md, flake dev shell, empty cargo workspace (5 crates) | done | |
 | S1 | P0 spike manifests in `spike/` + `spike/CHECKLIST.md` | done | waiting for a human cluster run |
-| S2 | `crates/api`: CRD types Account, Machine, MachineProfile + `crdgen` bin + tests | todo | |
+| S2 | `crates/api`: CRD types Account, Machine, MachineProfile + `crdgen` bin + tests | done | CRDs generated to `charts/multica-fleet/crds/crds.yaml` (test checks freshness) |
 | S3 | `crates/api`: `FLEET_*` config with defaults + tests | todo | |
 | S4 | `crates/multica-client`: me, runtimes, agents, env (reqwest) + wiremock tests | todo | |
 | S5 | controller: Account reconciler (namespace, RBAC, NetworkPolicy, quota, key Secret copy) | todo | |

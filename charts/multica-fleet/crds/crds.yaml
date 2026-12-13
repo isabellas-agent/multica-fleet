@@ -1,0 +1,512 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: accounts.fleet.niki-on-github.github.io
+spec:
+  group: fleet.niki-on-github.github.io
+  names:
+    categories:
+    - fleet
+    kind: Account
+    plural: accounts
+    shortNames:
+    - fa
+    singular: account
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.owner.email
+      name: Email
+      type: string
+    - jsonPath: .status.namespace
+      name: Namespace
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for AccountSpec via `CustomResource`
+        properties:
+          spec:
+            properties:
+              limits:
+                description: 'Admin only. Empty: installation defaults (`FLEET_DEFAULT_*`).'
+                nullable: true
+                properties:
+                  maxMachines:
+                    format: uint32
+                    minimum: 0.0
+                    nullable: true
+                    type: integer
+                type: object
+              multica:
+                description: Link to the user's Multica identity.
+                properties:
+                  keySecretRef:
+                    description: 'Secret (in `fleet-system`) with key `token`: the personal access key.'
+                    properties:
+                      name:
+                        type: string
+                      namespace:
+                        type: string
+                    required:
+                    - name
+                    - namespace
+                    type: object
+                  userID:
+                    description: Multica user id from `GET /api/me`.
+                    type: string
+                required:
+                - keySecretRef
+                - userID
+                type: object
+              owner:
+                description: 'Login identity: `(issuer, subject)` is the key; email is for display and the email check.'
+                properties:
+                  email:
+                    nullable: true
+                    type: string
+                  issuer:
+                    type: string
+                  subject:
+                    type: string
+                required:
+                - issuer
+                - subject
+                type: object
+              retention:
+                description: Set by the user, clamped to the admin limits.
+                nullable: true
+                properties:
+                  taskDirs:
+                    description: Durations like `14d`, `12h`, `30m`; passed to the daemon's `MULTICA_GC_*` settings.
+                    nullable: true
+                    properties:
+                      artifacts:
+                        nullable: true
+                        type: string
+                      completed:
+                        nullable: true
+                        type: string
+                      idleChat:
+                        nullable: true
+                        type: string
+                    type: object
+                type: object
+              shell:
+                description: 'Admin only. Empty: `FLEET_SHELL_USERS` / `FLEET_SHELL_ADMINS`.'
+                nullable: true
+                properties:
+                  enabled:
+                    nullable: true
+                    type: boolean
+                type: object
+            required:
+            - multica
+            - owner
+            type: object
+          status:
+            nullable: true
+            properties:
+              conditions:
+                items:
+                  description: Status condition (subset of `metav1.Condition`).
+                  properties:
+                    lastTransitionTime:
+                      description: RFC 3339 time of the last status change
+                      nullable: true
+                      type: string
+                    message:
+                      nullable: true
+                      type: string
+                    reason:
+                      nullable: true
+                      type: string
+                    status:
+                      description: '`True`, `False` or `Unknown`'
+                      type: string
+                    type:
+                      description: e.g. `Ready`
+                      type: string
+                  required:
+                  - status
+                  - type
+                  type: object
+                type: array
+              namespace:
+                nullable: true
+                type: string
+              observedGeneration:
+                format: int64
+                nullable: true
+                type: integer
+            type: object
+        required:
+        - spec
+        title: Account
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: machines.fleet.niki-on-github.github.io
+spec:
+  group: fleet.niki-on-github.github.io
+  names:
+    categories:
+    - fleet
+    kind: Machine
+    plural: machines
+    shortNames:
+    - fm
+    singular: machine
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.activeTasks
+      name: Tasks
+      type: integer
+    - jsonPath: .status.node
+      name: Node
+      type: string
+    - jsonPath: .spec.paused
+      name: Paused
+      priority: 1
+      type: boolean
+    - jsonPath: .status.image
+      name: Image
+      priority: 1
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for MachineSpec via `CustomResource`
+        properties:
+          spec:
+            properties:
+              clis:
+                description: 'CLIs the daemon offers; empty: all CLIs of the image.'
+                items:
+                  type: string
+                type: array
+              displayName:
+                description: Runtime name in Multica (`MULTICA_AGENT_RUNTIME_NAME`).
+                type: string
+              envFrom:
+                description: Secrets of the account passed as environment (tokens, API keys).
+                items:
+                  properties:
+                    secretRef:
+                      description: Reference to an object in the same namespace.
+                      properties:
+                        name:
+                          type: string
+                      required:
+                      - name
+                      type: object
+                  required:
+                  - secretRef
+                  type: object
+                type: array
+              maxConcurrentTasks:
+                description: 'Empty: `FLEET_DEFAULT_MAX_CONCURRENT_TASKS`.'
+                format: uint32
+                minimum: 0.0
+                nullable: true
+                type: integer
+              paused:
+                default: false
+                description: '`true`: 0 replicas, runtimes offline, volumes kept.'
+                type: boolean
+              profile:
+                default: default
+                description: '`MachineProfile` name: own (this namespace) or shared (`fleet-system`).'
+                type: string
+              resources:
+                description: 'Empty fields: `FLEET_DEFAULT_MACHINE_{CPU,MEMORY}_{REQUEST,LIMIT}`.'
+                nullable: true
+                properties:
+                  cpuLimit:
+                    nullable: true
+                    type: string
+                  cpuRequest:
+                    nullable: true
+                    type: string
+                  memoryLimit:
+                    nullable: true
+                    type: string
+                  memoryRequest:
+                    nullable: true
+                    type: string
+                type: object
+              storage:
+                description: 'Empty fields: `FLEET_STORAGE_*_SIZE`.'
+                nullable: true
+                properties:
+                  data:
+                    nullable: true
+                    type: string
+                  docker:
+                    nullable: true
+                    type: string
+                  home:
+                    nullable: true
+                    type: string
+                type: object
+              update:
+                nullable: true
+                properties:
+                  policy:
+                    default: whenIdle
+                    description: When a change that needs a new pod is applied.
+                    enum:
+                    - whenIdle
+                    - now
+                    type: string
+                type: object
+            required:
+            - displayName
+            type: object
+          status:
+            nullable: true
+            properties:
+              activeTasks:
+                format: uint32
+                minimum: 0.0
+                nullable: true
+                type: integer
+              appliedHash:
+                description: Hash of the applied pod template inputs (detects pending changes).
+                nullable: true
+                type: string
+              conditions:
+                items:
+                  description: Status condition (subset of `metav1.Condition`).
+                  properties:
+                    lastTransitionTime:
+                      description: RFC 3339 time of the last status change
+                      nullable: true
+                      type: string
+                    message:
+                      nullable: true
+                      type: string
+                    reason:
+                      nullable: true
+                      type: string
+                    status:
+                      description: '`True`, `False` or `Unknown`'
+                      type: string
+                    type:
+                      description: e.g. `Ready`
+                      type: string
+                  required:
+                  - status
+                  - type
+                  type: object
+                type: array
+              image:
+                nullable: true
+                type: string
+              node:
+                nullable: true
+                type: string
+              observedGeneration:
+                format: int64
+                nullable: true
+                type: integer
+              pendingChanges:
+                description: What a pending restart would change, e.g. `image`, `resources`.
+                items:
+                  type: string
+                type: array
+              phase:
+                default: Pending
+                enum:
+                - Pending
+                - Starting
+                - Online
+                - UpdatePending
+                - Draining
+                - Restarting
+                - Paused
+                - Failed
+                type: string
+              runtimes:
+                items:
+                  properties:
+                    id:
+                      type: string
+                    provider:
+                      type: string
+                  required:
+                  - id
+                  - provider
+                  type: object
+                type: array
+              updateWaitingSince:
+                description: RFC 3339 time since when an update waits for the machine to become idle.
+                nullable: true
+                type: string
+            type: object
+        required:
+        - spec
+        title: Machine
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: machineprofiles.fleet.niki-on-github.github.io
+spec:
+  group: fleet.niki-on-github.github.io
+  names:
+    categories:
+    - fleet
+    kind: MachineProfile
+    plural: machineprofiles
+    shortNames:
+    - fmp
+    singular: machineprofile
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.image
+      name: Image
+      type: string
+    - jsonPath: .status.valid
+      name: Valid
+      type: boolean
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for MachineProfileSpec via `CustomResource`
+        properties:
+          spec:
+            properties:
+              docker:
+                default:
+                  enabled: true
+                properties:
+                  enabled:
+                    default: true
+                    description: Rootful `dockerd` inside the VM; needs a Kata runtime class.
+                    type: boolean
+                type: object
+              egress:
+                description: NetworkPolicy egress presets; beyond the defaults admin only.
+                items:
+                  type: string
+                type: array
+              env:
+                additionalProperties:
+                  type: string
+                description: Extra environment of the machine container.
+                type: object
+              files:
+                description: Config files mounted into the machine.
+                items:
+                  properties:
+                    configMapRef:
+                      description: Reference to an object in the same namespace.
+                      properties:
+                        name:
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    key:
+                      description: 'Key in the ConfigMap; empty: the file name of `path`.'
+                      nullable: true
+                      type: string
+                    path:
+                      description: Absolute path in the machine, e.g. `/home/agent/.pi/agent/models.json`.
+                      type: string
+                  required:
+                  - configMapRef
+                  - path
+                  type: object
+                type: array
+              image:
+                description: Must be in `FLEET_MACHINE_IMAGES` for user profiles.
+                type: string
+              nodeSelector:
+                additionalProperties:
+                  type: string
+                description: Admin only.
+                type: object
+              runtimeClassName:
+                description: 'Admin only. Empty: `FLEET_MACHINE_RUNTIME_CLASS`.'
+                nullable: true
+                type: string
+              sandbox:
+                default: required
+                description: '`AGENT_SANDBOX` of the image (bubblewrap per task).'
+                enum:
+                - required
+                - on
+                - off
+                type: string
+              sharing:
+                description: Shared profiles only.
+                nullable: true
+                properties:
+                  allAccounts:
+                    default: false
+                    type: boolean
+                type: object
+              tolerations:
+                description: Admin only.
+                items:
+                  properties:
+                    effect:
+                      nullable: true
+                      type: string
+                    key:
+                      nullable: true
+                      type: string
+                    operator:
+                      nullable: true
+                      type: string
+                    tolerationSeconds:
+                      format: int64
+                      nullable: true
+                      type: integer
+                    value:
+                      nullable: true
+                      type: string
+                  type: object
+                type: array
+            required:
+            - image
+            type: object
+          status:
+            nullable: true
+            properties:
+              message:
+                nullable: true
+                type: string
+              valid:
+                nullable: true
+                type: boolean
+            type: object
+        required:
+        - spec
+        title: MachineProfile
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
