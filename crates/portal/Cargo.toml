@@ -6,11 +6,16 @@ license.workspace = true
 publish = false
 
 [dependencies]
+base64 = "0.22"
+k8s-openapi.workspace = true
+kube = { workspace = true, features = ["client", "rustls-tls"] }
+reqwest.workspace = true
 api.workspace = true
 askama = "0.16.1"
 axum = "0.8.9"
 axum-extra = { version = "0.12.6", features = ["cookie-private"] }
 getrandom = "0.4.4"
+openidconnect = { version = "4.1.0", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
@@ -20,5 +25,6 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
 [dev-dependencies]
+wiremock.workspace = true
 http-body-util = "0.1.5"
 tower = { version = "0.5.3", features = ["util"] }

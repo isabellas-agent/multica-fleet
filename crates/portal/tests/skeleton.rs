@@ -28,6 +28,7 @@ fn app() -> axum::Router {
         config: api::Config::from_vars([("FLEET_MULTICA_SERVER_URL", "http://multica")]).unwrap(),
         providers: providers::parse(PROVIDERS).unwrap(),
         cookie: cookie_cfg(),
+        oidc: portal::oidc::Oidc::new("https://portal.test", Default::default()),
     })
 }
 

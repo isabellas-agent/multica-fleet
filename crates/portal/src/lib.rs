@@ -1,6 +1,7 @@
 //! multica-fleet portal: OIDC login, Multica key linking, machines UI (plan main.typ L475–535).
 //! Server-rendered with askama + htmx; writes CRs and Secrets, never pods.
 
+pub mod oidc;
 pub mod providers;
 pub mod session;
 
@@ -8,13 +9,13 @@ use std::sync::Arc;
 
 use askama::Template;
 use axum::Router;
-use axum::extract::{FromRef, State};
+use axum::extract::{FromRef, Path, Query, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Form, middleware};
 use axum_extra::extract::PrivateCookieJar;
-use axum_extra::extract::cookie::Key;
+use axum_extra::extract::cookie::{Cookie, Key, SameSite};
 use serde::Deserialize;
 
 use crate::providers::Provider;
@@ -24,6 +25,7 @@ pub struct Portal {
     pub config: api::Config,
     pub providers: Vec<Provider>,
     pub cookie: CookieConfig,
+    pub oidc: oidc::Oidc,
 }
 
 #[derive(Clone)]
@@ -47,6 +49,8 @@ pub fn router(portal: Portal) -> Router {
         .route("/", get(home))
         .route("/login", get(login))
         .route("/logout", post(logout))
+        .route("/auth/{provider}/login", get(auth_login))
+        .route("/auth/{provider}/callback", get(auth_callback))
         .route("/static/htmx.min.js", get(htmx))
         .route("/static/portal.css", get(css))
         .layer(middleware::map_response(security_headers))
@@ -96,11 +100,156 @@ async fn home(User(user): User) -> Result<Html<String>, AppError> {
 }
 
 async fn login(State(st): State<AppState>) -> Result<Html<String>, AppError> {
+    login_page(&st, None)
+}
+
+fn login_page(st: &AppState, error: Option<String>) -> Result<Html<String>, AppError> {
     page(LoginPage {
         csrf: None,
         providers: &st.0.providers,
-        error: None,
+        error,
     })
+}
+
+/// Login failures go back to the login page with a message (details in the log).
+fn login_failed(st: &AppState, status: StatusCode, msg: &str) -> Response {
+    match login_page(st, Some(msg.to_string())) {
+        Ok(html) => (status, html).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// Lifetime of the login state cookie (time to log in at the provider).
+const PENDING_TTL: u64 = 600;
+
+fn pending_cookie_name(cfg: &CookieConfig) -> &'static str {
+    if cfg.secure {
+        "__Host-fleet-oidc"
+    } else {
+        "fleet-oidc"
+    }
+}
+
+async fn auth_login(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+    jar: PrivateCookieJar,
+) -> Response {
+    let Some(p) = st.0.providers.iter().find(|p| p.id == id) else {
+        return (StatusCode::NOT_FOUND, "unknown provider").into_response();
+    };
+    match st.0.oidc.begin(p, session::now() + PENDING_TTL).await {
+        Ok((url, pending)) => {
+            let cfg = &st.0.cookie;
+            let cookie = Cookie::build((
+                pending_cookie_name(cfg),
+                serde_json::to_string(&pending).expect("pending serializes"),
+            ))
+            .path("/")
+            .secure(cfg.secure)
+            .http_only(true)
+            // Lax: sent on the provider's top-level redirect back to the callback
+            .same_site(SameSite::Lax)
+            .max_age(time::Duration::seconds(PENDING_TTL as i64));
+            (jar.add(cookie), Redirect::to(&url)).into_response()
+        }
+        Err(e) => {
+            tracing::warn!(provider = %id, error = e.message(), "login start failed");
+            login_failed(
+                &st,
+                StatusCode::BAD_GATEWAY,
+                &format!(
+                    "{} is not reachable right now, try again later.",
+                    p.display_name
+                ),
+            )
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct CallbackQuery {
+    code: Option<String>,
+    state: Option<String>,
+    error: Option<String>,
+    error_description: Option<String>,
+}
+
+async fn auth_callback(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<CallbackQuery>,
+    jar: PrivateCookieJar,
+) -> Response {
+    let cfg = &st.0.cookie;
+    let pending: Option<oidc::Pending> = jar
+        .get(pending_cookie_name(cfg))
+        .and_then(|c| serde_json::from_str(c.value()).ok());
+    let jar = jar.remove(Cookie::build(pending_cookie_name(cfg)).path("/"));
+    let Some(p) = st.0.providers.iter().find(|p| p.id == id) else {
+        return (StatusCode::NOT_FOUND, "unknown provider").into_response();
+    };
+    if let Some(e) = q.error {
+        tracing::info!(provider = %id, error = %e, description = ?q.error_description, "provider returned an error");
+        return (
+            jar,
+            login_failed(
+                &st,
+                StatusCode::FORBIDDEN,
+                &format!("{} refused the login ({e}).", p.display_name),
+            ),
+        )
+            .into_response();
+    }
+    let valid = pending.filter(|pd| {
+        pd.provider == id
+            && pd.expires > session::now()
+            && q.state
+                .as_deref()
+                .is_some_and(|s| constant_eq(s, &pd.state))
+    });
+    let (Some(pending), Some(code)) = (valid, q.code) else {
+        return (
+            jar,
+            login_failed(
+                &st,
+                StatusCode::BAD_REQUEST,
+                "The login expired or was started elsewhere; please try again.",
+            ),
+        )
+            .into_response();
+    };
+    match st.0.oidc.finish(p, pending, code).await {
+        Ok(who) => {
+            tracing::info!(provider = %id, subject = %who.subject, admin = who.admin, "login");
+            let s = Session::new(&id, &who.subject, &who.email, &who.name, who.admin, cfg.ttl);
+            (session::store(jar, cfg, &s), Redirect::to("/")).into_response()
+        }
+        Err(oidc::LoginError::Denied(m)) => {
+            tracing::info!(provider = %id, reason = %m, "login denied");
+            (jar, login_failed(&st, StatusCode::FORBIDDEN, &m)).into_response()
+        }
+        Err(oidc::LoginError::Provider(m)) => {
+            tracing::warn!(provider = %id, error = %m, "login failed");
+            (
+                jar,
+                login_failed(
+                    &st,
+                    StatusCode::BAD_GATEWAY,
+                    "The login could not be completed; please try again.",
+                ),
+            )
+                .into_response()
+        }
+    }
+}
+
+fn constant_eq(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+            == 0
 }
 
 #[derive(Deserialize)]

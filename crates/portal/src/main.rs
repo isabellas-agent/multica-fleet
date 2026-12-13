@@ -1,6 +1,12 @@
 use std::time::Duration;
 
 use portal::session::{CookieConfig, key_from_bytes};
+use std::collections::HashMap;
+
+use k8s_openapi::api::core::v1::Secret;
+use kube::Api;
+use portal::oidc::Oidc;
+use portal::providers::Provider;
 use portal::{Portal, providers, router};
 use tracing::info;
 
@@ -44,11 +50,16 @@ async fn main() {
         secure: url.starts_with("https://"),
         ttl: config.portal_session_ttl,
     };
+    let secrets = client_secrets(&providers)
+        .await
+        .unwrap_or_else(|e| fail(format!("OIDC client secrets: {e}")));
+    let oidc = Oidc::new(&url, secrets);
     let listen = config.portal_listen.clone();
     let app = router(Portal {
         config,
         providers,
         cookie,
+        oidc,
     });
 
     let listener = tokio::net::TcpListener::bind(&listen)
@@ -69,4 +80,28 @@ async fn main() {
         })
         .await
         .unwrap_or_else(|e| fail(e));
+}
+
+/// Reads each provider's `clientSecretRef` from the portal's namespace (`fleet-system`).
+async fn client_secrets(providers: &[Provider]) -> Result<HashMap<String, String>, String> {
+    let client = kube::Client::try_default()
+        .await
+        .map_err(|e| format!("kube client: {e}"))?;
+    let api: Api<Secret> = Api::namespaced(client, api::SYSTEM_NAMESPACE);
+    let mut out = HashMap::new();
+    for p in providers {
+        let r = &p.client_secret_ref;
+        let secret = api
+            .get(&r.name)
+            .await
+            .map_err(|e| format!("{}: Secret {}: {e}", p.id, r.name))?;
+        let value = secret
+            .data
+            .and_then(|d| d.get(&r.key).cloned())
+            .ok_or_else(|| format!("{}: Secret {} has no key {}", p.id, r.name, r.key))?;
+        let value = String::from_utf8(value.0)
+            .map_err(|_| format!("{}: Secret {} key {} is not UTF-8", p.id, r.name, r.key))?;
+        out.insert(p.id.clone(), value.trim().to_string());
+    }
+    Ok(out)
 }

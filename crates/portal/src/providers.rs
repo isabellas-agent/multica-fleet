@@ -112,7 +112,10 @@ pub fn parse(yaml: &str) -> Result<Vec<Provider>, Invalid> {
         if !ids.insert(p.id.as_str()) {
             return Err(Invalid(format!("provider id {:?} twice", p.id)));
         }
-        if !p.issuer.starts_with("https://") && !p.issuer.starts_with("http://localhost") {
+        let loopback = ["http://localhost", "http://127.0.0.1"]
+            .iter()
+            .any(|l| p.issuer.starts_with(l));
+        if !p.issuer.starts_with("https://") && !loopback {
             return Err(Invalid(format!("{}: issuer must be https", p.id)));
         }
         if !p.scopes.iter().any(|s| s == "openid") {
