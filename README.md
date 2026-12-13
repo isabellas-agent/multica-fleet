@@ -202,7 +202,7 @@ cargo test --workspace --locked          # unit + wiremock tests: no cluster nee
   docker build -f images/portal/Dockerfile -t multica-fleet-portal .
   docker build --build-context fleet=. -f images/machine/Dockerfile -t multica-fleet-machine images/machine
   ```
-  The machine image is heavy (multiplies the CI-built layers) — prefer letting CI build it.
+  The machine image is several GB to pull and slow to build locally — prefer letting CI build it.
 - Plan PDF: `plan/multica-fleet/build.sh` (typst).
 
 ## CI
@@ -227,6 +227,7 @@ cargo test --workspace --locked          # unit + wiremock tests: no cluster nee
 | Terminal opens but stays blank | `shell` disabled for the account (`Account.spec.shell.enabled`, `shell.users`/`shell.admins`) or the browser origin ≠ `portal.url`. |
 | Machines unreachable from portal/controller | `fleet-<account>` NetworkPolicy ingress is only from `fleet-system`; keep the portal there. |
 | `helm upgrade` loses sessions | It does not: the session key Secret is kept (`helm.sh/resource-policy: keep`). Rotating it logs everyone out. |
+| Machines keep an old image after a CI push | A moved tag is not re-pulled (`main` with `IfNotPresent`). Pin `sha-<short>` in the profile and edit the profile: the machine updates once idle (`whenIdle`). Same for the controller/portal `image.tag` per upgrade. |
 
 ## Repository layout
 
