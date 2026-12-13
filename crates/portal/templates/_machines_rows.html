@@ -1,6 +1,6 @@
 {% for r in rows %}
 <tr>
-  <td><strong>{{ r.display_name }}</strong><br><code>{{ r.name }}</code></td>
+  <td><a href="/machines/{{ r.name }}"><strong>{{ r.display_name }}</strong></a><br><code>{{ r.name }}</code></td>
   <td><span class="phase phase-{{ r.phase }}">{{ r.phase }}</span>{% if let Some(p) = r.problem %}<br><small class="error">{{ p }}</small>{% endif %}</td>
   <td>{{ r.node }}</td>
   <td>{{ r.tasks }}</td>

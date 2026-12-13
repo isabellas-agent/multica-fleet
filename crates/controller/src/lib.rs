@@ -12,4 +12,6 @@ pub struct Ctx {
     pub config: api::Config,
     /// HTTP client for the machines' fleet-agents.
     pub http: reqwest::Client,
+    /// Installation key for fleet-agent tokens (`api::agent_token`).
+    pub agent_key: Vec<u8>,
 }

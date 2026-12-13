@@ -20,6 +20,8 @@ pub struct Config {
     pub multica_app_url: Option<String>,
     pub portal_oidc_providers_file: Option<String>,
     pub portal_require_email_match: bool,
+    /// File with ≥32 random bytes; fleet-agent tokens are derived from it (controller + portal).
+    pub agent_key_file: Option<String>,
     /// Public base URL of the portal (redirect URIs, `Secure` cookies), e.g. `https://fleet.example`.
     pub portal_url: Option<String>,
     pub portal_listen: String,
@@ -89,6 +91,22 @@ impl fmt::Display for ConfigError {
 impl std::error::Error for ConfigError {}
 
 impl Config {
+    /// Reads `FLEET_AGENT_KEY_FILE` (required by controller and portal).
+    pub fn read_agent_key(&self) -> Result<Vec<u8>, String> {
+        let path = self
+            .agent_key_file
+            .as_deref()
+            .ok_or("FLEET_AGENT_KEY_FILE is required")?;
+        let key = std::fs::read(path).map_err(|e| format!("FLEET_AGENT_KEY_FILE: {path}: {e}"))?;
+        if key.len() < 32 {
+            return Err(format!(
+                "FLEET_AGENT_KEY_FILE: {path}: need at least 32 bytes, got {}",
+                key.len()
+            ));
+        }
+        Ok(key)
+    }
+
     /// Reads the process environment.
     pub fn from_env() -> Result<Self, ConfigError> {
         Self::from_vars(std::env::vars())
@@ -121,6 +139,7 @@ impl Config {
             multica_app_url: r.opt("FLEET_MULTICA_APP_URL"),
             portal_oidc_providers_file: r.opt("FLEET_PORTAL_OIDC_PROVIDERS_FILE"),
             portal_require_email_match: r.bool("FLEET_PORTAL_REQUIRE_EMAIL_MATCH", true)?,
+            agent_key_file: r.opt("FLEET_AGENT_KEY_FILE"),
             portal_url: r
                 .opt("FLEET_PORTAL_URL")
                 .map(|u| u.trim_end_matches('/').to_string()),

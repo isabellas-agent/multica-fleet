@@ -57,14 +57,6 @@ pub fn agent_token_secret(machine: &Machine, token: &str) -> Secret {
     }
 }
 
-/// 32 random bytes from the kernel, hex encoded.
-pub fn new_token() -> std::io::Result<String> {
-    use std::io::Read;
-    let mut b = [0u8; 32];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
-    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
-}
-
 pub struct MachineObjects {
     pub statefulset: StatefulSet,
     pub service: Service,
@@ -774,9 +766,7 @@ spec:
             vol.secret.as_ref().unwrap().secret_name.as_deref(),
             Some("web-fleet-agent")
         );
-        let t = new_token().unwrap();
-        assert_eq!(t.len(), 64);
-        assert_ne!(t, new_token().unwrap());
+        let t = api::agent_token(b"key", "fleet-alice", "web");
         let s = agent_token_secret(&m, &t);
         assert_eq!(s.metadata.namespace.as_deref(), Some("fleet-alice"));
         assert_eq!(s.data.unwrap()["token"].0, t.as_bytes());

@@ -25,6 +25,10 @@ fn cookie_cfg() -> CookieConfig {
 }
 
 fn app(kube: &str) -> axum::Router {
+    app_a(kube, None)
+}
+
+fn app_a(kube: &str, agent: Option<String>) -> axum::Router {
     let providers = format!(
         "providers: [{{id: kanidm, displayName: Kanidm, issuer: '{ISSUER}', clientID: c, clientSecretRef: {{name: s, key: k}}}}]"
     );
@@ -39,6 +43,8 @@ fn app(kube: &str) -> axum::Router {
         oidc: portal::oidc::Oidc::new("https://portal.test", Default::default()),
         kube: portal::test_kube_client(kube),
         http: reqwest::Client::new(),
+        agent_key: b"test-agent-key".to_vec(),
+        agent_url_override: agent,
     })
 }
 
@@ -253,4 +259,75 @@ async fn stream_sends_rows() {
     let text = String::from_utf8_lossy(frame.data_ref().unwrap()).into_owned();
     assert!(text.starts_with("event: machines\n"), "{text}");
     assert!(text.contains("phase-Starting"));
+}
+
+#[tokio::test]
+async fn machine_page_and_upload_use_the_derived_token() {
+    use wiremock::matchers::{body_string, header as hdr, method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let k = kube(vec![common::machine("web", "Online", false, &[])]).await;
+    let agent = MockServer::start().await;
+    let token = api::agent_token(b"test-agent-key", "fleet-alice-1", "web");
+    let auth = format!("Bearer {token}");
+    Mock::given(method("GET"))
+        .and(path("/v1/status"))
+        .and(hdr("authorization", auth.as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "daemon_reachable": true, "active_task_count": 3, "daemon": {"version": "0.15.0"}
+        })))
+        .mount(&agent)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/disk"))
+        .and(hdr("authorization", auth.as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"path": "/data", "size_bytes": 1073741824u64, "used_bytes": 268435456u64, "avail_bytes": 805306368u64}
+        ])))
+        .mount(&agent)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/v1/files"))
+        .and(query_param("path", ".codex/auth.json"))
+        .and(hdr("authorization", auth.as_str()))
+        .and(body_string("{\"k\":1}"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&agent)
+        .await;
+
+    let s = alice();
+    let a = || app_a(&k.uri(), Some(agent.uri()));
+    let (st, _, body) = call(a(), get("/machines/web", &s)).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(body.contains("3 active task(s)"), "{body}");
+    assert!(body.contains("0.15.0"));
+    assert!(body.contains("256.0 MiB (25%)"));
+
+    let boundary = "XyZ";
+    let multipart = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"csrf\"\r\n\r\n{}\r\n\
+         --{boundary}\r\nContent-Disposition: form-data; name=\"path\"\r\n\r\n.codex/auth.json\r\n\
+         --{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"auth.json\"\r\n\
+         Content-Type: application/json\r\n\r\n{{\"k\":1}}\r\n--{boundary}--\r\n",
+        s.csrf
+    );
+    let req = Request::post("/machines/web/files")
+        .header(header::COOKIE, cookie(&s))
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(multipart))
+        .unwrap();
+    let (st, _, body) = call(a(), req).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(body.contains("Saved ~/.codex/auth.json."), "{body}");
+
+    // a paused machine is not asked
+    let k2 = kube(vec![common::machine("web", "Paused", true, &[])]).await;
+    let (_, _, body) = call(
+        app_a(&k2.uri(), Some(agent.uri())),
+        get("/machines/web", &s),
+    )
+    .await;
+    assert!(body.contains("machine is not running"));
 }

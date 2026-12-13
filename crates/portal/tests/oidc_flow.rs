@@ -74,6 +74,8 @@ fn app_k(issuer: &str, kube: &str) -> axum::Router {
         ),
         kube: portal::test_kube_client(kube),
         http: reqwest::Client::new(),
+        agent_key: b"test-agent-key".to_vec(),
+        agent_url_override: None,
     })
 }
 

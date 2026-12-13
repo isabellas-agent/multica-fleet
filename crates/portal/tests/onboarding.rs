@@ -45,6 +45,8 @@ fn app(kube: &str, multica: &str, require_email: bool) -> axum::Router {
         oidc: portal::oidc::Oidc::new("https://portal.test", Default::default()),
         kube: portal::test_kube_client(kube),
         http: reqwest::Client::new(),
+        agent_key: b"test-agent-key".to_vec(),
+        agent_url_override: None,
     })
 }
 

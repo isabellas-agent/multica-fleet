@@ -1,0 +1,19 @@
+{{- /* Installation key for fleet-agent tokens (controller + portal derive per-machine tokens).
+       Generated once; kept on upgrades. Rotating it restarts nothing by itself: the controller
+       rewrites the token Secrets, fleet-agents read them on their next start. */ -}}
+{{- $name := printf "%s-agent-key" .Release.Name }}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace $name }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    helm.sh/resource-policy: keep
+type: Opaque
+data:
+  {{- if and $existing $existing.data (index $existing.data "key") }}
+  key: {{ index $existing.data "key" }}
+  {{- else }}
+  key: {{ randAlphaNum 64 | b64enc }}
+  {{- end }}

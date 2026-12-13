@@ -1,0 +1,152 @@
+//! Calls to a machine's `fleet-agent` (status, disk, file upload; terminal in P3e2).
+
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::Portal;
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct AgentStatus {
+    #[serde(default)]
+    pub daemon_reachable: bool,
+    #[serde(default)]
+    pub active_task_count: Option<i64>,
+    #[serde(default)]
+    pub daemon: Option<Value>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct DiskUsage {
+    pub path: String,
+    pub size_bytes: u64,
+    pub used_bytes: u64,
+    pub avail_bytes: u64,
+}
+
+impl DiskUsage {
+    pub fn percent(&self) -> u64 {
+        (self.used_bytes * 100)
+            .checked_div(self.size_bytes)
+            .unwrap_or(0)
+    }
+}
+
+/// `1.5 GiB` style sizes.
+pub fn human(bytes: &u64) -> String {
+    let mut v = *bytes as f64;
+    for unit in ["B", "KiB", "MiB", "GiB", "TiB"] {
+        if v < 1024.0 || unit == "TiB" {
+            return if unit == "B" {
+                format!("{v:.0} {unit}")
+            } else {
+                format!("{v:.1} {unit}")
+            };
+        }
+        v /= 1024.0;
+    }
+    unreachable!()
+}
+
+impl Portal {
+    /// Base URL + bearer token of a machine's fleet-agent.
+    pub fn agent(&self, namespace: &str, machine: &str) -> (String, String) {
+        let url = match &self.agent_url_override {
+            Some(u) => u.clone(),
+            None => api::agent_url(namespace, machine),
+        };
+        (url, api::agent_token(&self.agent_key, namespace, machine))
+    }
+
+    async fn agent_get<T: serde::de::DeserializeOwned>(
+        &self,
+        namespace: &str,
+        machine: &str,
+        path: &str,
+    ) -> Result<T, String> {
+        let (url, token) = self.agent(namespace, machine);
+        let r = self
+            .http
+            .get(format!("{url}{path}"))
+            .bearer_auth(token)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .map_err(|e| format!("machine not reachable: {e}"))?;
+        if !r.status().is_success() {
+            return Err(format!("fleet-agent returned {}", r.status()));
+        }
+        r.json().await.map_err(|e| e.to_string())
+    }
+
+    pub async fn agent_status(
+        &self,
+        namespace: &str,
+        machine: &str,
+    ) -> Result<AgentStatus, String> {
+        self.agent_get(namespace, machine, "/v1/status").await
+    }
+
+    pub async fn agent_disk(
+        &self,
+        namespace: &str,
+        machine: &str,
+    ) -> Result<Vec<DiskUsage>, String> {
+        self.agent_get(namespace, machine, "/v1/disk").await
+    }
+
+    /// Writes a file below the agent's home (≤ 1 MiB, mode 0600).
+    pub async fn agent_upload(
+        &self,
+        namespace: &str,
+        machine: &str,
+        path: &str,
+        body: Vec<u8>,
+    ) -> Result<(), String> {
+        let (url, token) = self.agent(namespace, machine);
+        let target = reqwest::Url::parse_with_params(&format!("{url}/v1/files"), &[("path", path)])
+            .map_err(|e| e.to_string())?;
+        let r = self
+            .http
+            .put(target)
+            .bearer_auth(token)
+            .timeout(Duration::from_secs(15))
+            .body(body)
+            .send()
+            .await
+            .map_err(|e| format!("machine not reachable: {e}"))?;
+        if r.status().is_success() {
+            return Ok(());
+        }
+        let status = r.status();
+        let msg = r
+            .json::<Value>()
+            .await
+            .ok()
+            .and_then(|v| v.get("error").and_then(Value::as_str).map(String::from))
+            .unwrap_or_else(|| status.to_string());
+        Err(msg)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes() {
+        assert_eq!(human(&512), "512 B");
+        assert_eq!(human(&(3 * 1024 * 1024 / 2)), "1.5 MiB");
+        assert_eq!(human(&(5 * 1024u64.pow(4))), "5.0 TiB");
+        let d = DiskUsage {
+            path: "/".into(),
+            size_bytes: 200,
+            used_bytes: 50,
+            avail_bytes: 150,
+        };
+        assert_eq!(d.percent(), 25);
+    }
+}

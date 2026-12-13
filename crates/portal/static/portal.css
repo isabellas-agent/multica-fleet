@@ -29,3 +29,4 @@ button.danger { background: #b3261e; border-color: #b3261e; color: white; }
 .tag { font-size: .8em; padding: .1rem .4rem; border-radius: .25rem; background: color-mix(in srgb, var(--accent) 15%, transparent); }
 .phase-Online { color: #1e7a3a; } .phase-Failed { color: #b3261e; } .phase-Paused { opacity: .7; }
 select { font: inherit; padding: .4rem; }
+pre { overflow: auto; max-height: 24rem; font-size: .85em; }

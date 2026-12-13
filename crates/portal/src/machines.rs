@@ -31,6 +31,11 @@ pub fn routes() -> Router<AppState> {
         .route("/machines/stream", get(stream))
         .route("/machines/new", get(new_form).post(create))
         .route("/machines/{name}/edit", get(edit_form).post(update))
+        .route("/machines/{name}", get(detail))
+        .route(
+            "/machines/{name}/files",
+            post(upload).layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024)),
+        )
         .route("/machines/{name}/pause", post(pause))
         .route("/machines/{name}/resume", post(resume))
         .route("/machines/{name}/apply-now", post(apply_now))
@@ -807,4 +812,147 @@ mod tests {
         assert_eq!(r.resources, "8 CPU · 16Gi");
         assert_eq!(r.pending, ["image"]);
     }
+}
+
+// ------------------------------------------------------------------ machine page
+
+#[derive(Template)]
+#[template(path = "machine.html")]
+struct DetailPage {
+    csrf: Option<String>,
+    user: Session,
+    row: Row,
+    image: String,
+    runtimes: Vec<String>,
+    status: Result<crate::agent::AgentStatus, String>,
+    daemon_json: String,
+    disk: Result<Vec<crate::agent::DiskUsage>, String>,
+    notice: Option<String>,
+    error: Option<String>,
+}
+
+async fn detail_page(
+    st: &AppState,
+    user: Session,
+    a: &Account,
+    m: &Machine,
+    notice: Option<String>,
+    error: Option<String>,
+) -> Result<Html<String>, AppError> {
+    let namespace = ns(a);
+    let name = m.name_any();
+    let online = m
+        .status
+        .as_ref()
+        .is_some_and(|s| s.phase != api::MachinePhase::Paused)
+        && m.metadata.deletion_timestamp.is_none();
+    let (status, disk) = if online {
+        tokio::join!(
+            st.0.agent_status(&namespace, &name),
+            st.0.agent_disk(&namespace, &name)
+        )
+    } else {
+        (
+            Err("machine is not running".into()),
+            Err("machine is not running".into()),
+        )
+    };
+    let daemon_json = status
+        .as_ref()
+        .ok()
+        .and_then(|s| s.daemon.as_ref())
+        .and_then(|d| serde_json::to_string_pretty(d).ok())
+        .unwrap_or_default();
+    let ms = m.status.clone().unwrap_or_default();
+    page(DetailPage {
+        csrf: Some(user.csrf.clone()),
+        user,
+        row: row(m, &st.0.config),
+        image: ms.image.unwrap_or_default(),
+        runtimes: ms
+            .runtimes
+            .iter()
+            .map(|r| format!("{} (workspace {})", r.id, r.workspace_id))
+            .collect(),
+        status,
+        daemon_json,
+        disk,
+        notice,
+        error,
+    })
+}
+
+async fn detail(
+    State(st): State<AppState>,
+    User(user): User,
+    Path(name): Path<String>,
+) -> Result<Response, AppError> {
+    let a = match account(&st, &user).await? {
+        Ok(a) => a,
+        Err(r) => return Ok(r),
+    };
+    let m = get_machine(&st, &a, &name).await?.ok_or_else(not_found)?;
+    Ok(detail_page(&st, user, &a, &m, None, None)
+        .await?
+        .into_response())
+}
+
+/// Upload into the agent's home (e.g. a CLI credentials file); forwarded to fleet-agent.
+async fn upload(
+    State(st): State<AppState>,
+    User(user): User,
+    Path(name): Path<String>,
+    mut form: axum::extract::Multipart,
+) -> Result<Response, AppError> {
+    let (mut csrf, mut path, mut data) = (String::new(), String::new(), None);
+    while let Ok(Some(field)) = form.next_field().await {
+        match field.name() {
+            Some("csrf") => csrf = field.text().await.unwrap_or_default(),
+            Some("path") => path = field.text().await.unwrap_or_default(),
+            Some("file") => {
+                let file_name = field.file_name().map(String::from);
+                let bytes = field.bytes().await.map_err(|_| {
+                    AppError(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "file too large (max 1 MiB)".into(),
+                    )
+                })?;
+                data = Some((file_name, bytes.to_vec()));
+            }
+            _ => {}
+        }
+    }
+    csrf_check(&user, &csrf)?;
+    let a = match account(&st, &user).await? {
+        Ok(a) => a,
+        Err(r) => return Ok(r),
+    };
+    let m = get_machine(&st, &a, &name).await?.ok_or_else(not_found)?;
+    let Some((file_name, bytes)) = data else {
+        return Ok(
+            detail_page(&st, user, &a, &m, None, Some("Choose a file.".into()))
+                .await?
+                .into_response(),
+        );
+    };
+    let path = match path.trim() {
+        "" => file_name.unwrap_or_default(),
+        p => p.to_string(),
+    };
+    let result = if bytes.len() > 1024 * 1024 {
+        Err("file too large (max 1 MiB)".to_string())
+    } else {
+        st.0.agent_upload(&ns(&a), &name, &path, bytes).await
+    };
+    tracing::info!(account = %a.name_any(), machine = %name, %path, ok = result.is_ok(), "file upload");
+    let (notice, error) = match result {
+        Ok(()) => (Some(format!("Saved ~/{path}.")), None),
+        Err(e) => (None, Some(format!("Upload failed: {e}"))),
+    };
+    let status = if error.is_some() {
+        StatusCode::UNPROCESSABLE_ENTITY
+    } else {
+        StatusCode::OK
+    };
+    Ok((status, detail_page(&st, user, &a, &m, notice, error).await?).into_response())
 }

@@ -82,8 +82,14 @@ spec:
             - configMapRef: {name: {{ .Release.Name }}-config}
           env:
             - {name: RUST_LOG, value: {{ .Values.controller.logLevel | quote }}}
+            - {name: FLEET_AGENT_KEY_FILE, value: /etc/fleet/agent-key/key}
+          volumeMounts:
+            - {name: agent-key, mountPath: /etc/fleet/agent-key, readOnly: true}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: {drop: [ALL]}
           resources: {{- toYaml .Values.controller.resources | nindent 12 }}
+      volumes:
+        - name: agent-key
+          secret: {secretName: {{ .Release.Name }}-agent-key}

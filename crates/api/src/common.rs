@@ -63,3 +63,41 @@ impl Condition {
         }
     }
 }
+
+/// Bearer token of a machine's `fleet-agent`: HMAC-SHA256(installation key, `<namespace>/<machine>`),
+/// hex. Controller and portal derive it from the same key (`FLEET_AGENT_KEY_FILE`), so the portal
+/// never reads Secrets in user namespaces.
+pub fn agent_token(key: &[u8], namespace: &str, machine: &str) -> String {
+    use hmac::{Hmac, Mac};
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(key).expect("HMAC takes any key length");
+    mac.update(format!("{namespace}/{machine}").as_bytes());
+    mac.finalize()
+        .into_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// In-cluster URL of a machine's `fleet-agent` (pod 0 of its StatefulSet, headless Service).
+pub fn agent_url(namespace: &str, machine: &str) -> String {
+    format!("http://{machine}-0.{machine}.{namespace}.svc:8443")
+}
+
+#[cfg(test)]
+mod agent_token_tests {
+    use super::*;
+
+    #[test]
+    fn derived_per_machine() {
+        let t = agent_token(b"k", "fleet-a", "web");
+        assert_eq!(t.len(), 64);
+        assert_eq!(t, agent_token(b"k", "fleet-a", "web"));
+        assert_ne!(t, agent_token(b"k", "fleet-a", "web2"));
+        assert_ne!(t, agent_token(b"k", "fleet-b", "web"));
+        assert_ne!(t, agent_token(b"other", "fleet-a", "web"));
+        assert_eq!(
+            agent_url("fleet-a", "web"),
+            "http://web-0.web.fleet-a.svc:8443"
+        );
+    }
+}

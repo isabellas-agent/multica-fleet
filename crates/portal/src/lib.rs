@@ -2,6 +2,7 @@
 //! Server-rendered with askama + htmx; writes CRs and Secrets, never pods.
 
 pub mod account;
+pub mod agent;
 pub mod machines;
 pub mod oidc;
 pub mod providers;
@@ -32,6 +33,10 @@ pub struct Portal {
     pub kube: kube::Client,
     /// Shared connection pool for Multica API calls.
     pub http: reqwest::Client,
+    /// Installation key for fleet-agent tokens (`FLEET_AGENT_KEY_FILE`).
+    pub agent_key: Vec<u8>,
+    /// Tests: one fleet-agent URL for every machine.
+    pub agent_url_override: Option<String>,
 }
 
 impl Portal {

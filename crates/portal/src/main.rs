@@ -57,6 +57,7 @@ async fn main() {
     let kube = kube::Client::try_default()
         .await
         .unwrap_or_else(|e| fail(format!("kube client: {e}")));
+    let agent_key = config.read_agent_key().unwrap_or_else(|e| fail(e));
     let listen = config.portal_listen.clone();
     let app = router(Portal {
         config,
@@ -65,6 +66,8 @@ async fn main() {
         oidc,
         kube,
         http: reqwest::Client::new(),
+        agent_key,
+        agent_url_override: None,
     });
 
     let listener = tokio::net::TcpListener::bind(&listen)

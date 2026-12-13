@@ -28,8 +28,7 @@ use tracing::{info, warn};
 use crate::Ctx;
 use crate::account::{KEY_SECRET, MANAGER};
 use crate::machine::{
-    FLEET_AGENT_PORT, HASH_ANNOTATION, agent_secret_name, agent_token_secret, desired, new_token,
-    validate_profile,
+    HASH_ANNOTATION, agent_secret_name, agent_token_secret, desired, validate_profile,
 };
 use crate::machine_state::{Observed, Plan, Wanted, decide};
 
@@ -269,20 +268,28 @@ async fn load_profile(
 }
 
 /// The fleet-agent token; the Secret is created once with a random token.
+/// Token Secret mounted into the pod; kept equal to the token derived from the installation key.
 async fn agent_token(ctx: &Ctx, machine: &Machine, ns: &str) -> Result<String, Error> {
     let api = Api::<Secret>::namespaced(ctx.client.clone(), ns);
     let name = agent_secret_name(&machine.name_any());
-    let secret = match api.get_opt(&name).await? {
-        Some(s) => s,
-        None => {
-            api.create(
+    let token = api::agent_token(&ctx.agent_key, ns, &machine.name_any());
+    match api.get_opt(&name).await? {
+        Some(s) if secret_field(s.clone(), "token").as_deref() == Some(token.as_str()) => {}
+        Some(_) => {
+            // installation key rotated: replace; fleet-agent reads the file on its next start
+            api.replace(
+                &name,
                 &PostParams::default(),
-                &agent_token_secret(machine, &new_token()?),
+                &agent_token_secret(machine, &token),
             )
-            .await?
+            .await?;
         }
-    };
-    Ok(secret_field(secret, "token").unwrap_or_default())
+        None => {
+            api.create(&PostParams::default(), &agent_token_secret(machine, &token))
+                .await?;
+        }
+    }
+    Ok(token)
 }
 
 fn secret_field(secret: Secret, key: &str) -> Option<String> {
@@ -293,7 +300,7 @@ fn secret_field(secret: Secret, key: &str) -> Option<String> {
 }
 
 fn agent_url(machine: &str, ns: &str) -> String {
-    format!("http://{machine}-0.{machine}.{ns}.svc:{FLEET_AGENT_PORT}")
+    api::agent_url(ns, machine)
 }
 
 async fn agent_status(ctx: &Ctx, url: &str, token: &str) -> AgentStatus {

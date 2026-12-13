@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}{{ row.display_name }} · multica-fleet{% endblock %}
+{% block nav %}{% include "_nav.html" %}{% endblock %}
+{% block content %}
+<p><a href="/">← Machines</a></p>
+<div class="bar">
+  <h1>{{ row.display_name }} <code>{{ row.name }}</code></h1>
+  <a class="button" href="/machines/{{ row.name }}/edit">Edit</a>
+</div>
+{% if let Some(n) = notice %}<p class="ok" role="status">{{ n }}</p>{% endif %}
+{% if let Some(e) = error %}<p class="error" role="alert">{{ e }}</p>{% endif %}
+
+<dl>
+  <dt>Phase</dt><dd><span class="phase phase-{{ row.phase }}">{{ row.phase }}</span>{% if let Some(p) = row.problem %} <small class="error">{{ p }}</small>{% endif %}</dd>
+  <dt>Node</dt><dd>{{ row.node }}</dd>
+  <dt>Image</dt><dd><code>{{ image }}</code></dd>
+  <dt>Resources</dt><dd>{{ row.resources }}</dd>
+  <dt>Runtimes</dt><dd>{% for r in runtimes %}<code>{{ r }}</code><br>{% else %}–{% endfor %}</dd>
+  {% if !row.pending.is_empty() %}<dt>Pending changes</dt><dd>{% for c in row.pending %}<span class="tag">{{ c }}</span> {% endfor %}</dd>{% endif %}
+</dl>
+
+<h2>Daemon</h2>
+{% match status %}
+{% when Ok with (s) %}
+<p>{% if s.daemon_reachable %}Online{% else %}Not reachable{% endif %}
+{%- if let Some(n) = s.active_task_count %} · {{ n }} active task(s){% endif %}
+{%- if let Some(e) = s.error %} · <span class="error">{{ e }}</span>{% endif %}</p>
+{% if !daemon_json.is_empty() %}<details><summary>Health document</summary><pre>{{ daemon_json }}</pre></details>{% endif %}
+{% when Err with (e) %}<p class="hint">{{ e }}</p>
+{% endmatch %}
+
+<h2>Disk</h2>
+{% match disk %}
+{% when Ok with (d) %}
+<table class="machines">
+  <thead><tr><th>Mount</th><th>Used</th><th>Free</th><th>Size</th></tr></thead>
+  <tbody>{% for v in d %}<tr><td><code>{{ v.path }}</code></td><td>{{ crate::agent::human(v.used_bytes) }} ({{ v.percent() }}%)</td><td>{{ crate::agent::human(v.avail_bytes) }}</td><td>{{ crate::agent::human(v.size_bytes) }}</td></tr>{% endfor %}</tbody>
+</table>
+{% when Err with (e) %}<p class="hint">{{ e }}</p>
+{% endmatch %}
+
+<h2>Upload a file</h2>
+<p class="hint">Into the home directory of <code>agent</code>, e.g. a CLI credentials file. At most 1 MiB; readable only by <code>agent</code>.</p>
+<form method="post" action="/machines/{{ row.name }}/files" enctype="multipart/form-data" class="stack">
+  <input type="hidden" name="csrf" value="{{ user.csrf }}">
+  <label>File <input type="file" name="file" required></label>
+  <label>Path below home <small class="hint">empty = file name; e.g. .codex/auth.json</small>
+    <input name="path" placeholder=".config/tool/credentials.json">
+  </label>
+  <button type="submit">Upload</button>
+</form>
+{% endblock %}

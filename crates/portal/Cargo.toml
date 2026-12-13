@@ -13,7 +13,7 @@ kube = { workspace = true, features = ["client", "rustls-tls"] }
 reqwest.workspace = true
 api.workspace = true
 askama = "0.16.1"
-axum = "0.8.9"
+axum = { version = "0.8.9", features = ["multipart", "ws"] }
 axum-extra = { version = "0.12.6", features = ["cookie-private"] }
 futures-util = "0.3.34"
 getrandom = "0.4.4"

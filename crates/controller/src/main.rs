@@ -16,10 +16,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .timeout(Duration::from_secs(10))
         .build()?;
     tracing::info!(server = %config.multica_server_url, "multica-fleet controller starting");
+    let agent_key = config.read_agent_key()?;
     let ctx = Arc::new(Ctx {
         client,
         config,
         http,
+        agent_key,
     });
     tokio::join!(
         account_controller::run(ctx.clone()),
