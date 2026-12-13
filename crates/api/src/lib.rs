@@ -4,11 +4,13 @@
 
 pub mod account;
 pub mod common;
+pub mod config;
 pub mod machine;
 pub mod profile;
 
 pub use account::{Account, AccountSpec, AccountStatus};
 pub use common::*;
+pub use config::Config;
 pub use machine::{Machine, MachinePhase, MachineSpec, MachineStatus, UpdatePolicy};
 pub use profile::{MachineProfile, MachineProfileSpec, SandboxMode};
 

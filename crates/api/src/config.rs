@@ -1,0 +1,372 @@
+//! Installation config from `FLEET_*` environment variables (plan: Configuration, main.typ L692–736).
+//! Unset variables use the plan's defaults; only `FLEET_MULTICA_SERVER_URL` is required.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::time::Duration;
+
+pub const DEFAULT_MACHINE_IMAGE: &str = "ghcr.io/niki-on-github/multica-fleet-machine:latest";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReclaimPolicy {
+    Retain,
+    Delete,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Config {
+    // Multica and login
+    pub multica_server_url: String,
+    pub multica_app_url: Option<String>,
+    pub portal_oidc_providers_file: Option<String>,
+    pub portal_require_email_match: bool,
+    // Machines
+    pub machine_image: String,
+    pub machine_images: Vec<String>,
+    pub machine_runtime_class: String,
+    pub machine_kata_runtime_classes: Vec<String>,
+    pub default_max_machines_per_user: u32,
+    pub default_max_concurrent_tasks: u32,
+    pub default_machine_cpu_request: String,
+    pub default_machine_cpu_limit: String,
+    pub default_machine_memory_request: String,
+    pub default_machine_memory_limit: String,
+    pub machine_start_timeout: Duration,
+    pub machine_update_wait: Duration,
+    pub machine_drain_timeout: Duration,
+    pub machine_max_parallel_updates: u32,
+    // Storage
+    pub storage_class: Option<String>,
+    pub docker_storage_class: Option<String>,
+    pub storage_home_size: String,
+    pub storage_data_size: String,
+    pub storage_docker_size: String,
+    pub storage_reclaim_policy: ReclaimPolicy,
+    // Terminal and logins
+    pub shell_users: bool,
+    pub shell_admins: bool,
+    pub shell_idle_timeout: Duration,
+    pub login_commands: Vec<String>,
+    // Retention
+    pub retention_task_dirs_completed: Duration,
+    pub retention_task_dirs_artifacts: Duration,
+    pub retention_task_dirs_idle_chat: Duration,
+    pub retention_task_dirs_max: Duration,
+    pub retention_audit_log: Duration,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ConfigError {
+    Missing(&'static str),
+    Invalid {
+        var: &'static str,
+        value: String,
+        expected: &'static str,
+    },
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing(var) => write!(f, "{var} is required"),
+            Self::Invalid {
+                var,
+                value,
+                expected,
+            } => {
+                write!(f, "{var}={value:?} is invalid, expected {expected}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+impl Config {
+    /// Reads the process environment.
+    pub fn from_env() -> Result<Self, ConfigError> {
+        Self::from_vars(std::env::vars())
+    }
+
+    /// Reads `FLEET_*` variables from any source (tests, files).
+    pub fn from_vars<I, K, V>(vars: I) -> Result<Self, ConfigError>
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<String>,
+        V: Into<String>,
+    {
+        let vars: HashMap<String, String> = vars
+            .into_iter()
+            .map(|(k, v)| (k.into(), v.into()))
+            .filter(|(k, v)| k.starts_with("FLEET_") && !v.trim().is_empty())
+            .collect();
+        let r = Reader(&vars);
+        let machine_image = r.string("FLEET_MACHINE_IMAGE", DEFAULT_MACHINE_IMAGE);
+        let machine_runtime_class = r.string("FLEET_MACHINE_RUNTIME_CLASS", "kata-qemu");
+        let mut machine_images = r.list("FLEET_MACHINE_IMAGES", &[]);
+        if !machine_images.contains(&machine_image) {
+            machine_images.insert(0, machine_image.clone());
+        }
+        Ok(Self {
+            multica_server_url: r
+                .opt("FLEET_MULTICA_SERVER_URL")
+                .map(|u| u.trim_end_matches('/').to_string())
+                .ok_or(ConfigError::Missing("FLEET_MULTICA_SERVER_URL"))?,
+            multica_app_url: r.opt("FLEET_MULTICA_APP_URL"),
+            portal_oidc_providers_file: r.opt("FLEET_PORTAL_OIDC_PROVIDERS_FILE"),
+            portal_require_email_match: r.bool("FLEET_PORTAL_REQUIRE_EMAIL_MATCH", true)?,
+            machine_images,
+            machine_image,
+            machine_kata_runtime_classes: r.list(
+                "FLEET_MACHINE_KATA_RUNTIME_CLASSES",
+                &[machine_runtime_class.as_str()],
+            ),
+            machine_runtime_class,
+            default_max_machines_per_user: r.u32("FLEET_DEFAULT_MAX_MACHINES_PER_USER", 3)?,
+            default_max_concurrent_tasks: r.u32("FLEET_DEFAULT_MAX_CONCURRENT_TASKS", 4)?,
+            default_machine_cpu_request: r.string("FLEET_DEFAULT_MACHINE_CPU_REQUEST", "1"),
+            default_machine_cpu_limit: r.string("FLEET_DEFAULT_MACHINE_CPU_LIMIT", "8"),
+            default_machine_memory_request: r.string("FLEET_DEFAULT_MACHINE_MEMORY_REQUEST", "4Gi"),
+            default_machine_memory_limit: r.string("FLEET_DEFAULT_MACHINE_MEMORY_LIMIT", "16Gi"),
+            machine_start_timeout: r.duration("FLEET_MACHINE_START_TIMEOUT", "10m")?,
+            machine_update_wait: r.duration("FLEET_MACHINE_UPDATE_WAIT", "6h")?,
+            machine_drain_timeout: r.duration("FLEET_MACHINE_DRAIN_TIMEOUT", "2h")?,
+            machine_max_parallel_updates: r.u32("FLEET_MACHINE_MAX_PARALLEL_UPDATES", 2)?,
+            storage_class: r.opt("FLEET_STORAGE_CLASS"),
+            docker_storage_class: r.opt("FLEET_DOCKER_STORAGE_CLASS"),
+            storage_home_size: r.string("FLEET_STORAGE_HOME_SIZE", "5Gi"),
+            storage_data_size: r.string("FLEET_STORAGE_DATA_SIZE", "100Gi"),
+            storage_docker_size: r.string("FLEET_STORAGE_DOCKER_SIZE", "50Gi"),
+            storage_reclaim_policy: match r
+                .string("FLEET_STORAGE_RECLAIM_POLICY", "Retain")
+                .as_str()
+            {
+                "Retain" => ReclaimPolicy::Retain,
+                "Delete" => ReclaimPolicy::Delete,
+                other => {
+                    return Err(ConfigError::Invalid {
+                        var: "FLEET_STORAGE_RECLAIM_POLICY",
+                        value: other.into(),
+                        expected: "Retain or Delete",
+                    });
+                }
+            },
+            shell_users: r.bool("FLEET_SHELL_USERS", false)?,
+            shell_admins: r.bool("FLEET_SHELL_ADMINS", true)?,
+            shell_idle_timeout: r.duration("FLEET_SHELL_IDLE_TIMEOUT", "30m")?,
+            login_commands: r.list(
+                "FLEET_LOGIN_COMMANDS",
+                &["claude", "codex", "pi", "omp", "gh"],
+            ),
+            retention_task_dirs_completed: r
+                .duration("FLEET_RETENTION_TASK_DIRS_COMPLETED", "14d")?,
+            retention_task_dirs_artifacts: r
+                .duration("FLEET_RETENTION_TASK_DIRS_ARTIFACTS", "12h")?,
+            retention_task_dirs_idle_chat: r
+                .duration("FLEET_RETENTION_TASK_DIRS_IDLE_CHAT", "7d")?,
+            retention_task_dirs_max: r.duration("FLEET_RETENTION_TASK_DIRS_MAX", "30d")?,
+            retention_audit_log: r.duration("FLEET_RETENTION_AUDIT_LOG", "90d")?,
+        })
+    }
+
+    /// A user's retention value (`14d`, ...), falling back to `default` and clamped to
+    /// `FLEET_RETENTION_TASK_DIRS_MAX`. Invalid user values fall back to the default.
+    pub fn clamp_retention(&self, user: Option<&str>, default: Duration) -> Duration {
+        user.and_then(parse_duration)
+            .unwrap_or(default)
+            .min(self.retention_task_dirs_max)
+    }
+}
+
+struct Reader<'a>(&'a HashMap<String, String>);
+
+impl Reader<'_> {
+    fn opt(&self, var: &str) -> Option<String> {
+        self.0.get(var).map(|v| v.trim().to_string())
+    }
+    fn string(&self, var: &str, default: &str) -> String {
+        self.opt(var).unwrap_or_else(|| default.to_string())
+    }
+    fn list(&self, var: &str, default: &[&str]) -> Vec<String> {
+        match self.opt(var) {
+            Some(v) => v
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect(),
+            None => default.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+    fn bool(&self, var: &'static str, default: bool) -> Result<bool, ConfigError> {
+        match self.opt(var).map(|v| v.to_ascii_lowercase()) {
+            None => Ok(default),
+            Some(v) => match v.as_str() {
+                "true" | "1" | "yes" | "on" => Ok(true),
+                "false" | "0" | "no" | "off" => Ok(false),
+                _ => Err(ConfigError::Invalid {
+                    var,
+                    value: v,
+                    expected: "true or false",
+                }),
+            },
+        }
+    }
+    fn u32(&self, var: &'static str, default: u32) -> Result<u32, ConfigError> {
+        match self.opt(var) {
+            None => Ok(default),
+            Some(v) => v.parse().map_err(|_| ConfigError::Invalid {
+                var,
+                value: v,
+                expected: "a non-negative integer",
+            }),
+        }
+    }
+    fn duration(&self, var: &'static str, default: &str) -> Result<Duration, ConfigError> {
+        let v = self.string(var, default);
+        parse_duration(&v).ok_or(ConfigError::Invalid {
+            var,
+            value: v,
+            expected: "a duration like 30s, 10m, 6h, 14d",
+        })
+    }
+}
+
+/// Parses `30s`, `10m`, `6h`, `14d`, `1w` and combinations like `1h30m`.
+pub fn parse_duration(s: &str) -> Option<Duration> {
+    let s = s.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let mut total: u64 = 0;
+    let mut num = String::new();
+    for c in s.chars() {
+        if c.is_ascii_digit() {
+            num.push(c);
+            continue;
+        }
+        let n: u64 = num.parse().ok()?;
+        num.clear();
+        let unit = match c {
+            's' => 1,
+            'm' => 60,
+            'h' => 3600,
+            'd' => 86_400,
+            'w' => 604_800,
+            _ => return None,
+        };
+        total = total.checked_add(n.checked_mul(unit)?)?;
+    }
+    if !num.is_empty() {
+        return None; // a number without unit
+    }
+    Some(Duration::from_secs(total))
+}
+
+/// Formats a duration for Go's `time.ParseDuration` (the daemon's `MULTICA_GC_*`): `336h`, `90m`, `45s`.
+pub fn go_duration(d: Duration) -> String {
+    let s = d.as_secs();
+    if s.is_multiple_of(3600) {
+        format!("{}h", s / 3600)
+    } else if s.is_multiple_of(60) {
+        format!("{}m", s / 60)
+    } else {
+        format!("{s}s")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg(vars: &[(&str, &str)]) -> Result<Config, ConfigError> {
+        let mut all = vec![("FLEET_MULTICA_SERVER_URL", "http://multica:8080/")];
+        all.extend_from_slice(vars);
+        Config::from_vars(all.iter().map(|(k, v)| (k.to_string(), v.to_string())))
+    }
+
+    #[test]
+    fn defaults_match_the_plan() {
+        let c = cfg(&[]).unwrap();
+        assert_eq!(c.multica_server_url, "http://multica:8080");
+        assert!(c.portal_require_email_match);
+        assert_eq!(c.machine_runtime_class, "kata-qemu");
+        assert_eq!(c.machine_kata_runtime_classes, ["kata-qemu"]);
+        assert_eq!(c.machine_images, [DEFAULT_MACHINE_IMAGE]);
+        assert_eq!(c.default_max_machines_per_user, 3);
+        assert_eq!(c.default_max_concurrent_tasks, 4);
+        assert_eq!(
+            (
+                c.default_machine_cpu_request.as_str(),
+                c.default_machine_memory_limit.as_str()
+            ),
+            ("1", "16Gi")
+        );
+        assert_eq!(c.machine_update_wait, Duration::from_secs(6 * 3600));
+        assert_eq!(c.machine_drain_timeout, Duration::from_secs(2 * 3600));
+        assert_eq!(c.storage_data_size, "100Gi");
+        assert_eq!(c.storage_reclaim_policy, ReclaimPolicy::Retain);
+        assert!(!c.shell_users && c.shell_admins);
+        assert_eq!(c.login_commands, ["claude", "codex", "pi", "omp", "gh"]);
+        assert_eq!(
+            c.retention_task_dirs_completed,
+            Duration::from_secs(14 * 86_400)
+        );
+        assert_eq!(c.retention_audit_log, Duration::from_secs(90 * 86_400));
+    }
+
+    #[test]
+    fn server_url_required() {
+        let e = Config::from_vars(Vec::<(String, String)>::new()).unwrap_err();
+        assert_eq!(e, ConfigError::Missing("FLEET_MULTICA_SERVER_URL"));
+    }
+
+    #[test]
+    fn overrides_and_errors() {
+        let c = cfg(&[
+            ("FLEET_MACHINE_IMAGE", "img:2"),
+            ("FLEET_MACHINE_IMAGES", "img:1, img:3"),
+            ("FLEET_SHELL_USERS", "TRUE"),
+            ("FLEET_STORAGE_RECLAIM_POLICY", "Delete"),
+            ("FLEET_STORAGE_CLASS", "  "),
+        ])
+        .unwrap();
+        assert_eq!(c.machine_images, ["img:2", "img:1", "img:3"]);
+        assert!(c.shell_users);
+        assert_eq!(c.storage_reclaim_policy, ReclaimPolicy::Delete);
+        assert_eq!(c.storage_class, None);
+        assert!(matches!(
+            cfg(&[("FLEET_MACHINE_UPDATE_WAIT", "6 hours")]),
+            Err(ConfigError::Invalid {
+                var: "FLEET_MACHINE_UPDATE_WAIT",
+                ..
+            })
+        ));
+        assert!(cfg(&[("FLEET_DEFAULT_MAX_CONCURRENT_TASKS", "-1")]).is_err());
+    }
+
+    #[test]
+    fn durations() {
+        assert_eq!(parse_duration("1h30m"), Some(Duration::from_secs(5400)));
+        assert_eq!(parse_duration("2w"), Some(Duration::from_secs(14 * 86_400)));
+        assert!(parse_duration("10").is_none());
+        assert!(parse_duration("h").is_none());
+        assert!(parse_duration("5x").is_none());
+        assert_eq!(go_duration(Duration::from_secs(14 * 86_400)), "336h");
+        assert_eq!(go_duration(Duration::from_secs(5400)), "90m");
+        assert_eq!(go_duration(Duration::from_secs(61)), "61s");
+    }
+
+    #[test]
+    fn retention_is_clamped() {
+        let c = cfg(&[]).unwrap();
+        let d = c.retention_task_dirs_completed;
+        assert_eq!(c.clamp_retention(None, d), d);
+        assert_eq!(
+            c.clamp_retention(Some("3d"), d),
+            Duration::from_secs(3 * 86_400)
+        );
+        assert_eq!(c.clamp_retention(Some("90d"), d), c.retention_task_dirs_max);
+        assert_eq!(c.clamp_retention(Some("bad"), d), d);
+    }
+}
