@@ -28,10 +28,14 @@ fn cookie_cfg() -> CookieConfig {
 }
 
 fn app(kube: &str, multica: &str, require_email: bool) -> axum::Router {
+    router(app_portal(kube, multica, require_email))
+}
+
+fn app_portal(kube: &str, multica: &str, require_email: bool) -> Portal {
     let providers = format!(
         "providers: [{{id: kanidm, displayName: Kanidm, issuer: '{ISSUER}', clientID: c, clientSecretRef: {{name: s, key: k}}}}]"
     );
-    router(Portal {
+    Portal {
         config: api::Config::from_vars([
             ("FLEET_MULTICA_SERVER_URL", multica),
             (
@@ -48,7 +52,7 @@ fn app(kube: &str, multica: &str, require_email: bool) -> axum::Router {
         agent_key: b"test-agent-key".to_vec(),
         agent_url_override: None,
         audit: portal::audit::Audit::new(None, Default::default()),
-    })
+    }
 }
 
 fn alice() -> Session {
@@ -204,4 +208,35 @@ async fn refusals() {
     let applied = common::applied(&k).await;
     assert!(applied[0].0.ends_with("/secrets/key-alice-1"));
     assert!(applied[1].0.ends_with("/accounts/alice-1"));
+}
+
+#[tokio::test]
+async fn slow_or_unreachable_multica_shows_an_error_instead_of_hanging() {
+    let s = alice();
+    let k = common::kube(vec![]).await;
+
+    // connection refused
+    let (st, body) = post_key(app(&k.uri(), "http://127.0.0.1:9", true), &s, &s.csrf, KEY).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        body.contains("not reachable at http://127.0.0.1:9"),
+        "{body}"
+    );
+    assert!(body.contains("could not connect"), "{body}");
+
+    // a server that never answers: the portal's client timeout ends the request
+    let m = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/me"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(30)))
+        .mount(&m)
+        .await;
+    let mut a = app_portal(&k.uri(), &m.uri(), true);
+    a.http = multica_client::http_client(Duration::from_millis(200), Duration::from_millis(300));
+    let start = std::time::Instant::now();
+    let (st, body) = post_key(router(a), &s, &s.csrf, KEY).await;
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.contains("timed out"), "{body}");
+    assert!(common::applied(&k).await.is_empty());
 }

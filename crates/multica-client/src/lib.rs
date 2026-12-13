@@ -3,7 +3,9 @@
 //! `server/internal/handler`). Workspace-scoped calls send `X-Workspace-ID`.
 
 use std::collections::BTreeMap;
+use std::error::Error as _;
 use std::fmt;
+use std::time::Duration;
 
 use reqwest::{Method, RequestBuilder, StatusCode};
 use serde::de::DeserializeOwned;
@@ -29,12 +31,58 @@ impl Error {
     pub fn is_unauthorized(&self) -> bool {
         self.status() == Some(StatusCode::UNAUTHORIZED)
     }
+
+    /// No HTTP answer at all: connect failure, timeout, connection reset.
+    pub fn is_unreachable(&self) -> bool {
+        matches!(self, Self::Http(e) if e.status().is_none() && !e.is_decode())
+    }
+
+    /// Short, user-facing reason for an unreachable server ("timed out", "connection refused", …).
+    pub fn reason(&self) -> String {
+        match self {
+            Self::Http(e) if e.is_timeout() => "no answer in time (timed out)".into(),
+            Self::Http(e) => {
+                // reqwest's own message is "error sending request"; the cause is in the chain
+                let mut cause: Option<&dyn std::error::Error> = e.source();
+                let mut last = None;
+                while let Some(c) = cause {
+                    last = Some(c.to_string());
+                    cause = c.source();
+                }
+                let kind = if e.is_connect() {
+                    "could not connect"
+                } else {
+                    "request failed"
+                };
+                match last {
+                    Some(l) => format!("{kind}: {l}"),
+                    None => kind.to_string(),
+                }
+            }
+            Self::Api { status, message } => format!("{status}: {message}"),
+        }
+    }
+}
+
+/// Connect timeout for [`http_client`].
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+/// Whole-request timeout for [`http_client`].
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A `reqwest::Client` with connect and request timeouts, so a dropped connection (e.g. a
+/// NetworkPolicy silently dropping the SYN) fails fast instead of hanging the caller.
+pub fn http_client(connect: Duration, request: Duration) -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(connect)
+        .timeout(request)
+        .build()
+        .expect("reqwest client")
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Http(e) => write!(f, "multica request failed: {e}"),
+            Self::Http(_) => write!(f, "multica request failed: {}", self.reason()),
             Self::Api { status, message } => write!(f, "multica returned {status}: {message}"),
         }
     }
@@ -80,6 +128,9 @@ pub struct Runtime {
     pub custom_name: Option<String>,
     #[serde(default)]
     pub provider: String,
+    /// The daemon's device name (`MULTICA_DAEMON_DEVICE_NAME`).
+    #[serde(default)]
+    pub device_info: String,
     /// `online` / `offline`
     #[serde(default)]
     pub status: String,
@@ -170,7 +221,7 @@ impl fmt::Debug for Client {
 
 impl Client {
     pub fn new(base_url: &str, key: impl Into<String>) -> Self {
-        Self::with_http(reqwest::Client::new(), base_url, key)
+        Self::with_http(http_client(CONNECT_TIMEOUT, REQUEST_TIMEOUT), base_url, key)
     }
 
     /// Shares one `reqwest::Client` (connection pool) across users.
@@ -330,6 +381,39 @@ mod tests {
         let me = client.me().await.unwrap();
         assert_eq!(me.id, "u1");
         assert_eq!(me.email, "a@example");
+    }
+
+    #[tokio::test]
+    async fn slow_server_times_out() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/me"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"id": "u1"}))
+                    .set_delay(Duration::from_secs(5)),
+            )
+            .mount(&server)
+            .await;
+        let http = http_client(Duration::from_millis(200), Duration::from_millis(200));
+        let client = Client::with_http(http, &server.uri(), "mul_key");
+        let start = std::time::Instant::now();
+        let e = client.me().await.unwrap_err();
+        assert!(start.elapsed() < Duration::from_secs(2));
+        assert!(e.is_unreachable());
+        assert!(e.reason().contains("timed out"), "{}", e.reason());
+    }
+
+    #[tokio::test]
+    async fn refused_connection_is_unreachable_with_a_reason() {
+        let client = Client::new("http://127.0.0.1:9", "mul_key");
+        let e = client.me().await.unwrap_err();
+        assert!(e.is_unreachable());
+        assert!(
+            e.reason().starts_with("could not connect"),
+            "{}",
+            e.reason()
+        );
     }
 
     #[tokio::test]

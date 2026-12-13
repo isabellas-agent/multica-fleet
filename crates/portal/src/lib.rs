@@ -226,23 +226,26 @@ async fn account_key(
             existing,
         );
     }
-    let me =
-        match multica_client::Client::with_http(p.http.clone(), &p.config.multica_server_url, key)
-            .me()
-            .await
-        {
-            Ok(me) => me,
-            Err(e) if matches!(e.status().map(|s| s.as_u16()), Some(401 | 403)) => {
-                return fail("Multica did not accept this key.", existing);
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, "multica /api/me");
-                return fail(
-                    "Multica is not reachable right now; please try again.",
-                    existing,
-                );
-            }
-        };
+    let me = match multica_client::Client::with_http(
+        p.http.clone(),
+        &p.config.multica_server_url,
+        key,
+    )
+    .me()
+    .await
+    {
+        Ok(me) => me,
+        Err(e) if matches!(e.status().map(|s| s.as_u16()), Some(401 | 403)) => {
+            return fail("Multica did not accept this key.", existing);
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, server = %p.config.multica_server_url, "multica /api/me");
+            return fail(
+                &multica_unreachable(&p.config.multica_server_url, &e),
+                existing,
+            );
+        }
+    };
     if p.config.portal_require_email_match && !account::email_matches(&user.email, &me.email) {
         return fail(
             &format!(
@@ -305,6 +308,18 @@ async fn account_key(
         .await;
     let account = p.account_of(&user).await?;
     Ok(account_view(&st, user, account, None, true)?.into_response())
+}
+
+/// User-facing message for a Multica call that got no usable answer.
+pub fn multica_unreachable(server: &str, e: &multica_client::Error) -> String {
+    if e.is_unreachable() {
+        format!(
+            "Multica is not reachable at {server} ({}). Please try again later or tell an admin.",
+            e.reason()
+        )
+    } else {
+        format!("Multica answered with an error ({}).", e.reason())
+    }
 }
 
 async fn login(State(st): State<AppState>) -> Result<Html<String>, AppError> {

@@ -110,13 +110,11 @@ async fn client(st: &AppState, a: &Account) -> Result<Client, AppError> {
     ))
 }
 
-fn multica_err(e: multica_client::Error) -> AppError {
-    tracing::warn!(error = %e, "multica API");
-    let status = e.status().map(|s| s.as_u16());
-    let msg = match status {
+fn multica_err(server: &str, e: multica_client::Error) -> AppError {
+    tracing::warn!(error = %e, %server, "multica API");
+    let msg = match e.status().map(|s| s.as_u16()) {
         Some(401 | 403) => "Multica refused your key; replace it on the account page.".to_string(),
-        Some(_) => format!("Multica: {e}"),
-        None => "Multica is not reachable right now.".to_string(),
+        _ => crate::multica_unreachable(server, &e),
     };
     AppError(StatusCode::BAD_GATEWAY, msg)
 }
@@ -150,7 +148,10 @@ async fn list(
         Err(r) => return Ok(r),
     };
     let c = client(&st, &a).await?;
-    let workspaces = c.workspaces().await.map_err(multica_err)?;
+    let workspaces = c
+        .workspaces()
+        .await
+        .map_err(|e| multica_err(&st.0.config.multica_server_url, e))?;
     let Some(ws) =
         q.ws.filter(|w| workspaces.iter().any(|x| &x.id == w))
             .or_else(|| workspaces.first().map(|w| w.id.clone()))
@@ -161,7 +162,10 @@ async fn list(
         ));
     };
     let machines = fleet_runtimes(&st, &a).await?;
-    let runtimes = c.my_runtimes(&ws).await.map_err(multica_err)?;
+    let runtimes = c
+        .my_runtimes(&ws)
+        .await
+        .map_err(|e| multica_err(&st.0.config.multica_server_url, e))?;
     let names: HashMap<String, String> = runtimes
         .iter()
         .map(|r| {
@@ -172,7 +176,11 @@ async fn list(
         })
         .collect();
     let mut agents: Vec<AgentRow> = vec![];
-    for ag in c.agents(&ws).await.map_err(multica_err)? {
+    for ag in c
+        .agents(&ws)
+        .await
+        .map_err(|e| multica_err(&st.0.config.multica_server_url, e))?
+    {
         if !machines.contains_key(&ag.runtime_id) {
             continue; // only agents on this account's machines
         }
@@ -319,7 +327,10 @@ async fn create(
                 .await;
             Ok(back(&f.ws, None))
         }
-        Err(e) => Ok(back(&f.ws, Some(&multica_err(e).1))),
+        Err(e) => Ok(back(
+            &f.ws,
+            Some(&multica_err(&st.0.config.multica_server_url, e).1),
+        )),
     }
 }
 
@@ -340,7 +351,7 @@ async fn update(
     let current = c
         .agents(&f.ws)
         .await
-        .map_err(multica_err)?
+        .map_err(|e| multica_err(&st.0.config.multica_server_url, e))?
         .into_iter()
         .find(|ag| ag.id == id);
     let Some(current) = current.filter(|ag| fleet.contains_key(&ag.runtime_id)) else {
@@ -356,9 +367,15 @@ async fn update(
         "description": f.description.trim(),
     });
     if let Err(e) = c.update_agent(&f.ws, &id, &patch).await {
-        return Ok(back(&f.ws, Some(&multica_err(e).1)));
+        return Ok(back(
+            &f.ws,
+            Some(&multica_err(&st.0.config.multica_server_url, e).1),
+        ));
     }
-    let mut env = c.agent_env(&f.ws, &id).await.map_err(multica_err)?;
+    let mut env = c
+        .agent_env(&f.ws, &id)
+        .await
+        .map_err(|e| multica_err(&st.0.config.multica_server_url, e))?;
     let profile = f.env_profile.trim();
     let changed = if profile.is_empty() {
         env.remove(PROFILE_VAR).is_some()
@@ -366,7 +383,10 @@ async fn update(
         env.insert(PROFILE_VAR.into(), profile.into()).as_deref() != Some(profile)
     };
     if changed && let Err(e) = c.set_agent_env(&f.ws, &id, &env).await {
-        return Ok(back(&f.ws, Some(&multica_err(e).1)));
+        return Ok(back(
+            &f.ws,
+            Some(&multica_err(&st.0.config.multica_server_url, e).1),
+        ));
     }
     st.0.audit
         .record(crate::audit::Audit::event(
@@ -435,7 +455,10 @@ async fn sharing(
         ..Default::default()
     };
     if let Err(e) = c.update_runtime(&f.ws, &id, &upd).await {
-        return Ok(back(&f.ws, Some(&multica_err(e).1)));
+        return Ok(back(
+            &f.ws,
+            Some(&multica_err(&st.0.config.multica_server_url, e).1),
+        ));
     }
     st.0.audit
         .record(crate::audit::Audit::event(

@@ -69,7 +69,10 @@ async fn main() {
         cookie,
         oidc,
         kube,
-        http: reqwest::Client::new(),
+        http: multica_client::http_client(
+            multica_client::CONNECT_TIMEOUT,
+            multica_client::REQUEST_TIMEOUT,
+        ),
         agent_key,
         agent_url_override: None,
         audit,
