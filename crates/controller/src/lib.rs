@@ -15,3 +15,9 @@ pub struct Ctx {
     /// Installation key for fleet-agent tokens (`api::agent_token`).
     pub agent_key: Vec<u8>,
 }
+
+/// Shared controller settings: a short debounce collapses event bursts (object creation, own
+/// status writes, owned objects) into one reconcile.
+pub fn controller_config() -> kube::runtime::controller::Config {
+    kube::runtime::controller::Config::default().debounce(std::time::Duration::from_secs(1))
+}

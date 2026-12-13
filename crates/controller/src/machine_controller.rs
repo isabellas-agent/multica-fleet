@@ -3,7 +3,8 @@
 //! Each round gathers an [`Observed`] (StatefulSet, pod, fleet-agent `/v1/status`, updates running
 //! elsewhere), asks [`decide`] what to do, drains through fleet-agent, applies the StatefulSet and
 //! writes the status. Deletion (finalizer, see [`cleanup_step`]): drain, delete the StatefulSet,
-//! wait for the pod to be gone, delete the machine's runtimes in Multica with the account's key.
+//! wait for the pod to be gone, delete the machine's runtimes in Multica with the account's key
+//! (the recorded `status.runtimes` plus every runtime Multica lists with the machine's device name).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,7 +30,8 @@ use tracing::{info, warn};
 use crate::Ctx;
 use crate::account::{KEY_SECRET, MANAGER};
 use crate::machine::{
-    HASH_ANNOTATION, agent_secret_name, agent_token_secret, desired, egress_name, validate_profile,
+    HASH_ANNOTATION, agent_secret_name, agent_token_secret, desired, device_name, egress_name,
+    validate_profile,
 };
 use crate::machine_state::{Observed, Plan, Wanted, decide};
 
@@ -56,11 +58,16 @@ pub async fn run(ctx: Arc<Ctx>) {
         watcher::Config::default(),
     )
     .owns(Api::<StatefulSet>::all(client), owned)
+    .with_config(crate::controller_config())
     .shutdown_on_signal()
     .run(reconcile, error_policy, ctx)
     .for_each(|res| async move {
         match res {
             Ok((obj, _)) => info!(machine = %obj.name, ns = ?obj.namespace, "reconciled"),
+            // a queued reconcile for a machine that is already gone (e.g. after its deletion)
+            Err(kube::runtime::controller::Error::ObjectNotFound(obj)) => {
+                tracing::debug!(machine = %obj.name, ns = ?obj.namespace, "gone, skipped")
+            }
             Err(e) => warn!("machine reconcile failed: {e}"),
         }
     })
@@ -388,14 +395,24 @@ async fn not_ready(
 async fn reconcile(machine: Arc<Machine>, ctx: Arc<Ctx>) -> Result<Action, Error> {
     let api =
         Api::<Machine>::namespaced(ctx.client.clone(), &machine.namespace().unwrap_or_default());
-    finalizer(&api, FINALIZER, machine, |event| async {
+    let res = finalizer(&api, FINALIZER, machine, |event| async {
         match event {
             Event::Apply(m) => apply(m, &ctx).await,
             Event::Cleanup(m) => cleanup(&m, &ctx).await,
         }
     })
-    .await
-    .map_err(|e| Error::Finalizer(Box::new(e)))
+    .await;
+    match res {
+        Err(e) if finalizer_already_gone(&e) => Ok(Action::await_change()),
+        r => r.map_err(|e| Error::Finalizer(Box::new(e))),
+    }
+}
+
+/// A second reconcile ran the cleanup after the first one had already removed the finalizer and
+/// the object is gone: the removal's `404` means the job is done.
+fn finalizer_already_gone(e: &kube::runtime::finalizer::Error<Error>) -> bool {
+    use kube::runtime::finalizer::Error as F;
+    matches!(e, F::RemoveFinalizer(kube::Error::Api(s)) | F::AddFinalizer(kube::Error::Api(s)) if s.code == 404)
 }
 
 async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
@@ -587,22 +604,50 @@ pub enum CleanupStep {
     DrainAndDelete,
     /// The pod is still terminating; a running daemon would register its runtimes again.
     WaitForPod,
-    /// Delete the recorded runtimes in Multica.
+    /// Delete the machine's runtimes in Multica (recorded + found by device name), then remove the
+    /// finalizer.
     DeleteRuntimes,
-    /// Nothing left: remove the finalizer.
-    Done,
 }
 
-pub fn cleanup_step(sts_exists: bool, pod_exists: bool, runtimes: usize) -> CleanupStep {
+pub fn cleanup_step(sts_exists: bool, pod_exists: bool) -> CleanupStep {
     if sts_exists {
         CleanupStep::DrainAndDelete
     } else if pod_exists {
         CleanupStep::WaitForPod
-    } else if runtimes > 0 {
-        CleanupStep::DeleteRuntimes
     } else {
-        CleanupStep::Done
+        CleanupStep::DeleteRuntimes
     }
+}
+
+/// Runtimes to delete: the recorded ones plus those Multica lists with the machine's device name
+/// (covers a machine deleted before its first status round recorded the runtimes).
+pub fn runtimes_to_delete(
+    recorded: &[RuntimeRef],
+    listed: &[multica_client::Runtime],
+    device: &str,
+) -> Vec<RuntimeRef> {
+    let mut out = recorded.to_vec();
+    for r in listed.iter().filter(|r| r.device_info == device) {
+        if !out.iter().any(|o| o.id == r.id) {
+            out.push(RuntimeRef {
+                provider: r.provider.clone(),
+                id: r.id.clone(),
+                workspace_id: r.workspace_id.clone(),
+            });
+        }
+    }
+    out
+}
+
+/// Every runtime of the key's user in every workspace (filtered by device name by the caller).
+async fn listed_runtimes(
+    client: &multica_client::Client,
+) -> multica_client::Result<Vec<multica_client::Runtime>> {
+    let mut out = vec![];
+    for ws in client.workspaces().await? {
+        out.extend(client.my_runtimes(&ws.id).await?);
+    }
+    Ok(out)
 }
 
 /// Condition for runtimes Multica refused to delete; `409` = agents still bound to them.
@@ -630,21 +675,22 @@ pub fn runtime_delete_condition(errors: &[(String, multica_client::Error)]) -> C
 async fn cleanup(machine: &Machine, ctx: &Ctx) -> Result<Action, Error> {
     let name = machine.name_any();
     let ns = machine.namespace().unwrap_or_default();
-    let prev = machine.status.clone().unwrap_or_default();
+    let mut prev = machine.status.clone().unwrap_or_default();
     let sts_api = Api::<StatefulSet>::namespaced(ctx.client.clone(), &ns);
     let current = sts_api.get_opt(&name).await?;
     let pod = Api::<Pod>::namespaced(ctx.client.clone(), &ns)
         .get_opt(&format!("{name}-0"))
         .await?;
     let secrets = Api::<Secret>::namespaced(ctx.client.clone(), &ns);
-    let deleting = |cond: Condition, runtimes: Vec<RuntimeRef>| MachineStatus {
-        phase: MachinePhase::Draining,
-        runtimes,
-        conditions: vec![cond],
-        ..prev.clone()
-    };
+    let deleting =
+        |prev: &MachineStatus, cond: Condition, runtimes: Vec<RuntimeRef>| MachineStatus {
+            phase: MachinePhase::Draining,
+            runtimes,
+            conditions: vec![cond],
+            ..prev.clone()
+        };
 
-    match cleanup_step(current.is_some(), pod.is_some(), prev.runtimes.len()) {
+    match cleanup_step(current.is_some(), pod.is_some()) {
         CleanupStep::DrainAndDelete => {
             if pod.is_some() {
                 let token = secrets
@@ -654,10 +700,16 @@ async fn cleanup(machine: &Machine, ctx: &Ctx) -> Result<Action, Error> {
                     .unwrap_or_default();
                 let url = agent_url(&name, &ns);
                 let agent = agent_status(ctx, &url, &token).await;
+                // remember runtimes the status rounds have not recorded yet
+                for r in agent.runtimes.iter() {
+                    if !prev.runtimes.iter().any(|p| p.id == r.id) {
+                        prev.runtimes.push(r.clone());
+                    }
+                }
                 let busy = agent.daemon_reachable && agent.active_tasks != Some(0);
                 if busy && let Err(e) = agent_drain(ctx, &url, &token).await {
                     let c = Condition::new("Deleting", false, "DrainFailed", e);
-                    write_status(ctx, machine, &deleting(c, prev.runtimes.clone())).await?;
+                    write_status(ctx, machine, &deleting(&prev, c, prev.runtimes.clone())).await?;
                     return Ok(Action::requeue(Duration::from_secs(30)));
                 }
             }
@@ -668,7 +720,7 @@ async fn cleanup(machine: &Machine, ctx: &Ctx) -> Result<Action, Error> {
             }
             info!(machine = %name, %ns, "drained, StatefulSet deleted");
             let c = Condition::new("Deleting", false, "Draining", "waiting for the pod to stop");
-            write_status(ctx, machine, &deleting(c, prev.runtimes.clone())).await?;
+            write_status(ctx, machine, &deleting(&prev, c, prev.runtimes.clone())).await?;
             Ok(Action::requeue(Duration::from_secs(10)))
         }
         CleanupStep::WaitForPod => Ok(Action::requeue(Duration::from_secs(15))),
@@ -678,13 +730,17 @@ async fn cleanup(machine: &Machine, ctx: &Ctx) -> Result<Action, Error> {
                 .await?
                 .and_then(|s| secret_field(s, "MULTICA_TOKEN"))
             else {
+                if prev.runtimes.is_empty() {
+                    warn!(machine = %name, %ns, "no account key: runtimes in Multica (if any) are not deleted");
+                    return Ok(Action::await_change());
+                }
                 let c = Condition::new(
                     "Deleting",
                     false,
                     "KeyMissing",
                     format!("Secret {KEY_SECRET} missing: cannot delete the runtimes in Multica"),
                 );
-                write_status(ctx, machine, &deleting(c, prev.runtimes.clone())).await?;
+                write_status(ctx, machine, &deleting(&prev, c, prev.runtimes.clone())).await?;
                 return Ok(Action::requeue(Duration::from_secs(60)));
             };
             let client = multica_client::Client::with_http(
@@ -692,9 +748,26 @@ async fn cleanup(machine: &Machine, ctx: &Ctx) -> Result<Action, Error> {
                 &ctx.config.multica_server_url,
                 key,
             );
+            let device = device_name(account_of_namespace(&ns).unwrap_or_default(), &name);
+            let listed = match listed_runtimes(&client).await {
+                Ok(l) => l,
+                Err(e) => {
+                    let c = Condition::new(
+                        "Deleting",
+                        false,
+                        "RuntimeLookupFailed",
+                        format!("listing runtimes of device {device}: {e}"),
+                    );
+                    write_status(ctx, machine, &deleting(&prev, c, prev.runtimes.clone())).await?;
+                    return Ok(Action::requeue(Duration::from_secs(60)));
+                }
+            };
+            let all = runtimes_to_delete(&prev.runtimes, &listed, &device);
+            let ids: Vec<&str> = all.iter().map(|r| r.id.as_str()).collect();
+            info!(machine = %name, %ns, %device, runtimes = ?ids, "deleting runtimes in Multica");
             let mut left = Vec::new();
             let mut errors = Vec::new();
-            for r in &prev.runtimes {
+            for r in &all {
                 match client.delete_runtime(&r.workspace_id, &r.id).await {
                     Ok(()) => {}
                     Err(e) if e.status() == Some(reqwest::StatusCode::NOT_FOUND) => {}
@@ -705,14 +778,13 @@ async fn cleanup(machine: &Machine, ctx: &Ctx) -> Result<Action, Error> {
                 }
             }
             if left.is_empty() {
-                info!(machine = %name, %ns, runtimes = prev.runtimes.len(), "runtimes deleted");
+                info!(machine = %name, %ns, runtimes = all.len(), "runtimes deleted");
                 return Ok(Action::await_change());
             }
             let c = runtime_delete_condition(&errors);
-            write_status(ctx, machine, &deleting(c, left)).await?;
+            write_status(ctx, machine, &deleting(&prev, c, left)).await?;
             Ok(Action::requeue(Duration::from_secs(60)))
         }
-        CleanupStep::Done => Ok(Action::await_change()),
     }
 }
 
@@ -898,11 +970,53 @@ status: {replicas: 1, readyReplicas: 1}
     #[test]
     fn cleanup_order() {
         use CleanupStep::*;
-        assert_eq!(cleanup_step(true, true, 2), DrainAndDelete);
-        assert_eq!(cleanup_step(true, false, 0), DrainAndDelete);
-        assert_eq!(cleanup_step(false, true, 2), WaitForPod);
-        assert_eq!(cleanup_step(false, false, 2), DeleteRuntimes);
-        assert_eq!(cleanup_step(false, false, 0), Done);
+        assert_eq!(cleanup_step(true, true), DrainAndDelete);
+        assert_eq!(cleanup_step(true, false), DrainAndDelete);
+        assert_eq!(cleanup_step(false, true), WaitForPod);
+        assert_eq!(cleanup_step(false, false), DeleteRuntimes);
+    }
+
+    #[test]
+    fn runtimes_found_by_device_name_join_the_recorded_ones() {
+        let rt = |id: &str, device: &str| -> multica_client::Runtime {
+            serde_json::from_value(json!({
+                "id": id, "workspace_id": "ws1", "name": "Claude", "provider": "claude",
+                "device_info": device,
+            }))
+            .unwrap()
+        };
+        let recorded = vec![RuntimeRef {
+            id: "r1".into(),
+            workspace_id: "ws1".into(),
+            ..Default::default()
+        }];
+        let listed = [
+            rt("r1", "acc-web"),
+            rt("r2", "acc-web"),
+            rt("r3", "acc-other"),
+        ];
+        let ids: Vec<String> = runtimes_to_delete(&recorded, &listed, "acc-web")
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(ids, ["r1", "r2"]);
+        // nothing recorded (machine deleted before its first status round)
+        let all = runtimes_to_delete(&[], &listed, "acc-web");
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[1].provider, "claude");
+    }
+
+    #[test]
+    fn finalizer_removal_404_is_success() {
+        use kube::runtime::finalizer::Error as F;
+        let api = |code: u16| {
+            kube::Error::Api(Box::new(kube::core::Status {
+                code,
+                ..Default::default()
+            }))
+        };
+        assert!(finalizer_already_gone(&F::RemoveFinalizer(api(404))));
+        assert!(!finalizer_already_gone(&F::RemoveFinalizer(api(409))));
     }
 
     #[test]

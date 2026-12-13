@@ -25,6 +25,12 @@ use crate::account::{KEY_SECRET, MACHINE_SERVICE_ACCOUNT, MANAGER};
 pub const DAEMON_PORT: i32 = 19514;
 /// Port of `fleet-agent` in the machine pod.
 pub const FLEET_AGENT_PORT: i32 = 8443;
+/// The daemon's device name (`MULTICA_DAEMON_DEVICE_NAME`); Multica stores it as the runtimes'
+/// `device_info`, so the finalizer can find a machine's runtimes without its recorded status.
+pub fn device_name(account: &str, machine: &str) -> String {
+    format!("{account}-{machine}")
+}
+
 /// Block device the entrypoint formats and mounts for Docker data.
 pub const DOCKER_DEVICE: &str = "/dev/docker-disk";
 /// Annotation on the pod template with the hash of all inputs (detects pending changes).
@@ -152,7 +158,7 @@ pub fn desired(
         ),
         env("AGENT_SANDBOX", profile.sandbox.as_env()),
         env("MULTICA_SERVER_URL", &cfg.multica_server_url),
-        env("MULTICA_DAEMON_DEVICE_NAME", format!("{acc}-{name}")),
+        env("MULTICA_DAEMON_DEVICE_NAME", device_name(&acc, &name)),
         env("MULTICA_AGENT_RUNTIME_NAME", &spec.display_name),
         env(
             "MULTICA_DAEMON_MAX_CONCURRENT_TASKS",

@@ -81,6 +81,8 @@ pub async fn run(ctx: Arc<Ctx>) {
                     .map(|a| kube::runtime::reflector::ObjectRef::<Account>::new(a))
             },
         )
+        // collapse the burst after creation (finalizer, status, owned objects, quota status)
+        .with_config(crate::controller_config())
         .shutdown_on_signal()
         .run(reconcile, error_policy, ctx)
         .for_each(|res| async move {
@@ -181,18 +183,22 @@ async fn apply(account: &Account, ctx: &Ctx) -> Result<Action, Error> {
         Condition::new("Ready", true, "Reconciled", format!("namespace {ns} ready"))
     };
     let ok = ready.status == "True";
-    let status = json!({
-        "apiVersion": "fleet.niki-on-github.github.io/v1alpha1",
-        "kind": "Account",
-        "status": {
-            "namespace": ns,
-            "conditions": [ready],
-            "observedGeneration": account.meta().generation,
-        }
+    let wanted = json!({
+        "namespace": ns,
+        "conditions": [ready],
+        "observedGeneration": account.meta().generation,
     });
-    Api::<Account>::all(client.clone())
-        .patch_status(&name, &ssa(), &Patch::Apply(status))
-        .await?;
+    // write only on change: every status write is a watch event that reconciles again
+    if !status_matches(account, &wanted) {
+        let status = json!({
+            "apiVersion": "fleet.niki-on-github.github.io/v1alpha1",
+            "kind": "Account",
+            "status": wanted,
+        });
+        Api::<Account>::all(client.clone())
+            .patch_status(&name, &ssa(), &Patch::Apply(status))
+            .await?;
+    }
 
     // Without the key, retry sooner; otherwise the owned-object watches trigger us.
     Ok(Action::requeue(Duration::from_secs(if ok {
@@ -200,6 +206,14 @@ async fn apply(account: &Account, ctx: &Ctx) -> Result<Action, Error> {
     } else {
         60
     })))
+}
+
+/// The account's current status already equals `wanted` (fields the status writer sets).
+fn status_matches(account: &Account, wanted: &serde_json::Value) -> bool {
+    let current = serde_json::to_value(&account.status).unwrap_or_default();
+    wanted
+        .as_object()
+        .is_some_and(|w| w.iter().all(|(k, v)| current.get(k) == Some(v)))
 }
 
 /// Machines drain and delete their own runtimes (their finalizers); the account waits for them,
@@ -232,4 +246,26 @@ async fn cleanup(account: &Account, ctx: &Ctx) -> Result<Action, Error> {
         Err(e) => return Err(e.into()),
     }
     Ok(Action::await_change())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_write_skipped_when_unchanged() {
+        let mut a = Account::new("alice", Default::default());
+        a.metadata.generation = Some(1);
+        let wanted = json!({
+            "namespace": "fleet-alice",
+            "conditions": [Condition::new("Ready", true, "Reconciled", "namespace fleet-alice ready")],
+            "observedGeneration": 1,
+        });
+        assert!(!status_matches(&a, &wanted));
+        a.status = serde_json::from_value(wanted.clone()).unwrap();
+        assert!(status_matches(&a, &wanted));
+        let mut changed = wanted.clone();
+        changed["observedGeneration"] = json!(2);
+        assert!(!status_matches(&a, &changed));
+    }
 }
