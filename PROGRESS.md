@@ -1,0 +1,29 @@
+# multica-fleet progress
+
+**Next: S1** · Rules: `AGENTS.md` · Plan: `PLAN-SUMMARY.md` (line refs into `plan/multica-fleet/main.typ`)
+
+| Step | What | Status | Notes |
+|------|------|--------|-------|
+| S0 | bootstrap: PROGRESS, PLAN-SUMMARY, AGENTS.md, flake dev shell, empty cargo workspace (5 crates) | done | |
+| S1 | P0 spike manifests in `spike/` + `spike/CHECKLIST.md` | todo | human runs on cluster |
+| S2 | `crates/api`: CRD types Account, Machine, MachineProfile + `crdgen` bin + tests | todo | |
+| S3 | `crates/api`: `FLEET_*` config with defaults + tests | todo | |
+| S4 | `crates/multica-client`: me, runtimes, agents, env (reqwest) + wiremock tests | todo | |
+| S5 | controller: Account reconciler (namespace, RBAC, NetworkPolicy, quota, key Secret copy) | todo | |
+| S6 | controller: Machine → StatefulSet/PVC/Secret builder (pure fns + tests) | todo | |
+| S7 | controller: Machine reconcile loop, phases, pause, finalizer | todo | after spike results |
+| S8 | controller: update/drain logic (whenIdle/now, parallel limit) | todo | after spike results |
+| S9 | Helm chart (CRDs, controller, RBAC, ConfigMap from values) | todo | |
+| P2 | machine image + fleet-agent | later | split into steps when reached |
+| P3 | portal | later | split into steps when reached |
+| P4/P5 | policies, ops, migration | later | |
+
+## Resume notes (overwrite each run, ≤10 lines)
+
+- Toolchain: rust 1.99 via nix works in agent runtime (`nix shell nixpkgs#cargo ...`, see AGENTS.md).
+- Source of the machine image: `https://github.com/niki-on-github/multica-agent-runtime` (MIT),
+  clone shallow outside the repo when needed.
+
+## Spike results (filled in by a human)
+
+_none yet_
