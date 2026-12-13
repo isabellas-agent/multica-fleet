@@ -101,6 +101,7 @@ run_daemon() {
   setup_cold_resume
   setup_env_profiles
   fleet_select_clis
+  fleet_start_agent
   multica version || true
   # registers the token and the workspaces it can see in $HOME/.multica
   multica login --token "$MULTICA_TOKEN"

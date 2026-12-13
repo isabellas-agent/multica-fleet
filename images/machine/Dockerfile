@@ -17,6 +17,15 @@ FROM docker.io/nixos/nix:2.36.0@sha256:746280551ddc1c72177d1a597c05eacac86dfaa18
 FROM docker.io/library/node:26.15.0-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS node
 FROM ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv
 
+# fleet-agent (Rust) from the multica-fleet workspace: build with
+#   docker build --build-context fleet=. images/machine
+FROM docker.io/library/rust:1-trixie AS fleet-agent
+WORKDIR /src
+COPY --from=fleet Cargo.toml Cargo.lock ./
+COPY --from=fleet crates ./crates
+RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/src/target \
+  cargo build --release --locked -p fleet-agent && install -D -m 0755 target/release/fleet-agent /out/fleet-agent
+
 FROM docker.io/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS base-cpu
 # keep both on the same Ubuntu release (the Docker apt repo follows the base's codename)
 FROM docker.io/nvidia/cuda:13.5.1-runtime-ubuntu26.04@sha256:316d98c443089e9391ad851143bb27e870624848b0db723454b7f3cda08261d7 AS base-cuda
@@ -211,6 +220,9 @@ RUN pkgs=(); \
   npm cache clean --force
 
 COPY --from=multica /app/multica /usr/local/bin/multica
+# Multica's license (redistributed binary) and fleet-agent
+COPY licenses/MULTICA-LICENSE /usr/share/doc/multica/LICENSE
+COPY --from=fleet-agent /out/fleet-agent /usr/local/bin/fleet-agent
 
 # --- User, configuration, scripts ------------------------------------------------------------------
 # uid 1000 is `ubuntu` in the base images; replace it with `agent`. Subordinate ids for rootless

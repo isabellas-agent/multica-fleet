@@ -1,6 +1,6 @@
 # multica-fleet progress
 
-**Next: P2d** · Rules: `AGENTS.md` · Plan: `PLAN-SUMMARY.md` (line refs into `plan/multica-fleet/main.typ`)
+**Next: S7** · Rules: `AGENTS.md` · Plan: `PLAN-SUMMARY.md` (line refs into `plan/multica-fleet/main.typ`)
 
 | Step | What | Status | Notes |
 |------|------|--------|-------|
@@ -16,7 +16,7 @@
 | P2a | `images/machine/`: copy Dockerfile + rootfs from multica-agent-runtime, drop web UI/ttyd, entrypoint: `FLEET_DOCKER_DEVICE`, `FLEET_MACHINE_CLIS` | done | shellcheck ok; image NOT built yet (heavy) — build in CI (P2d); Multica LICENSE copy still missing (P2d) |
 | P2b | `crates/fleet-agent`: token auth, `GET /status` (daemon health), `POST /drain`, disk usage; tests | done | routes `/healthz`, `/v1/status`, `/v1/drain`, `/v1/disk`; plain HTTP :8443 + Bearer token (NetPol limits callers) |
 | P2c | fleet-agent: terminal (PTY over WebSocket), file upload | todo | needed by portal (P3); do after S7/S8 |
-| P2d | `images/controller/` + `images/portal/` Dockerfiles, GitHub workflow (build, test, images); machine image builds fleet-agent + entrypoint starts it (`FLEET_AGENT_TOKEN_FILE`); Multica LICENSE | todo | |
+| P2d | `images/controller/` + `images/portal/` Dockerfiles, GitHub workflow (build, test, images); machine image builds fleet-agent + entrypoint starts it (`FLEET_AGENT_TOKEN_FILE`); Multica LICENSE | done | controller image + fleet-agent stage built locally; full machine image only in CI (`.github/workflows/ci.yml`, pushes ghcr.io/<owner>/... on main); portal image in P3 |
 | S7 | controller: Machine reconcile loop, phases, pause, finalizer (status via fleet-agent); per-machine fleet-agent token Secret | todo | |
 | S8 | controller: update/drain logic (whenIdle/now, parallel limit) | todo | needs P2b + spike results |
 | P3 | portal | later | split into steps when reached |
@@ -27,6 +27,7 @@
 - Toolchain: rust 1.99 via nix works in agent runtime (`nix shell nixpkgs#cargo ...`, see AGENTS.md).
 - Verified: daemon `MULTICA_GC_*` parse Go-style durations; `MULTICA_<CLI>_PATH` to a missing absolute path disables a CLI (agents_probe.go).
 - Multica API source: `git clone --depth 1 --branch v0.15.0 --filter=blob:none --sparse https://github.com/multica-ai/multica` + `git sparse-checkout set server/internal/handler server/cmd/server` (routes in `cmd/server/router.go`).
+- fleet-agent token: controller must mount a Secret at `/etc/fleet-agent/token` (S7).
 - Source of the machine image: `https://github.com/niki-on-github/multica-agent-runtime` (MIT),
   clone shallow outside the repo when needed.
 
