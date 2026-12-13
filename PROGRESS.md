@@ -1,6 +1,6 @@
 # multica-fleet progress
 
-**Next: P3 (split into steps first)** · Rules: `AGENTS.md` · Plan: `PLAN-SUMMARY.md` (line refs into `plan/multica-fleet/main.typ`)
+**Next: P3a** · Rules: `AGENTS.md` · Plan: `PLAN-SUMMARY.md` (line refs into `plan/multica-fleet/main.typ`)
 
 | Step | What | Status | Notes |
 |------|------|--------|-------|
@@ -20,7 +20,15 @@
 | S7a | controller: machine decision logic (phases, whenIdle/now, drain, pause, parallel limit input) + fleet-agent token Secret/mount | done | `controller::machine_state::decide`; `machine::{agent_token_secret,new_token}` |
 | S7b | controller: Machine reconcile loop: load Account + profile (own ns, else fleet-system), validate, create token Secret once, apply Service/StatefulSet per `decide`, call fleet-agent (`/v1/status`, `/v1/drain`), status (phase, runtimes, activeTasks, pendingChanges, updateWaitingSince), count updates in progress for the parallel limit | done | `controller::machine_controller`; compiles + pure helpers tested, untested on a cluster; `status.runtimes` = daemon `/health` (workspace + runtime id, provider empty), kept while daemon down; profile changes picked up by 60 s requeue (no profile watch yet); volumeClaimTemplates are immutable → storage size changes fail to apply (handle in P4) |
 | S7c | controller: Machine finalizer: drain, delete runtimes via multica-client (agents bound → condition), delete StatefulSet | done | finalizer `fleet.niki-on-github.github.io/machine`; order: drain (if tasks run) → delete StatefulSet → wait for pod gone → delete `status.runtimes` with the account key (409 → condition `Deleting/AgentsBound`, retried every 60 s; 404 = gone). Runtimes never seen in `/health` are not deleted. Admin escape hatch: remove the finalizer by hand |
-| P3 | portal | later | split into P3a.. at the start of the next run (read plan L417–450 + appendix L840–849 first) |
+| P3a | portal skeleton: axum + askama + htmx layout, `FLEET_PORTAL_*` config, providers YAML (L479–500), signed session cookie, `/healthz`; tests | todo | |
+| P3b | portal OIDC: `openidconnect` discovery, code flow + PKCE S256 + nonce, callback per provider, claim mapping, `access`/`admins` groups (L475–526); tests for mapping/access | todo | |
+| P3c | onboarding: paste Multica key → `GET /api/me`, email check, key Secret in fleet-system + `Account` (owner issuer/subject), key replace (L367–374, L528–535) | todo | |
+| P3d | machines page: list (phase, node, tasks, pending changes), create/edit/pause/resume/apply now/delete, live phase via SSE (L376–383, L423–426) | todo | |
+| P3e | machine page: daemon status + disk via fleet-agent, file upload, terminal proxy (WS ↔ fleet-agent, xterm.js), shell/login permission + audit log (L427–450) | todo | |
+| P3f | profiles (own, shared read-only), env profiles Secret, tokens/API keys as account Secrets (`envFrom`) (L385–391, L452–470) | todo | |
+| P3g | agents page through the Multica API (create/edit, env profile, runtime sharing) (L430–431, L840–849) | todo | |
+| P3h | admin page: all accounts/machines, limits, shell per account, shared profiles, capacity, audit log (L433, L516–526) | todo | |
+| P3i | chart + image: portal Deployment, RBAC (Secrets in fleet-system, CRDs), Service/Ingress, OIDC secrets; `images/portal/Dockerfile`, CI | todo | |
 | P4/P5 | policies, ops, migration | later | |
 
 ## Resume notes (overwrite each run, ≤10 lines)
