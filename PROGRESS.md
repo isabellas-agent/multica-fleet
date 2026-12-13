@@ -1,6 +1,6 @@
 # multica-fleet progress
 
-**Next: P2a** · Rules: `AGENTS.md` · Plan: `PLAN-SUMMARY.md` (line refs into `plan/multica-fleet/main.typ`)
+**Next: P2b** · Rules: `AGENTS.md` · Plan: `PLAN-SUMMARY.md` (line refs into `plan/multica-fleet/main.typ`)
 
 | Step | What | Status | Notes |
 |------|------|--------|-------|
@@ -13,7 +13,7 @@
 | S5b | controller: kube-runtime loop for Account (server-side apply, status, finalizer stub), `main` with config | done | compiles, untested on a cluster (no kubectl here); key rotation seen within 10 min requeue |
 | S6 | controller: Machine → StatefulSet/PVC/Secret builder (pure fns + tests) | done | `controller::machine::{desired, validate_profile}`; pod-template hash annotation; no egress NetPol per profile yet (P4) |
 | S9 | Helm chart (CRDs, controller, RBAC, ConfigMap from values) | done | `helm lint` ok (nixpkgs#kubernetes-helm); portal added in P3 |
-| P2a | `images/machine/`: copy Dockerfile + rootfs from multica-agent-runtime, drop web UI/ttyd, entrypoint: `FLEET_DOCKER_DEVICE`, `FLEET_MACHINE_CLIS` | todo | |
+| P2a | `images/machine/`: copy Dockerfile + rootfs from multica-agent-runtime, drop web UI/ttyd, entrypoint: `FLEET_DOCKER_DEVICE`, `FLEET_MACHINE_CLIS` | done | shellcheck ok; image NOT built yet (heavy) — build in CI (P2d); Multica LICENSE copy still missing (P2d) |
 | P2b | `crates/fleet-agent`: token auth, `GET /status` (daemon health), `POST /drain`, disk usage; tests | todo | |
 | P2c | fleet-agent: terminal (PTY over WebSocket), file upload | todo | |
 | P2d | `images/controller/` + `images/portal/` Dockerfiles, GitHub workflow (build, test, images) | todo | |
@@ -25,9 +25,8 @@
 ## Resume notes (overwrite each run, ≤10 lines)
 
 - Toolchain: rust 1.99 via nix works in agent runtime (`nix shell nixpkgs#cargo ...`, see AGENTS.md).
-- Verify in P2: daemon `MULTICA_GC_*` take Go durations (`go_duration` emits `336h`).
+- Verified: daemon `MULTICA_GC_*` parse Go-style durations; `MULTICA_<CLI>_PATH` to a missing absolute path disables a CLI (agents_probe.go).
 - Multica API source: `git clone --depth 1 --branch v0.15.0 --filter=blob:none --sparse https://github.com/multica-ai/multica` + `git sparse-checkout set server/internal/handler server/cmd/server` (routes in `cmd/server/router.go`).
-- P2 image must handle `FLEET_DOCKER_DEVICE` (format+mount block dev at /data/docker, see spike) and `FLEET_MACHINE_CLIS` (only these CLIs).
 - Source of the machine image: `https://github.com/niki-on-github/multica-agent-runtime` (MIT),
   clone shallow outside the repo when needed.
 

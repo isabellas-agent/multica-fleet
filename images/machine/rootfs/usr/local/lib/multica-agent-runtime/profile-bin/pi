@@ -1,0 +1,5 @@
+#!/bin/sh
+# MULTICA_PI_PATH target: applies the env profiles named in AGENT_ENV_PROFILE (agent-env-profile),
+# then execs ENV_PROFILE_NEXT_PI (the cold-resume guard, the sandbox shim or the real pi)
+[ -n "${AGENT_ENV_PROFILE:-}" ] || exec "${ENV_PROFILE_NEXT_PI:-pi}" "$@"
+exec /usr/local/bin/agent-env-profile pi "$@"

@@ -1,0 +1,5 @@
+#!/bin/sh
+# MULTICA_OMP_PATH target: applies the env profiles named in AGENT_ENV_PROFILE (agent-env-profile),
+# then execs ENV_PROFILE_NEXT_OMP (the cold-resume guard, the sandbox shim or the real omp)
+[ -n "${AGENT_ENV_PROFILE:-}" ] || exec "${ENV_PROFILE_NEXT_OMP:-omp}" "$@"
+exec /usr/local/bin/agent-env-profile omp "$@"
