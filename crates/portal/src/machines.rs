@@ -283,12 +283,7 @@ pub fn valid_name(n: &str) -> bool {
 
 /// Kubernetes quantity like `2`, `500m`, `16Gi`.
 pub fn valid_quantity(q: &str) -> bool {
-    let digits = q.trim_end_matches(|c: char| c.is_ascii_alphabetic());
-    let unit = &q[digits.len()..];
-    !digits.is_empty()
-        && digits.bytes().all(|b| b.is_ascii_digit() || b == b'.')
-        && digits.parse::<f64>().is_ok_and(|v| v > 0.0)
-        && ["", "m", "k", "M", "G", "T", "Ki", "Mi", "Gi", "Ti"].contains(&unit)
+    api::config::parse_quantity(q).is_some()
 }
 
 fn opt(s: &str) -> Option<String> {
@@ -303,6 +298,7 @@ pub fn spec_from_form(
     current: Option<&MachineSpec>,
     profiles: &[String],
     token_sets: &[String],
+    cfg: &api::Config,
 ) -> Result<MachineSpec, String> {
     let display_name = f.display_name.trim();
     if display_name.is_empty() || display_name.len() > 64 {
@@ -333,15 +329,21 @@ pub fn spec_from_form(
             _ => return Err("Parallel tasks: a number from 1 to 64.".into()),
         },
     };
-    for (label, v) in [
-        ("CPU limit", &f.cpu_limit),
-        ("Memory limit", &f.memory_limit),
-        ("Data volume", &f.data_size),
+    for (label, v, max) in [
+        ("CPU limit", &f.cpu_limit, &cfg.max_machine_cpu_limit),
+        (
+            "Memory limit",
+            &f.memory_limit,
+            &cfg.max_machine_memory_limit,
+        ),
+        ("Data volume", &f.data_size, &cfg.max_storage_data_size),
     ] {
-        if let Some(q) = opt(v)
-            && !valid_quantity(&q)
-        {
+        let Some(q) = opt(v) else { continue };
+        let Some(value) = api::config::parse_quantity(&q) else {
             return Err(format!("{label}: a size like 4, 500m, 16Gi."));
+        };
+        if api::config::parse_quantity(max).is_some_and(|m| value > m) {
+            return Err(format!("{label}: at most {max}."));
         }
     }
     let policy = match f.policy.as_str() {
@@ -391,6 +393,9 @@ struct FormPage {
     default_cpu: String,
     default_memory: String,
     default_data: String,
+    max_cpu: String,
+    max_memory: String,
+    max_data: String,
     tokens: Vec<(String, bool)>,
 }
 
@@ -432,6 +437,9 @@ fn form_page(
         default_cpu: c.default_machine_cpu_limit.clone(),
         default_memory: c.default_machine_memory_limit.clone(),
         default_data: c.storage_data_size.clone(),
+        max_cpu: c.max_machine_cpu_limit.clone(),
+        max_memory: c.max_machine_memory_limit.clone(),
+        max_data: c.max_storage_data_size.clone(),
         tokens: tokens
             .into_iter()
             .map(|t| {
@@ -509,7 +517,7 @@ async fn create(
     };
     let spec = match error
         .map(Err)
-        .unwrap_or_else(|| spec_from_form(&f, None, &profiles, &tokens))
+        .unwrap_or_else(|| spec_from_form(&f, None, &profiles, &tokens, &st.0.config))
     {
         Ok(s) => s,
         Err(e) => {
@@ -586,7 +594,7 @@ async fn update(
         .map(|(n, _)| n)
         .collect();
     f.name = name.clone();
-    let spec = match spec_from_form(&f, Some(&m.spec), &profiles, &tokens) {
+    let spec = match spec_from_form(&f, Some(&m.spec), &profiles, &tokens, &st.0.config) {
         Ok(s) => s,
         Err(e) => {
             return Ok((
@@ -813,7 +821,14 @@ mod tests {
 
     #[test]
     fn spec_from_valid_form() {
-        let s = spec_from_form(&form(), None, &["default".into()], &["github".into()]).unwrap();
+        let s = spec_from_form(
+            &form(),
+            None,
+            &["default".into()],
+            &["github".into()],
+            &cfg(),
+        )
+        .unwrap();
         assert_eq!(s.display_name, "Web box");
         assert_eq!(s.clis, ["claude", "codex", "pi"]);
         assert_eq!(s.max_concurrent_tasks, Some(2));
@@ -838,7 +853,7 @@ mod tests {
         f.cpu_limit = String::new();
         f.data_size = String::new();
         f.policy = "whenIdle".into();
-        let s = spec_from_form(&f, Some(&cur), &["default".into()], &[]).unwrap();
+        let s = spec_from_form(&f, Some(&cur), &["default".into()], &[], &cfg()).unwrap();
         assert!(s.paused);
         assert_eq!(s.resources.unwrap().cpu_request.as_deref(), Some("2"));
         assert!(s.storage.is_none() && s.update.is_none());
@@ -847,7 +862,47 @@ mod tests {
     #[test]
     fn form_errors() {
         let p = ["default".to_string()];
-        let err = |f: MachineForm| spec_from_form(&f, None, &p, &[]).unwrap_err();
+        let c = cfg();
+        let err = |f: MachineForm| spec_from_form(&f, None, &p, &[], &c).unwrap_err();
+        // server-side maximums (FLEET_MAX_*): defaults 16 CPU, 64Gi, 1Ti
+        for (f, msg) in [
+            (
+                MachineForm {
+                    cpu_limit: "64".into(),
+                    ..form()
+                },
+                "CPU limit: at most 16.",
+            ),
+            (
+                MachineForm {
+                    memory_limit: "65Gi".into(),
+                    ..form()
+                },
+                "Memory limit: at most 64Gi.",
+            ),
+            (
+                MachineForm {
+                    data_size: "2Ti".into(),
+                    ..form()
+                },
+                "Data volume: at most 1Ti.",
+            ),
+        ] {
+            assert_eq!(err(f), msg);
+        }
+        assert!(
+            spec_from_form(
+                &MachineForm {
+                    cpu_limit: "16".into(),
+                    ..form()
+                },
+                None,
+                &p,
+                &[],
+                &c
+            )
+            .is_ok()
+        );
         assert!(
             err(MachineForm {
                 profile: "other".into(),

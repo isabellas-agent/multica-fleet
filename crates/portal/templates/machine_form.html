@@ -25,9 +25,9 @@
   <label>Parallel tasks <small class="hint">empty = installation default</small>
     <input name="max_concurrent_tasks" value="{{ form.max_concurrent_tasks }}" inputmode="numeric">
   </label>
-  <label>CPU limit <input name="cpu_limit" value="{{ form.cpu_limit }}" placeholder="{{ default_cpu }}"></label>
-  <label>Memory limit <input name="memory_limit" value="{{ form.memory_limit }}" placeholder="{{ default_memory }}"></label>
-  <label>Data volume <small class="hint">can grow later, not shrink</small>
+  <label>CPU limit <small class="hint">at most {{ max_cpu }}</small> <input name="cpu_limit" value="{{ form.cpu_limit }}" placeholder="{{ default_cpu }}"></label>
+  <label>Memory limit <small class="hint">at most {{ max_memory }}</small> <input name="memory_limit" value="{{ form.memory_limit }}" placeholder="{{ default_memory }}"></label>
+  <label>Data volume <small class="hint">at most {{ max_data }}; can grow later, not shrink</small>
     <input name="data_size" value="{{ form.data_size }}" placeholder="{{ default_data }}">
   </label>
   {% if !tokens.is_empty() %}

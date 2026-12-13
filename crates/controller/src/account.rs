@@ -60,6 +60,19 @@ fn meta(account: &Account, name: &str) -> ObjectMeta {
     }
 }
 
+/// `n ×` (a quantity + headroom for the RuntimeClass pod overhead, which counts against the quota:
+/// 1 core / 1 GiB), as millicores (`cpu`) or bytes. Unparsable input (config is checked at load)
+/// gives just the headroom.
+fn scaled(q: &str, n: u32, cpu: bool) -> Quantity {
+    let headroom = if cpu { 1.0 } else { 1024f64.powi(3) };
+    let v = (api::config::parse_quantity(q).unwrap_or(0.0) + headroom) * f64::from(n);
+    Quantity(if cpu {
+        format!("{}m", (v * 1000.0).round() as u64)
+    } else {
+        format!("{}", v.round() as u64)
+    })
+}
+
 /// Builds everything an account needs. `token` is the personal access key from the source Secret.
 pub fn desired(account: &Account, token: Option<&[u8]>, cfg: &Config) -> AccountObjects {
     let acc = account.metadata.name.clone().unwrap_or_default();
@@ -103,6 +116,15 @@ pub fn desired(account: &Account, token: Option<&[u8]>, cfg: &Config) -> Account
                 (
                     "persistentvolumeclaims".to_string(),
                     Quantity((max_machines * 3).to_string()),
+                ),
+                // safety net behind the portal's per-machine maximums
+                (
+                    "limits.cpu".to_string(),
+                    scaled(&cfg.max_machine_cpu_limit, max_machines, true),
+                ),
+                (
+                    "limits.memory".to_string(),
+                    scaled(&cfg.max_machine_memory_limit, max_machines, false),
                 ),
             ])),
             ..Default::default()
@@ -301,6 +323,12 @@ spec:
         let h = hard(desired(&account(None), None, &cfg()));
         assert_eq!(h["pods"].0, "3");
         assert_eq!(h["persistentvolumeclaims"].0, "9");
+        // 3 × (16 CPU + 1 overhead headroom), 3 × (64Gi + 1Gi)
+        assert_eq!(h["limits.cpu"].0, "51000m");
+        assert_eq!(
+            h["limits.memory"].0,
+            (3u64 * 65 * 1024 * 1024 * 1024).to_string()
+        );
         let h = hard(desired(&account(Some(5)), None, &cfg()));
         assert_eq!(h["pods"].0, "5");
     }

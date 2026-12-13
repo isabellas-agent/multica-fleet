@@ -42,6 +42,11 @@ pub struct Config {
     pub default_machine_cpu_limit: String,
     pub default_machine_memory_request: String,
     pub default_machine_memory_limit: String,
+    /// Highest CPU / memory limit and data volume size a user may pick in the portal; the account
+    /// quota caps `limits.cpu` / `limits.memory` at max machines × these.
+    pub max_machine_cpu_limit: String,
+    pub max_machine_memory_limit: String,
+    pub max_storage_data_size: String,
     pub machine_start_timeout: Duration,
     pub machine_update_wait: Duration,
     pub machine_drain_timeout: Duration,
@@ -163,6 +168,9 @@ impl Config {
             default_machine_cpu_limit: r.string("FLEET_DEFAULT_MACHINE_CPU_LIMIT", "8"),
             default_machine_memory_request: r.string("FLEET_DEFAULT_MACHINE_MEMORY_REQUEST", "4Gi"),
             default_machine_memory_limit: r.string("FLEET_DEFAULT_MACHINE_MEMORY_LIMIT", "16Gi"),
+            max_machine_cpu_limit: r.quantity("FLEET_MAX_MACHINE_CPU_LIMIT", "16")?,
+            max_machine_memory_limit: r.quantity("FLEET_MAX_MACHINE_MEMORY_LIMIT", "64Gi")?,
+            max_storage_data_size: r.quantity("FLEET_MAX_STORAGE_DATA_SIZE", "1Ti")?,
             machine_start_timeout: r.duration("FLEET_MACHINE_START_TIMEOUT", "10m")?,
             machine_update_wait: r.duration("FLEET_MACHINE_UPDATE_WAIT", "6h")?,
             machine_drain_timeout: r.duration("FLEET_MACHINE_DRAIN_TIMEOUT", "2h")?,
@@ -265,6 +273,44 @@ impl Reader<'_> {
             expected: "a duration like 30s, 10m, 6h, 14d",
         })
     }
+    fn quantity(&self, var: &'static str, default: &str) -> Result<String, ConfigError> {
+        let v = self.string(var, default);
+        match parse_quantity(&v) {
+            Some(_) => Ok(v),
+            None => Err(ConfigError::Invalid {
+                var,
+                value: v,
+                expected: "a quantity like 16, 500m, 64Gi, 1Ti",
+            }),
+        }
+    }
+}
+
+/// Value of a Kubernetes quantity in base units (cores, bytes): `2`, `500m`, `16Gi`, `1.5T`.
+/// Only the plain decimal and binary suffixes; `None` for anything else or values ≤ 0.
+pub fn parse_quantity(q: &str) -> Option<f64> {
+    let q = q.trim();
+    let digits = q.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    let unit = &q[digits.len()..];
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return None;
+    }
+    let v: f64 = digits.parse().ok()?;
+    let k = 1024f64;
+    let mult = match unit {
+        "" => 1.0,
+        "m" => 1e-3,
+        "k" => 1e3,
+        "M" => 1e6,
+        "G" => 1e9,
+        "T" => 1e12,
+        "Ki" => k,
+        "Mi" => k * k,
+        "Gi" => k * k * k,
+        "Ti" => k * k * k * k,
+        _ => return None,
+    };
+    (v > 0.0).then_some(v * mult)
 }
 
 /// Parses `30s`, `10m`, `6h`, `14d`, `1w` and combinations like `1h30m`.
@@ -342,6 +388,15 @@ mod tests {
         assert_eq!(c.machine_update_wait, Duration::from_secs(6 * 3600));
         assert_eq!(c.machine_drain_timeout, Duration::from_secs(2 * 3600));
         assert_eq!(c.storage_data_size, "100Gi");
+        assert_eq!(
+            (
+                c.max_machine_cpu_limit.as_str(),
+                c.max_machine_memory_limit.as_str(),
+                c.max_storage_data_size.as_str()
+            ),
+            ("16", "64Gi", "1Ti")
+        );
+        assert!(cfg(&[("FLEET_MAX_MACHINE_CPU_LIMIT", "lots")]).is_err());
         assert_eq!(c.storage_reclaim_policy, ReclaimPolicy::Retain);
         assert!(!c.shell_users && c.shell_admins);
         assert_eq!(c.login_commands, ["claude", "codex", "pi", "omp", "gh"]);
@@ -350,6 +405,18 @@ mod tests {
             Duration::from_secs(14 * 86_400)
         );
         assert_eq!(c.retention_audit_log, Duration::from_secs(90 * 86_400));
+    }
+
+    #[test]
+    fn quantities() {
+        assert_eq!(parse_quantity("2"), Some(2.0));
+        assert_eq!(parse_quantity("500m"), Some(0.5));
+        assert_eq!(parse_quantity("16Gi"), Some(16.0 * 1024f64.powi(3)));
+        assert_eq!(parse_quantity("1T"), Some(1e12));
+        assert_eq!(parse_quantity("0"), None);
+        assert_eq!(parse_quantity("4X"), None);
+        assert_eq!(parse_quantity("-1"), None);
+        assert_eq!(parse_quantity(""), None);
     }
 
     #[test]

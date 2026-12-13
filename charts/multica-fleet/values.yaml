@@ -56,6 +56,13 @@ machine:
     cpuLimit: "8"
     memoryRequest: 4Gi
     memoryLimit: 16Gi
+  # Highest values a user may pick in the portal (FLEET_MAX_MACHINE_CPU_LIMIT,
+  # FLEET_MAX_MACHINE_MEMORY_LIMIT, FLEET_MAX_STORAGE_DATA_SIZE); the account quota caps
+  # limits.cpu / limits.memory at maxMachinesPerUser × these (+ pod overhead headroom).
+  maximums:
+    cpuLimit: "16"
+    memoryLimit: 64Gi
+    dataSize: 1Ti
   startTimeout: 10m        # FLEET_MACHINE_START_TIMEOUT
   updateWait: 6h           # FLEET_MACHINE_UPDATE_WAIT
   drainTimeout: 2h         # FLEET_MACHINE_DRAIN_TIMEOUT

@@ -23,6 +23,9 @@ data:
     "FLEET_DEFAULT_MACHINE_CPU_LIMIT" $v.machine.resources.cpuLimit
     "FLEET_DEFAULT_MACHINE_MEMORY_REQUEST" $v.machine.resources.memoryRequest
     "FLEET_DEFAULT_MACHINE_MEMORY_LIMIT" $v.machine.resources.memoryLimit
+    "FLEET_MAX_MACHINE_CPU_LIMIT" $v.machine.maximums.cpuLimit
+    "FLEET_MAX_MACHINE_MEMORY_LIMIT" $v.machine.maximums.memoryLimit
+    "FLEET_MAX_STORAGE_DATA_SIZE" $v.machine.maximums.dataSize
     "FLEET_MACHINE_START_TIMEOUT" $v.machine.startTimeout
     "FLEET_MACHINE_UPDATE_WAIT" $v.machine.updateWait
     "FLEET_MACHINE_DRAIN_TIMEOUT" $v.machine.drainTimeout
