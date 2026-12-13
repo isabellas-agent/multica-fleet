@@ -6,15 +6,13 @@ use std::collections::BTreeMap;
 use api::config::{ReclaimPolicy, go_duration};
 use api::{ACCOUNT_LABEL, Account, Config, MACHINE_LABEL, Machine, MachineProfileSpec};
 use k8s_openapi::ByteString;
-use k8s_openapi::api::apps::v1::{
-    StatefulSet, StatefulSetPersistentVolumeClaimRetentionPolicy, StatefulSetSpec,
-};
+use k8s_openapi::api::apps::v1::{StatefulSet, StatefulSetSpec};
 use k8s_openapi::api::core::v1::{
     ConfigMapVolumeSource, Container, EmptyDirVolumeSource, EnvFromSource, EnvVar,
-    PersistentVolumeClaim, PersistentVolumeClaimSpec, PodSecurityContext, PodSpec, PodTemplateSpec,
-    ResourceRequirements, Secret, SecretEnvSource, SecretVolumeSource, SecurityContext, Service,
-    ServicePort, ServiceSpec, Toleration, Volume, VolumeDevice, VolumeMount,
-    VolumeResourceRequirements,
+    PersistentVolumeClaim, PersistentVolumeClaimSpec, PersistentVolumeClaimVolumeSource,
+    PodSecurityContext, PodSpec, PodTemplateSpec, ResourceRequirements, Secret, SecretEnvSource,
+    SecretVolumeSource, SecurityContext, Service, ServicePort, ServiceSpec, Toleration, Volume,
+    VolumeDevice, VolumeMount, VolumeResourceRequirements,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
@@ -70,6 +68,9 @@ pub fn new_token() -> std::io::Result<String> {
 pub struct MachineObjects {
     pub statefulset: StatefulSet,
     pub service: Service,
+    /// Volumes `<machine>-home`, `<machine>-data` (+ `<machine>-docker`), owned by the controller and
+    /// not by the StatefulSet, so their size can grow later (volumeClaimTemplates are immutable).
+    pub pvcs: Vec<PersistentVolumeClaim>,
     /// Hash of the pod template; differs from the running one → restart needed.
     pub hash: String,
 }
@@ -117,6 +118,11 @@ fn env(name: &str, value: impl Into<String>) -> EnvVar {
         value: Some(value.into()),
         ..Default::default()
     }
+}
+
+/// Name of a machine volume (`home`, `data`, `docker`).
+pub fn pvc_name(machine: &str, volume: &str) -> String {
+    format!("{machine}-{volume}")
 }
 
 fn q(s: &str) -> Quantity {
@@ -316,10 +322,18 @@ pub fn desired(
     }
 
     let storage = spec.storage.clone().unwrap_or_default();
+    // Retain: the PVCs outlive the Machine. Delete: garbage-collected with the Machine (after the
+    // finalizer has stopped the pod).
+    let pvc_owner = match cfg.storage_reclaim_policy {
+        ReclaimPolicy::Retain => None,
+        ReclaimPolicy::Delete => meta.owner_references.clone(),
+    };
     let pvc = |n: &str, size: &str, class: &Option<String>, block: bool| PersistentVolumeClaim {
         metadata: ObjectMeta {
-            name: Some(n.into()),
-            labels: Some(labels.clone()),
+            name: Some(pvc_name(&name, n)),
+            namespace: Some(ns.clone()),
+            labels: meta.labels.clone(),
+            owner_references: pvc_owner.clone(),
             ..Default::default()
         },
         spec: Some(PersistentVolumeClaimSpec {
@@ -363,6 +377,17 @@ pub fn desired(
             name: "docker".into(),
             device_path: DOCKER_DEVICE.into(),
         }]);
+    }
+    for (vol, c) in ["home", "data", "docker"].into_iter().zip(&claims) {
+        let claim = c.metadata.name.clone().unwrap_or_default();
+        volumes.push(Volume {
+            name: vol.into(),
+            persistent_volume_claim: Some(PersistentVolumeClaimVolumeSource {
+                claim_name: claim,
+                read_only: None,
+            }),
+            ..Default::default()
+        });
     }
 
     let container = Container {
@@ -431,10 +456,6 @@ pub fn desired(
         hash.clone(),
     )]));
 
-    let reclaim = match cfg.storage_reclaim_policy {
-        ReclaimPolicy::Retain => "Retain",
-        ReclaimPolicy::Delete => "Delete",
-    };
     let statefulset = StatefulSet {
         metadata: meta.clone(),
         spec: Some(StatefulSetSpec {
@@ -445,13 +466,6 @@ pub fn desired(
                 ..Default::default()
             },
             template,
-            volume_claim_templates: Some(claims),
-            persistent_volume_claim_retention_policy: Some(
-                StatefulSetPersistentVolumeClaimRetentionPolicy {
-                    when_deleted: Some(reclaim.into()),
-                    when_scaled: Some("Retain".into()),
-                },
-            ),
             ..Default::default()
         }),
         ..Default::default()
@@ -475,6 +489,7 @@ pub fn desired(
     MachineObjects {
         statefulset,
         service,
+        pvcs: claims,
         hash,
     }
 }
@@ -596,12 +611,28 @@ spec:
         assert_eq!(env_of(&o, "MULTICA_DAEMON_MAX_CONCURRENT_TASKS"), Some("4"));
         assert_eq!(env_of(&o, "MULTICA_GC_COMPLETED_TASK_TTL"), Some("336h"));
 
-        let claims = sts.volume_claim_templates.as_ref().unwrap();
+        let claims = &o.pvcs;
         let names: Vec<_> = claims
             .iter()
             .map(|c| c.metadata.name.clone().unwrap())
             .collect();
-        assert_eq!(names, ["home", "data", "docker"]);
+        assert_eq!(names, ["web-home", "web-data", "web-docker"]);
+        assert!(sts.volume_claim_templates.is_none());
+        // Retain (default): PVCs are not owned by the Machine
+        assert!(claims[0].metadata.owner_references.is_none());
+        let vols = sts
+            .template
+            .spec
+            .as_ref()
+            .unwrap()
+            .volumes
+            .as_ref()
+            .unwrap();
+        let data = vols.iter().find(|v| v.name == "data").unwrap();
+        assert_eq!(
+            data.persistent_volume_claim.as_ref().unwrap().claim_name,
+            "web-data"
+        );
         let docker = claims[2].spec.as_ref().unwrap();
         assert_eq!(docker.volume_mode.as_deref(), Some("Block"));
         assert_eq!(docker.storage_class_name.as_deref(), Some("zvol"));
@@ -610,17 +641,27 @@ spec:
             DOCKER_DEVICE
         );
         assert_eq!(
-            sts.persistent_volume_claim_retention_policy
-                .as_ref()
-                .unwrap()
-                .when_deleted
-                .as_deref(),
-            Some("Retain")
-        );
-        assert_eq!(
             o.statefulset.metadata.owner_references.as_ref().unwrap()[0].kind,
             "Machine"
         );
+    }
+
+    #[test]
+    fn reclaim_delete_makes_machine_own_pvcs() {
+        let cfg = Config::from_vars([
+            ("FLEET_MULTICA_SERVER_URL", "http://multica:8080"),
+            ("FLEET_MACHINE_IMAGES", "img:1"),
+            ("FLEET_STORAGE_RECLAIM_POLICY", "Delete"),
+        ])
+        .unwrap();
+        let o = desired(&machine(""), &profile("image: img:1"), &account("{}"), &cfg);
+        for p in &o.pvcs {
+            assert_eq!(
+                p.metadata.owner_references.as_ref().unwrap()[0].kind,
+                "Machine"
+            );
+            assert_eq!(p.metadata.namespace.as_deref(), Some("fleet-alice"));
+        }
     }
 
     #[test]
@@ -639,9 +680,9 @@ spec:
         );
         let sts = o.statefulset.spec.as_ref().unwrap();
         assert_eq!(sts.replicas, Some(0));
-        assert_eq!(sts.volume_claim_templates.as_ref().unwrap().len(), 2);
+        assert_eq!(o.pvcs.len(), 2);
         assert_eq!(
-            sts.volume_claim_templates.as_ref().unwrap()[1]
+            o.pvcs[1]
                 .spec
                 .as_ref()
                 .unwrap()

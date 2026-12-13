@@ -15,7 +15,7 @@ use api::{
 };
 use futures::StreamExt;
 use k8s_openapi::api::apps::v1::StatefulSet;
-use k8s_openapi::api::core::v1::{Container, Pod, Secret, Service};
+use k8s_openapi::api::core::v1::{Container, PersistentVolumeClaim, Pod, Secret, Service};
 use k8s_openapi::jiff::Timestamp;
 use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams, PostParams};
 use kube::runtime::controller::{Action, Controller};
@@ -325,6 +325,29 @@ async fn agent_drain(ctx: &Ctx, url: &str, token: &str) -> Result<(), String> {
     r.error_for_status().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// Server-side applies the machine's PVCs; failures become the `StorageApplied` condition instead of
+/// stopping the reconcile (the pod keeps its current volumes).
+async fn apply_volumes(ctx: &Ctx, ns: &str, pvcs: &[PersistentVolumeClaim]) -> Condition {
+    let api = Api::<PersistentVolumeClaim>::namespaced(ctx.client.clone(), ns);
+    let mut errors = vec![];
+    for pvc in pvcs {
+        let name = pvc.name_any();
+        if let Err(e) = api.patch(&name, &ssa(), &Patch::Apply(pvc)).await {
+            warn!(pvc = %name, %ns, error = %e, "applying volume failed");
+            errors.push(format!("{name}: {e}"));
+        }
+    }
+    storage_condition(&errors)
+}
+
+fn storage_condition(errors: &[String]) -> Condition {
+    if errors.is_empty() {
+        Condition::new("StorageApplied", true, "Applied", "volumes match the spec")
+    } else {
+        Condition::new("StorageApplied", false, "ApplyFailed", errors.join("; "))
+    }
+}
+
 async fn write_status(ctx: &Ctx, machine: &Machine, status: &MachineStatus) -> Result<(), Error> {
     let body = json!({
         "apiVersion": "fleet.niki-on-github.github.io/v1alpha1",
@@ -438,6 +461,10 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
         .patch(&name, &ssa(), &Patch::Apply(&objs.service))
         .await?;
 
+    // Volumes are applied every round too: growing a PVC needs no restart (the storage class must
+    // allow expansion). Shrinking or changing the class is refused by Kubernetes → condition.
+    let storage = apply_volumes(ctx, &ns, &objs.pvcs).await;
+
     let mut drain_error = None;
     if plan.drain {
         if let Err(e) = agent_drain(ctx, &url, &token).await {
@@ -512,7 +539,7 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
         } else {
             None
         },
-        conditions: vec![ready],
+        conditions: vec![ready, storage],
         observed_generation: machine.meta().generation,
     };
     write_status(ctx, &machine, &status).await?;
@@ -848,6 +875,21 @@ status: {replicas: 1, readyReplicas: 1}
         assert_eq!(cleanup_step(false, true, 2), WaitForPod);
         assert_eq!(cleanup_step(false, false, 2), DeleteRuntimes);
         assert_eq!(cleanup_step(false, false, 0), Done);
+    }
+
+    #[test]
+    fn storage_conditions() {
+        let ok = storage_condition(&[]);
+        assert_eq!(
+            (ok.status.as_str(), ok.reason.as_deref()),
+            ("True", Some("Applied"))
+        );
+        let bad = storage_condition(&["web-data: shrink".into(), "web-home: class".into()]);
+        assert_eq!(bad.status, "False");
+        assert_eq!(
+            bad.message.as_deref(),
+            Some("web-data: shrink; web-home: class")
+        );
     }
 
     #[test]
