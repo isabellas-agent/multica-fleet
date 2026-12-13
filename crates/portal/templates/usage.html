@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Usage · multica-fleet{% endblock %}
+{% block page %}usage{% endblock %}
+{% block nav %}{% include "_nav.html" %}{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Usage</h1>
+    <p>How much of each provider plan is used. Each card is a plugin; the token comes from your
+      token sets on <a href="/tokens">Tokens &amp; API keys</a>.</p>
+  </div>
+</div>
+
+{% if plugins.is_empty() %}
+<section class="card"><div class="card-body"><p class="hint">No usage plugins are configured.</p></div></section>
+{% endif %}
+
+{% for p in plugins %}
+<section class="card">
+  <div class="card-header">
+    <div><h2>{{ p.title }}</h2>{% if !p.description.is_empty() %}<p class="hint">{{ p.description }}</p>{% endif %}</div>
+    <span class="badge {% if p.error.is_empty() %}ok{% else %}idle{% endif %}">{% if p.error.is_empty() %}live{% else %}no data{% endif %}</span>
+  </div>
+  <div class="card-body">
+  {% if !p.error.is_empty() %}
+    <p class="hint">{{ p.error }}</p>
+  {% else %}
+    <table class="machines">
+      <thead><tr><th>Window</th><th>Used</th><th>Resets</th></tr></thead>
+      <tbody>
+      {% for w in p.windows %}
+      <tr>
+        <td>{{ w.label }}</td>
+        <td>{% if let Some(percent) = w.percent %}{{ percent|fmt("{:.1}") }}%
+          <progress class="meter" value="{{ percent }}" max="100"></progress>
+          {% else %}<span class="hint">–</span>{% endif %}</td>
+        <td>{% if w.resets_at.is_empty() %}<span class="hint">–</span>{% else %}<small>{{ w.resets_at }}</small>{% endif %}</td>
+      </tr>
+      {% else %}<tr><td colspan="3" class="empty">No windows configured for this plugin.</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  {% endif %}
+  </div>
+</section>
+{% endfor %}
+{% endblock %}

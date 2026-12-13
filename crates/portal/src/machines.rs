@@ -12,12 +12,16 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Form, Router};
 use futures_util::Stream;
+use k8s_openapi::api::core::v1::PersistentVolumeClaim;
 use kube::api::{DeleteParams, ListParams, Patch, PatchParams};
 use kube::{Api, ResourceExt};
 use serde::Deserialize;
 use serde_json::json;
 
-use api::machine::{APPLY_NOW_ANNOTATION, MachineResources, MachineStorage, UpdateSettings};
+use api::machine::{
+    APPLY_NOW_ANNOTATION, MachineResources, MachineStorage, RELEASED_ANNOTATION, RELEASED_LABEL,
+    UpdateSettings, machine_of_pvc,
+};
 use api::{Account, Machine, MachineSpec, UpdatePolicy};
 
 use crate::account::MANAGER;
@@ -41,6 +45,7 @@ pub fn routes() -> Router<AppState> {
         .route("/machines/{name}/resume", post(resume))
         .route("/machines/{name}/apply-now", post(apply_now))
         .route("/machines/{name}/delete", get(delete_confirm).post(delete))
+        .route("/volumes/{claim}/delete", post(volume_delete))
 }
 
 // ------------------------------------------------------------------ view
@@ -114,6 +119,8 @@ struct ListPage {
     token: String,
     can_create: bool,
     max_machines: u32,
+    /// Volumes of deleted machines that are kept for a while (R4).
+    kept: Vec<Kept>,
 }
 
 /// The session's account, or a redirect to onboarding.
@@ -148,6 +155,97 @@ async fn machines(st: &AppState, a: &Account) -> Result<Vec<Machine>, AppError> 
     Ok(items)
 }
 
+/// A kept volume of a deleted machine.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Kept {
+    pub claim: String,
+    pub machine: String,
+    pub size: String,
+    /// RFC 3339, as recorded by the controller.
+    pub released: String,
+    /// Empty when the volumes are kept forever.
+    pub expires: String,
+    pub expired: bool,
+}
+
+/// How long volumes of deleted machines are kept (account override, else installation default);
+/// `None` = forever.
+fn volume_retention(a: &Account, cfg: &api::Config) -> Option<std::time::Duration> {
+    let d = a
+        .spec
+        .retention
+        .as_ref()
+        .and_then(|r| r.volumes.as_deref())
+        .and_then(api::config::parse_duration)
+        .unwrap_or(cfg.retention_volumes);
+    (!d.is_zero()).then_some(d)
+}
+
+fn rfc3339(d: time::OffsetDateTime) -> String {
+    d.format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_default()
+}
+
+/// Kept volumes: PVCs the controller released on machine deletion.
+async fn kept_volumes(st: &AppState, a: &Account) -> Result<Vec<Kept>, AppError> {
+    let items = match Api::<PersistentVolumeClaim>::namespaced(st.0.kube.clone(), &ns(a))
+        .list(&ListParams::default().labels(&format!("{RELEASED_LABEL}=true")))
+        .await
+    {
+        Ok(l) => l.items,
+        Err(kube::Error::Api(e)) if e.code == 404 => vec![],
+        Err(e) => return Err(AppError::kube(e)),
+    };
+    let retention = volume_retention(a, &st.0.config);
+    let mut out: Vec<Kept> = items
+        .iter()
+        .map(|pvc| {
+            let claim = pvc.name_any();
+            let released = pvc
+                .annotations()
+                .get(RELEASED_ANNOTATION)
+                .cloned()
+                .unwrap_or_default();
+            let t = time::OffsetDateTime::parse(
+                &released,
+                &time::format_description::well_known::Rfc3339,
+            )
+            .ok();
+            let expires = match (t, retention) {
+                (Some(t), Some(d)) => {
+                    let e = t + time::Duration::seconds(d.as_secs() as i64);
+                    rfc3339(e)
+                }
+                _ => String::new(),
+            };
+            let expired = match (t, retention) {
+                (Some(t), Some(d)) => {
+                    t + time::Duration::seconds(d.as_secs() as i64)
+                        <= time::OffsetDateTime::now_utc()
+                }
+                _ => false,
+            };
+            Kept {
+                machine: machine_of_pvc(&claim).unwrap_or_default().to_string(),
+                claim,
+                size: pvc
+                    .spec
+                    .as_ref()
+                    .and_then(|s| s.resources.as_ref())
+                    .and_then(|r| r.requests.as_ref())
+                    .and_then(|r| r.get("storage"))
+                    .map(|q| q.0.clone())
+                    .unwrap_or_default(),
+                released,
+                expires,
+                expired,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| a.claim.cmp(&b.claim));
+    Ok(out)
+}
+
 async fn list(State(st): State<AppState>, User(user): User) -> Result<Response, AppError> {
     let a = match account(&st, &user).await? {
         Ok(a) => a,
@@ -161,6 +259,7 @@ async fn list(State(st): State<AppState>, User(user): User) -> Result<Response, 
         token: user.csrf.clone(),
         can_create: (ms.len() as u32) < max,
         max_machines: max,
+        kept: kept_volumes(&st, &a).await?,
         user,
     })?
     .into_response())
@@ -744,6 +843,44 @@ async fn delete(
         .await
         .map_err(AppError::kube)?;
     audit(&st, &user, "machine.delete", &a, &name, "").await;
+    Ok(Redirect::to("/").into_response())
+}
+
+/// Deletes one kept volume of a deleted machine ("delete now"); the retention sweep would do it
+/// later anyway.
+async fn volume_delete(
+    State(st): State<AppState>,
+    User(user): User,
+    Path(claim): Path<String>,
+    Form(f): Form<CsrfOnly>,
+) -> Result<Response, AppError> {
+    csrf_check(&user, &f.csrf)?;
+    let a = match account(&st, &user).await? {
+        Ok(a) => a,
+        Err(r) => return Ok(r),
+    };
+    if api::machine::machine_of_pvc(&claim).is_none() {
+        return Err(not_found());
+    }
+    let api = Api::<PersistentVolumeClaim>::namespaced(st.0.kube.clone(), &ns(&a));
+    let pvc = api.get_opt(&claim).await.map_err(AppError::kube)?;
+    let Some(_pvc) = pvc.filter(|p| {
+        p.annotations().contains_key(RELEASED_ANNOTATION)
+            && p.labels().get(RELEASED_LABEL).map(String::as_str) == Some("true")
+    }) else {
+        return Err(not_found());
+    };
+    api.delete(&claim, &DeleteParams::default())
+        .await
+        .map_err(AppError::kube)?;
+    st.0.audit
+        .record(crate::audit::Audit::event(
+            &user,
+            "volume.delete",
+            &format!("{}/{claim}", ns(&a)),
+            "",
+        ))
+        .await;
     Ok(Redirect::to("/").into_response())
 }
 

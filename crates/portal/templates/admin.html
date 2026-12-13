@@ -8,6 +8,7 @@
     <h1>Admin</h1>
     <p>All accounts and machines, cluster capacity and the audit log.</p>
   </div>
+  <div class="actions"><a class="button secondary" href="/audit">Audit log</a></div>
 </div>
 
 <div class="stats">
@@ -87,17 +88,5 @@
   </div>
 </section>
 
-<section class="card">
-  <div class="card-header"><h2>Audit log</h2><span class="hint">last 200 events</span></div>
-  <div class="table-wrap">
-  <table class="machines">
-    <thead><tr><th>Time (UTC)</th><th>Who</th><th>Action</th><th>Target</th><th>Detail</th></tr></thead>
-    <tbody>
-    {% for e in events %}
-    <tr><td><small>{{ e.time }}</small></td><td>{{ e.email }}<small class="cell-sub">{{ e.actor }}</small></td><td><code>{{ e.action }}</code></td><td><code>{{ e.target }}</code></td><td>{{ e.detail }}</td></tr>
-    {% else %}<tr><td colspan="5" class="empty">No events (or no FLEET_PORTAL_AUDIT_DIR).</td></tr>{% endfor %}
-    </tbody>
-  </table>
-  </div>
-</section>
+
 {% endblock %}

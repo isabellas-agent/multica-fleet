@@ -7,11 +7,17 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use askama::Template;
+use axum::Router;
+use axum::extract::{Query, State};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
 
-use crate::session::Session;
+use crate::session::{Session, User};
+use crate::{AppError, AppState, page};
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Event {
@@ -121,8 +127,8 @@ impl Audit {
         }
     }
 
-    /// Newest events first, at most `limit` (admin page).
-    pub async fn recent(&self, limit: usize) -> Vec<Event> {
+    /// Newest events first, at most `limit`, optionally filtered (audit page).
+    pub async fn recent_where(&self, limit: usize, keep: impl Fn(&Event) -> bool) -> Vec<Event> {
         let Some(dir) = &self.dir else { return vec![] };
         let Ok(mut rd) = tokio::fs::read_dir(dir).await else {
             return vec![];
@@ -141,7 +147,9 @@ impl Audit {
                 continue;
             };
             for line in text.lines().rev() {
-                if let Ok(ev) = serde_json::from_str::<Event>(line) {
+                if let Ok(ev) = serde_json::from_str::<Event>(line)
+                    && keep(&ev)
+                {
                     out.push(ev);
                     if out.len() >= limit {
                         return out;
@@ -151,6 +159,73 @@ impl Audit {
         }
         out
     }
+
+    /// Newest events first, at most `limit`.
+    pub async fn recent(&self, limit: usize) -> Vec<Event> {
+        self.recent_where(limit, |_| true).await
+    }
+}
+
+/// Case-insensitive `contains`, empty pattern matches everything.
+pub fn matches(value: &str, pattern: &str) -> bool {
+    pattern.is_empty() || value.to_lowercase().contains(&pattern.to_lowercase())
+}
+
+#[derive(Deserialize, Default)]
+pub struct Filter {
+    #[serde(default)]
+    pub action: String,
+    #[serde(default)]
+    pub who: String,
+}
+
+impl Filter {
+    pub fn keep(&self, e: &Event) -> bool {
+        matches(&e.action, &self.action)
+            && (matches(&e.email, &self.who) || matches(&e.actor, &self.who))
+    }
+}
+
+pub fn routes() -> Router<AppState> {
+    Router::new().route("/audit", get(page_handler))
+}
+
+#[derive(Template)]
+#[template(path = "audit.html")]
+struct AuditPage {
+    csrf: Option<String>,
+    user: Session,
+    events: Vec<Event>,
+    action: String,
+    who: String,
+    limit: usize,
+    dir: bool,
+}
+
+/// The audit log on its own page (admins only: it covers every account).
+async fn page_handler(
+    State(st): State<AppState>,
+    User(user): User,
+    Query(q): Query<Filter>,
+) -> Result<Response, AppError> {
+    if !user.admin {
+        return Err(AppError(
+            axum::http::StatusCode::FORBIDDEN,
+            "The audit log is for admins.".into(),
+        ));
+    }
+    const LIMIT: usize = 500;
+    let events = st.0.audit.recent_where(LIMIT, |e| q.keep(e)).await;
+    Ok(page(AuditPage {
+        csrf: Some(user.csrf.clone()),
+        user,
+        events,
+        action: q.action,
+        who: q.who,
+        limit: LIMIT,
+        dir: st.0.config.portal_audit_dir.is_some(),
+    })?
+    .into_response())
 }
 
 #[cfg(test)]
@@ -178,6 +253,18 @@ mod tests {
         assert_eq!(r[1].actor, "kanidm/s1");
         assert_eq!(r[1].time.len(), 20);
         assert_eq!(a.recent(1).await.len(), 1);
+        let f = Filter {
+            action: "TERMINAL".into(),
+            who: "a@x".into(),
+        };
+        let r = a.recent_where(10, |e| f.keep(e)).await;
+        assert_eq!(r.len(), 2);
+        let f = Filter {
+            action: "open".into(),
+            who: String::new(),
+        };
+        assert_eq!(a.recent_where(10, |e| f.keep(e)).await.len(), 1);
+        assert!(matches("Machine.Create", ""));
         let _ = tokio::fs::remove_dir_all(&dir).await;
         assert!(Audit::new(None, Duration::ZERO).recent(5).await.is_empty());
     }

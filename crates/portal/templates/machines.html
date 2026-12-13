@@ -23,4 +23,22 @@
   </table>
   </div>
 </section>
+
+{% if !kept.is_empty() %}
+<section class="card">
+  <div class="card-header"><div><h2>Kept volumes</h2><p class="hint">Volumes of deleted machines. They are deleted automatically when they expire; they never count against your machine limit.</p></div></div>
+  <div class="table-wrap">
+  <table class="machines">
+    <thead><tr><th>Volume</th><th>Machine</th><th>Size</th><th>Deleted</th><th>Expires</th><th></th></tr></thead>
+    <tbody>
+    {% for v in kept %}
+    <tr><td><code>{{ v.claim }}</code></td><td>{{ v.machine }}</td><td>{{ v.size }}</td><td><small>{{ v.released }}</small></td>
+      <td>{% if v.expires.is_empty() %}<span class="hint">kept</span>{% else %}<small{% if v.expired %} class="error"{% endif %}>{{ v.expires }}</small>{% endif %}</td>
+      <td><form method="post" action="/volumes/{{ v.claim }}/delete"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary danger" type="submit">Delete now</button></form></td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endif %}
 {% endblock %}

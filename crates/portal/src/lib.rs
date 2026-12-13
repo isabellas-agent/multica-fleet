@@ -7,12 +7,14 @@ pub mod agent;
 pub mod agents;
 pub mod audit;
 pub mod machines;
+pub mod models;
 pub mod oidc;
 pub mod profiles;
 pub mod providers;
 pub mod secrets;
 pub mod session;
 pub mod terminal;
+pub mod usage;
 
 use std::sync::Arc;
 
@@ -44,6 +46,10 @@ pub struct Portal {
     /// Tests: one fleet-agent URL for every machine.
     pub agent_url_override: Option<String>,
     pub audit: audit::Audit,
+    /// Model picker for agents (`FLEET_PORTAL_MODELS_FILE`, built-in defaults).
+    pub models: models::Catalogue,
+    /// Usage plugins (`FLEET_PORTAL_USAGE_FILE`, built-in defaults).
+    pub usage: Vec<usage::Plugin>,
 }
 
 impl Portal {
@@ -115,6 +121,8 @@ pub fn router(portal: Portal) -> Router {
         .merge(profiles::routes())
         .merge(agents::routes())
         .merge(admin::routes())
+        .merge(audit::routes())
+        .merge(usage::routes())
         .layer(middleware::map_response(security_headers))
         .with_state(AppState(Arc::new(portal)))
 }
@@ -131,6 +139,21 @@ impl IntoResponse for AppError {
 impl AppError {
     pub fn kube(e: kube::Error) -> Self {
         tracing::error!(error = %e, "kubernetes API");
+        // A quota refusal is a user-visible limit, not a broken cluster: say what happened
+        // instead of showing the raw API error (cluster test R4).
+        if let kube::Error::Api(api) = &e
+            && api.code == 403
+            && api.message.contains("exceeded quota")
+        {
+            return AppError(
+                StatusCode::CONFLICT,
+                format!(
+                    "A limit of your account is reached ({}). Delete a machine or ask an admin \
+                     to raise the limit or clean up kept volumes.",
+                    quota_hint(&api.message)
+                ),
+            );
+        }
         AppError(
             StatusCode::SERVICE_UNAVAILABLE,
             "The cluster API is not available right now; please try again.".into(),
@@ -143,6 +166,16 @@ impl From<askama::Error> for AppError {
         tracing::error!(error = %e, "template");
         AppError(StatusCode::INTERNAL_SERVER_ERROR, "template error".into())
     }
+}
+
+/// The quota name and its numbers from "exceeded quota: fleet, requested: …, used: …, limited: …".
+fn quota_hint(message: &str) -> String {
+    let after = message
+        .split("exceeded quota:")
+        .nth(1)
+        .map(str::trim)
+        .unwrap_or(message);
+    after.chars().take(200).collect()
 }
 
 fn page(t: impl Template) -> Result<Html<String>, AppError> {

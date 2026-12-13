@@ -25,6 +25,12 @@ rules:
   - apiGroups: [""]
     resources: [nodes]
     verbs: [get, list]
+  # Kept volumes of deleted machines ("Kept volumes" on the machines page, delete now). The portal
+  # only ever touches PVCs labelled fleet.niki-on-github.github.io/released=true in the caller's
+  # own account namespace; RBAC cannot restrict a cluster role to a label.
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [get, list, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -63,6 +69,14 @@ metadata:
 data:
   providers.yaml: |
     {{- dict "providers" $p.providers | toYaml | nindent 4 }}
+  {{- if $p.models }}
+  models.yaml: |
+    {{- dict "models" $p.models | toYaml | nindent 4 }}
+  {{- end }}
+  {{- if $p.usage }}
+  usage.yaml: |
+    {{- dict "plugins" $p.usage | toYaml | nindent 4 }}
+  {{- end }}
 ---
 {{- /* Session cookie key: generated once, kept on upgrades. Rotating it logs everyone out. */}}
 {{- $sk := printf "%s-session-key" $name }}
@@ -136,6 +150,12 @@ spec:
             - {name: FLEET_PORTAL_LISTEN, value: "0.0.0.0:8080"}
             - {name: FLEET_PORTAL_SESSION_TTL, value: {{ $p.sessionTTL | quote }}}
             - {name: FLEET_PORTAL_OIDC_PROVIDERS_FILE, value: /etc/fleet/providers/providers.yaml}
+            {{- if $p.models }}
+            - {name: FLEET_PORTAL_MODELS_FILE, value: /etc/fleet/providers/models.yaml}
+            {{- end }}
+            {{- if $p.usage }}
+            - {name: FLEET_PORTAL_USAGE_FILE, value: /etc/fleet/providers/usage.yaml}
+            {{- end }}
             - {name: FLEET_PORTAL_SESSION_KEY_FILE, value: /etc/fleet/session-key/key}
             - {name: FLEET_AGENT_KEY_FILE, value: /etc/fleet/agent-key/key}
             {{- if $p.auditLog.enabled }}

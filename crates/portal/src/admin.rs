@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use api::{Account, Machine};
 use k8s_openapi::api::core::v1::Node;
 
-use crate::audit::{Audit, Event};
+use crate::audit::Audit;
 use crate::machines::Row;
 use crate::session::{Session, User};
 use crate::{AppError, AppState, page};
@@ -50,7 +50,6 @@ struct AdminPage {
     user: Session,
     accounts: Vec<AccountRow>,
     machines: Vec<MachineRow>,
-    events: Vec<Event>,
     profiles: Vec<crate::profiles::ProfileRow>,
     nodes: Vec<NodeRow>,
     default_max: u32,
@@ -135,7 +134,6 @@ async fn overview(State(st): State<AppState>, User(user): User) -> Result<Respon
             }
         })
         .collect();
-    let events = st.0.audit.recent(200).await;
     let shared = crate::profiles::shared(&st).await?;
     let nodes = Api::<Node>::all(kube.clone())
         .list(&ListParams::default())
@@ -148,7 +146,6 @@ async fn overview(State(st): State<AppState>, User(user): User) -> Result<Respon
         user,
         accounts: account_rows,
         machines: machine_rows,
-        events,
         profiles: shared
             .iter()
             .map(|p| {

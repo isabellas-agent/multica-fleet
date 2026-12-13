@@ -48,6 +48,8 @@ pub struct RuntimeRow {
     pub status: String,
     pub visibility: String,
     pub shared_with: String,
+    /// Models the provider offers, for the picker next to the model field.
+    pub models: Vec<String>,
 }
 
 pub struct AgentRow {
@@ -58,6 +60,8 @@ pub struct AgentRow {
     pub model: String,
     pub description: String,
     pub profile: String,
+    /// Models of the agent's runtime provider.
+    pub models: Vec<String>,
 }
 
 #[derive(Template)]
@@ -70,6 +74,8 @@ struct AgentsPage {
     runtimes: Vec<RuntimeRow>,
     agents: Vec<AgentRow>,
     env_profiles: Vec<String>,
+    /// Union over all runtimes, for the "new agent" form (the runtime is picked in the same form).
+    model_options: Vec<String>,
     error: Option<String>,
 }
 
@@ -190,7 +196,13 @@ async fn list(
             .ok()
             .and_then(|e| e.get(PROFILE_VAR).cloned())
             .unwrap_or_default();
+        let provider = runtimes
+            .iter()
+            .find(|r| r.id == ag.runtime_id)
+            .map(|r| r.provider.clone())
+            .unwrap_or_default();
         agents.push(AgentRow {
+            models: crate::models::for_provider(&st.0.models, &provider).to_vec(),
             runtime: names.get(&ag.runtime_id).cloned().unwrap_or_default(),
             id: ag.id,
             name: ag.name,
@@ -209,6 +221,8 @@ async fn list(
             .into_keys()
             .collect()
     };
+    let providers: Vec<String> = runtimes.iter().map(|r| r.provider.clone()).collect();
+    let model_options = crate::models::union(&st.0.models, &providers);
     Ok(page(AgentsPage {
         csrf: Some(user.csrf.clone()),
         user,
@@ -221,6 +235,7 @@ async fn list(
             .filter(|r| machines.contains_key(&r.id))
             .map(|r| RuntimeRow {
                 machine: machines.get(&r.id).cloned().unwrap_or_default(),
+                models: crate::models::for_provider(&st.0.models, &r.provider).to_vec(),
                 name: r.custom_name.unwrap_or(r.name),
                 id: r.id,
                 provider: r.provider,
@@ -232,6 +247,7 @@ async fn list(
         ws,
         agents,
         env_profiles,
+        model_options,
         error: q.error,
     })?
     .into_response())
