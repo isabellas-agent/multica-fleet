@@ -3,10 +3,12 @@
 
 pub mod account;
 pub mod agent;
+pub mod audit;
 pub mod machines;
 pub mod oidc;
 pub mod providers;
 pub mod session;
+pub mod terminal;
 
 use std::sync::Arc;
 
@@ -37,6 +39,7 @@ pub struct Portal {
     pub agent_key: Vec<u8>,
     /// Tests: one fleet-agent URL for every machine.
     pub agent_url_override: Option<String>,
+    pub audit: audit::Audit,
 }
 
 impl Portal {
@@ -84,6 +87,24 @@ pub fn router(portal: Portal) -> Router {
         .route("/auth/{provider}/callback", get(auth_callback))
         .route("/static/htmx.min.js", get(htmx))
         .route("/static/htmx-sse.min.js", get(htmx_sse))
+        .route(
+            "/static/xterm.js",
+            get(|| async { asset(XTERM_JS, "text/javascript") }),
+        )
+        .route(
+            "/static/xterm-addon-fit.js",
+            get(|| async { asset(XTERM_FIT, "text/javascript") }),
+        )
+        .route(
+            "/static/xterm.css",
+            get(|| async { asset(XTERM_CSS, "text/css") }),
+        )
+        .route(
+            "/static/terminal.js",
+            get(|| async { asset(TERMINAL_JS, "text/javascript") }),
+        )
+        .route("/machines/{name}/terminal", get(terminal::page_handler))
+        .route("/machines/{name}/terminal/ws", get(terminal::ws_handler))
         .route("/static/portal.css", get(css))
         .merge(machines::routes())
         .layer(middleware::map_response(security_headers))
@@ -262,7 +283,18 @@ async fn account_key(
     account::save(&p.kube, &new, key)
         .await
         .map_err(AppError::kube)?;
-    tracing::info!(account = %name, subject = %user.subject, replaced = existing.is_some(), "multica key saved");
+    p.audit
+        .record(audit::Audit::event(
+            &user,
+            if existing.is_some() {
+                "account.key.replace"
+            } else {
+                "account.create"
+            },
+            &name,
+            "",
+        ))
+        .await;
     let account = p.account_of(&user).await?;
     Ok(account_view(&st, user, account, None, true)?.into_response())
 }
@@ -391,6 +423,14 @@ async fn auth_callback(
         Ok(who) => {
             tracing::info!(provider = %id, subject = %who.subject, admin = who.admin, "login");
             let s = Session::new(&id, &who.subject, &who.email, &who.name, who.admin, cfg.ttl);
+            st.0.audit
+                .record(audit::Audit::event(
+                    &s,
+                    "login",
+                    &id,
+                    if who.admin { "admin" } else { "" },
+                ))
+                .await;
             (session::store(jar, cfg, &s), Redirect::to("/")).into_response()
         }
         Err(oidc::LoginError::Denied(m)) => {
@@ -440,6 +480,10 @@ async fn logout(
 const HTMX: &[u8] = include_bytes!("../static/htmx.min.js");
 const CSS: &[u8] = include_bytes!("../static/portal.css");
 const HTMX_SSE: &[u8] = include_bytes!("../static/htmx-sse.min.js");
+const XTERM_JS: &[u8] = include_bytes!("../static/xterm.js");
+const XTERM_FIT: &[u8] = include_bytes!("../static/xterm-addon-fit.js");
+const XTERM_CSS: &[u8] = include_bytes!("../static/xterm.css");
+const TERMINAL_JS: &[u8] = include_bytes!("../static/terminal.js");
 
 fn asset(body: &'static [u8], ty: &'static str) -> Response {
     (
@@ -466,12 +510,16 @@ async fn css() -> Response {
 
 async fn security_headers(mut r: Response) -> Response {
     let h = r.headers_mut();
-    for (k, v) in [
-        (
+    if !h.contains_key(header::CONTENT_SECURITY_POLICY) {
+        h.insert(
             header::CONTENT_SECURITY_POLICY,
-            "default-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; \
-             base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
-        ),
+            HeaderValue::from_static(
+                "default-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; \
+                 base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+            ),
+        );
+    }
+    for (k, v) in [
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::REFERRER_POLICY, "same-origin"),
     ] {

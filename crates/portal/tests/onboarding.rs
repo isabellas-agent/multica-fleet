@@ -47,6 +47,7 @@ fn app(kube: &str, multica: &str, require_email: bool) -> axum::Router {
         http: reqwest::Client::new(),
         agent_key: b"test-agent-key".to_vec(),
         agent_url_override: None,
+        audit: portal::audit::Audit::new(None, Default::default()),
     })
 }
 

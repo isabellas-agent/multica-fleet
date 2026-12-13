@@ -483,7 +483,7 @@ async fn create(
         .patch(&name, &ssa(), &Patch::Apply(&m))
         .await
         .map_err(AppError::kube)?;
-    tracing::info!(account = %a.name_any(), machine = %name, "machine created");
+    audit(&st, &user, "machine.create", &a, &name, "").await;
     Ok(Redirect::to("/").into_response())
 }
 
@@ -549,6 +549,7 @@ async fn update(
         .patch(&name, &ssa(), &Patch::Apply(&new))
         .await
         .map_err(AppError::kube)?;
+    audit(&st, &user, "machine.update", &a, &name, "").await;
     Ok(Redirect::to("/").into_response())
 }
 
@@ -558,11 +559,30 @@ struct CsrfOnly {
 }
 
 /// Small actions are merge patches: they must not take over the form's fields.
+async fn audit(
+    st: &AppState,
+    user: &Session,
+    action: &str,
+    a: &Account,
+    machine: &str,
+    detail: &str,
+) {
+    st.0.audit
+        .record(crate::audit::Audit::event(
+            user,
+            action,
+            &format!("{}/{machine}", ns(a)),
+            detail,
+        ))
+        .await;
+}
+
 async fn action(
     st: &AppState,
     user: &Session,
     name: &str,
     csrf: &str,
+    what: &str,
     body: serde_json::Value,
 ) -> Result<Response, AppError> {
     csrf_check(user, csrf)?;
@@ -575,6 +595,7 @@ async fn action(
         .patch(name, &PatchParams::default(), &Patch::Merge(&body))
         .await
         .map_err(AppError::kube)?;
+    audit(st, user, what, &a, name, "").await;
     Ok(Redirect::to("/").into_response())
 }
 
@@ -589,6 +610,7 @@ async fn pause(
         &user,
         &name,
         &f.csrf,
+        "machine.pause",
         json!({"spec": {"paused": true}}),
     )
     .await
@@ -605,6 +627,7 @@ async fn resume(
         &user,
         &name,
         &f.csrf,
+        "machine.resume",
         json!({"spec": {"paused": false}}),
     )
     .await
@@ -621,6 +644,7 @@ async fn apply_now(
         &user,
         &name,
         &f.csrf,
+        "machine.apply-now",
         json!({"metadata": {"annotations": {APPLY_NOW_ANNOTATION: "true"}}}),
     )
     .await
@@ -670,7 +694,7 @@ async fn delete(
         .delete(&name, &DeleteParams::default())
         .await
         .map_err(AppError::kube)?;
-    tracing::info!(account = %a.name_any(), machine = %name, "machine deleted");
+    audit(&st, &user, "machine.delete", &a, &name, "").await;
     Ok(Redirect::to("/").into_response())
 }
 
@@ -829,6 +853,8 @@ struct DetailPage {
     disk: Result<Vec<crate::agent::DiskUsage>, String>,
     notice: Option<String>,
     error: Option<String>,
+    shell: bool,
+    logins: Vec<String>,
 }
 
 async fn detail_page(
@@ -866,6 +892,8 @@ async fn detail_page(
     let ms = m.status.clone().unwrap_or_default();
     page(DetailPage {
         csrf: Some(user.csrf.clone()),
+        shell: crate::terminal::shell_allowed(a, &user, &st.0.config),
+        logins: crate::terminal::login_names(&st.0.config),
         user,
         row: row(m, &st.0.config),
         image: ms.image.unwrap_or_default(),
@@ -944,7 +972,12 @@ async fn upload(
     } else {
         st.0.agent_upload(&ns(&a), &name, &path, bytes).await
     };
-    tracing::info!(account = %a.name_any(), machine = %name, %path, ok = result.is_ok(), "file upload");
+    let outcome = if result.is_ok() {
+        path.clone()
+    } else {
+        format!("{path} (failed)")
+    };
+    audit(&st, &user, "machine.upload", &a, &name, &outcome).await;
     let (notice, error) = match result {
         Ok(()) => (Some(format!("Saved ~/{path}.")), None),
         Err(e) => (None, Some(format!("Upload failed: {e}"))),

@@ -45,6 +45,7 @@ fn app_a(kube: &str, agent: Option<String>) -> axum::Router {
         http: reqwest::Client::new(),
         agent_key: b"test-agent-key".to_vec(),
         agent_url_override: agent,
+        audit: portal::audit::Audit::new(None, Default::default()),
     })
 }
 

@@ -28,6 +28,8 @@ pub struct Config {
     /// File with ≥64 random bytes; encrypts and signs the session cookie.
     pub portal_session_key_file: Option<String>,
     pub portal_session_ttl: Duration,
+    /// Directory for the audit log (daily JSONL files); unset = log output only.
+    pub portal_audit_dir: Option<String>,
     // Machines
     pub machine_image: String,
     pub machine_images: Vec<String>,
@@ -146,6 +148,7 @@ impl Config {
             portal_listen: r.string("FLEET_PORTAL_LISTEN", "0.0.0.0:8080"),
             portal_session_key_file: r.opt("FLEET_PORTAL_SESSION_KEY_FILE"),
             portal_session_ttl: r.duration("FLEET_PORTAL_SESSION_TTL", "8h")?,
+            portal_audit_dir: r.opt("FLEET_PORTAL_AUDIT_DIR"),
             machine_images,
             machine_image,
             machine_kata_runtime_classes: r.list(

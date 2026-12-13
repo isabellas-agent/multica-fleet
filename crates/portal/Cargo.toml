@@ -22,7 +22,8 @@ serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
 time = "0.3.55"
-tokio = { workspace = true, features = ["signal", "net", "time"] }
+tokio = { workspace = true, features = ["signal", "net", "time", "fs", "io-util"] }
+tokio-tungstenite = "0.30.0"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 

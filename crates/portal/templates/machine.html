@@ -19,6 +19,13 @@
   {% if !row.pending.is_empty() %}<dt>Pending changes</dt><dd>{% for c in row.pending %}<span class="tag">{{ c }}</span> {% endfor %}</dd>{% endif %}
 </dl>
 
+<h2>Terminal</h2>
+<p class="actions">
+  {% for l in logins %}<a class="button secondary" href="/machines/{{ row.name }}/terminal?mode=login&amp;login={{ l }}">Log in: {{ l }}</a>{% endfor %}
+  {% if shell %}<a class="button" href="/machines/{{ row.name }}/terminal?mode=shell">Shell</a>{% endif %}
+</p>
+<p class="hint">Login terminals run only the CLI's login command{% if !shell %}; shells are not enabled for your account{% endif %}. Sessions close after inactivity and are recorded in the audit log.</p>
+
 <h2>Daemon</h2>
 {% match status %}
 {% when Ok with (s) %}

@@ -58,6 +58,10 @@ async fn main() {
         .await
         .unwrap_or_else(|e| fail(format!("kube client: {e}")));
     let agent_key = config.read_agent_key().unwrap_or_else(|e| fail(e));
+    let audit = portal::audit::Audit::new(
+        config.portal_audit_dir.clone().map(Into::into),
+        config.retention_audit_log,
+    );
     let listen = config.portal_listen.clone();
     let app = router(Portal {
         config,
@@ -68,6 +72,7 @@ async fn main() {
         http: reqwest::Client::new(),
         agent_key,
         agent_url_override: None,
+        audit,
     });
 
     let listener = tokio::net::TcpListener::bind(&listen)

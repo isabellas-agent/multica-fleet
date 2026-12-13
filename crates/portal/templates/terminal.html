@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}{{ label }} · {{ machine }} · multica-fleet{% endblock %}
+{% block nav %}{% include "_nav.html" %}{% endblock %}
+{% block content %}
+<p><a href="/machines/{{ machine }}">← {{ machine }}</a> · <code>{{ label }}</code> · <span id="terminal-state">connected</span></p>
+<link rel="stylesheet" href="/static/xterm.css">
+<div id="terminal" data-ws="{{ ws_path }}"></div>
+<script src="/static/xterm.js" defer></script>
+<script src="/static/xterm-addon-fit.js" defer></script>
+<script src="/static/terminal.js" defer></script>
+{% endblock %}

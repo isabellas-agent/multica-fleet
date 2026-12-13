@@ -30,3 +30,5 @@ button.danger { background: #b3261e; border-color: #b3261e; color: white; }
 .phase-Online { color: #1e7a3a; } .phase-Failed { color: #b3261e; } .phase-Paused { opacity: .7; }
 select { font: inherit; padding: .4rem; }
 pre { overflow: auto; max-height: 24rem; font-size: .85em; }
+#terminal { height: 70vh; background: #000; padding: .25rem; border-radius: .375rem; }
+main:has(#terminal) { max-width: none; }
