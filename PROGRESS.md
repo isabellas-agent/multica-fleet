@@ -1,6 +1,6 @@
 # multica-fleet progress
 
-**Next: S4** · Rules: `AGENTS.md` · Plan: `PLAN-SUMMARY.md` (line refs into `plan/multica-fleet/main.typ`)
+**Next: S5** · Rules: `AGENTS.md` · Plan: `PLAN-SUMMARY.md` (line refs into `plan/multica-fleet/main.typ`)
 
 | Step | What | Status | Notes |
 |------|------|--------|-------|
@@ -8,7 +8,7 @@
 | S1 | P0 spike manifests in `spike/` + `spike/CHECKLIST.md` | done | waiting for a human cluster run |
 | S2 | `crates/api`: CRD types Account, Machine, MachineProfile + `crdgen` bin + tests | done | CRDs generated to `charts/multica-fleet/crds/crds.yaml` (test checks freshness) |
 | S3 | `crates/api`: `FLEET_*` config with defaults + tests | done | `api::Config::from_env`, `parse_duration`, `go_duration` |
-| S4 | `crates/multica-client`: me, runtimes, agents, env (reqwest) + wiremock tests | todo | |
+| S4 | `crates/multica-client`: me, runtimes, agents, env (reqwest) + wiremock tests | done | shapes from Multica v0.15.0 handlers; lists are bare arrays, `X-Workspace-ID` header |
 | S5 | controller: Account reconciler (namespace, RBAC, NetworkPolicy, quota, key Secret copy) | todo | |
 | S6 | controller: Machine → StatefulSet/PVC/Secret builder (pure fns + tests) | todo | |
 | S7 | controller: Machine reconcile loop, phases, pause, finalizer | todo | after spike results |
@@ -22,6 +22,7 @@
 
 - Toolchain: rust 1.99 via nix works in agent runtime (`nix shell nixpkgs#cargo ...`, see AGENTS.md).
 - Verify in P2: daemon `MULTICA_GC_*` take Go durations (`go_duration` emits `336h`).
+- Multica API source: `git clone --depth 1 --branch v0.15.0 --filter=blob:none --sparse https://github.com/multica-ai/multica` + `git sparse-checkout set server/internal/handler server/cmd/server` (routes in `cmd/server/router.go`).
 - Source of the machine image: `https://github.com/niki-on-github/multica-agent-runtime` (MIT),
   clone shallow outside the repo when needed.
 
