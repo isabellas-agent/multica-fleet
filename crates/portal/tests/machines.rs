@@ -483,3 +483,78 @@ async fn profiles_page() {
     assert_eq!(b["spec"]["env"], json!({"FOO": "1"}));
     assert_eq!(applied.len(), 1);
 }
+
+#[tokio::test]
+async fn admin_page() {
+    let mut web = common::machine("web", "Online", false, &[]);
+    web["metadata"]["namespace"] = json!("fleet-alice-1");
+    let k = kube(vec![web]).await;
+    let user = alice();
+    assert_eq!(
+        call(app(&k.uri()), get("/admin", &user)).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(
+            app(&k.uri()),
+            post("/admin/accounts/alice-1", &user, "max_machines=5&shell=on")
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let admin = Session::new(
+        "kanidm",
+        "sub-9",
+        "root@x",
+        "Root",
+        true,
+        Duration::from_secs(600),
+    );
+    let (st, _, body) = call(app(&k.uri()), get("/admin", &admin)).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(
+        body.contains("<code>alice-1</code>") && body.contains("web box"),
+        "{body}"
+    );
+    assert!(body.contains(r#"action="/admin/machines/fleet-alice-1/web/pause""#));
+
+    let (st, _, _) = call(
+        app(&k.uri()),
+        post("/admin/accounts/alice-1", &admin, "max_machines=5&shell=on"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    let (st, _, _) = call(
+        app(&k.uri()),
+        post(
+            "/admin/accounts/alice-1",
+            &admin,
+            "max_machines=lots&shell=on",
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    call(
+        app(&k.uri()),
+        post("/admin/machines/fleet-alice-1/web/pause", &admin, ""),
+    )
+    .await;
+    assert_eq!(
+        call(
+            app(&k.uri()),
+            post("/admin/machines/kube-system/x/delete", &admin, "")
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let applied = common::applied(&k).await;
+    assert_eq!(applied[0].0, format!("PATCH {}/alice-1", common::ACCOUNTS));
+    assert_eq!(
+        applied[0].1,
+        json!({"spec": {"limits": {"maxMachines": 5}, "shell": {"enabled": true}}})
+    );
+    assert_eq!(applied[1].1, json!({"spec": {"paused": true}}));
+    assert_eq!(applied.len(), 2);
+}

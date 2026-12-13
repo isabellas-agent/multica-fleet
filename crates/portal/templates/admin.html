@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Admin · multica-fleet{% endblock %}
+{% block nav %}{% include "_nav.html" %}{% endblock %}
+{% block content %}
+<h1>Admin</h1>
+
+<h2>Accounts</h2>
+<p class="hint">Empty limit = installation default ({{ default_max }}); shell "default" = {% if shell_users %}on{% else %}off{% endif %} for users, admins per installation setting.</p>
+<table class="machines">
+  <thead><tr><th>Account</th><th>Email</th><th>Machines</th><th>State</th><th>Limit · Shell</th></tr></thead>
+  <tbody>
+  {% for a in accounts %}
+  <tr><td><code>{{ a.name }}</code></td><td>{{ a.email }}</td><td>{{ a.machines }}</td><td>{{ a.ready }}</td>
+    <td><form method="post" action="/admin/accounts/{{ a.name }}" class="actions">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <input name="max_machines" value="{{ a.max_machines }}" size="3" inputmode="numeric" placeholder="{{ default_max }}">
+      <select name="shell">{% for v in ["default", "on", "off"] %}<option value="{{ v }}"{% if a.shell == *v %} selected{% endif %}>{{ v }}</option>{% endfor %}</select>
+      <button class="secondary" type="submit">Save</button>
+    </form></td></tr>
+  {% else %}<tr><td colspan="5" class="hint">No accounts.</td></tr>{% endfor %}
+  </tbody>
+</table>
+
+<h2>Machines</h2>
+<table class="machines">
+  <thead><tr><th>Account</th><th>Machine</th><th>Phase</th><th>Node</th><th>Tasks</th><th>Resources</th><th></th></tr></thead>
+  <tbody>
+  {% for m in machines %}
+  <tr><td><code>{{ m.account }}</code></td><td>{{ m.row.display_name }}<br><code>{{ m.row.name }}</code></td>
+    <td><span class="phase phase-{{ m.row.phase }}">{{ m.row.phase }}</span>{% if let Some(p) = m.row.problem %}<br><small class="error">{{ p }}</small>{% endif %}</td>
+    <td>{{ m.row.node }}</td><td>{{ m.row.tasks }}</td><td>{{ m.row.resources }}</td>
+    <td class="actions">
+      <form method="post" action="/admin/machines/{{ m.namespace }}/{{ m.row.name }}/{% if m.row.paused %}resume{% else %}pause{% endif %}"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary" type="submit">{% if m.row.paused %}Resume{% else %}Pause{% endif %}</button></form>
+      <form method="post" action="/admin/machines/{{ m.namespace }}/{{ m.row.name }}/delete"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary danger" type="submit">Delete</button></form>
+    </td></tr>
+  {% else %}<tr><td colspan="7" class="hint">No machines.</td></tr>{% endfor %}
+  </tbody>
+</table>
+
+<h2>Audit log</h2>
+<table class="machines">
+  <thead><tr><th>Time (UTC)</th><th>Who</th><th>Action</th><th>Target</th><th>Detail</th></tr></thead>
+  <tbody>
+  {% for e in events %}
+  <tr><td><small>{{ e.time }}</small></td><td>{{ e.email }}<br><small class="hint">{{ e.actor }}</small></td><td><code>{{ e.action }}</code></td><td><code>{{ e.target }}</code></td><td>{{ e.detail }}</td></tr>
+  {% else %}<tr><td colspan="5" class="hint">No events (or no FLEET_PORTAL_AUDIT_DIR).</td></tr>{% endfor %}
+  </tbody>
+</table>
+{% endblock %}

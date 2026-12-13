@@ -2,6 +2,7 @@
 //! Server-rendered with askama + htmx; writes CRs and Secrets, never pods.
 
 pub mod account;
+pub mod admin;
 pub mod agent;
 pub mod agents;
 pub mod audit;
@@ -113,6 +114,7 @@ pub fn router(portal: Portal) -> Router {
         .merge(secrets::routes())
         .merge(profiles::routes())
         .merge(agents::routes())
+        .merge(admin::routes())
         .layer(middleware::map_response(security_headers))
         .with_state(AppState(Arc::new(portal)))
 }

@@ -54,6 +54,13 @@ pub async fn kube_with(items: Vec<Value>, machines: Vec<Value>) -> MockServer {
         .respond_with(list("MachineList", machines.clone()))
         .mount(&s)
         .await;
+    Mock::given(method("GET"))
+        .and(path(
+            "/apis/fleet.niki-on-github.github.io/v1alpha1/machines",
+        ))
+        .respond_with(list("MachineList", machines.clone()))
+        .mount(&s)
+        .await;
     for m in &machines {
         let name = m["metadata"]["name"].as_str().unwrap().to_string();
         Mock::given(method("GET"))

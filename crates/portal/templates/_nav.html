@@ -5,6 +5,7 @@
   <a href="/tokens">Tokens</a>
   <a href="/env-profiles">Env profiles</a>
   <a href="/account">Account</a>
+  {% if user.admin %}<a href="/admin">Admin</a>{% endif %}
   <span>{{ user.name }}{% if user.admin %} (admin){% endif %}</span>
   <form method="post" action="/logout">
     <input type="hidden" name="csrf" value="{{ user.csrf }}">
