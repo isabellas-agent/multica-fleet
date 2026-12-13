@@ -7,7 +7,7 @@ Two Multica machines for one user, each a 1-replica StatefulSet in a Kata VM wit
 
 - Kata runtime class `kata-qemu` with `privileged_without_host_devices = true` (kata-deploy, k3s option).
 - Storage classes `openebs-zfspv` and `openebs-zfspv-zvol` (block mode). Edit the manifests otherwise.
-- Image tag: `ghcr.io/niki-on-github/multica-agent-runtime:v0.15.0-cpu` (pin a digest if the tag floats).
+- Image: `ghcr.io/isabellas-agent/multica-fleet-machine:main` (public; pin `sha-<short>` from CI for a reproducible run). The entrypoint formats the block volume itself (`FLEET_DOCKER_DEVICE`), so the manifests carry no wrapper command.
 - `MULTICA_SERVER_URL` / `MULTICA_APP_URL` in both manifests match your Multica installation.
 
 ## Apply

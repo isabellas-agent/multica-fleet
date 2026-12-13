@@ -1,6 +1,6 @@
 # multica-fleet progress
 
-**Next: P4** (split it first; see plan) — P3 needs a human cluster run · Rules: `AGENTS.md` · Plan: `PLAN-SUMMARY.md` (line refs into `plan/multica-fleet/main.typ`)
+**Next: P4** (split it first; see plan) — before that: the first cluster run, see `README.md` → "Cluster test" · Rules: `AGENTS.md` · Plan: `PLAN-SUMMARY.md` (line refs into `plan/multica-fleet/main.typ`)
 
 | Step | What | Status | Notes |
 |------|------|--------|-------|
@@ -34,17 +34,24 @@
 | P3h1 | admin page: all accounts (limits, shell on/off), all machines (pause/resume/delete), audit log (L433, L516–526) | done | `portal::admin` (`/admin`, nav link for admins only; every route checks `session.admin`). Account settings = merge patch `spec.limits.maxMachines` / `spec.shell.enabled` (null = default), separate from the portal's SSA fields. Machine actions only in `fleet-*` namespaces. Audit log = last 200 events from `FLEET_PORTAL_AUDIT_DIR`; admin actions audited (`admin.account`, `admin.machine.*`). Admins get no terminal into other accounts (terminal only resolves the admin's own account) |
 | P3h2 | admin: shared profiles (create/edit, admin-only fields), capacity per node | done | `/admin/profiles/new`, `/admin/profiles/{n}/edit|delete` (fleet-system; `api::profile::validate(shared=true)`: any image, runtime class, node selector; Docker needs a Kata class); delete refused (409) while any machine uses the name. Capacity = per Node: machines on it (`status.node`), sum of machine CPU/memory requests (or defaults) vs allocatable. Portal RBAC needs `nodes` list (P3i) |
 | P3i | chart + image: portal Deployment, RBAC (Secrets in fleet-system, CRDs), Service/Ingress, OIDC secrets; `images/portal/Dockerfile`, CI | done | `templates/portal.yaml`: SA; ClusterRole CRDs + `nodes` get/list; Role Secrets in release ns only; providers ConfigMap from `portal.providers`; session key Secret generated once (`lookup`, keep); audit PVC (keep; Recreate strategy); Deployment (read-only rootfs, nonroot, mounts providers/session key/agent key/audit); Service; optional Ingress (host from `portal.url`). Required values: `portal.url`, `portal.providers`. Chart must be installed in `fleet-system` (hardcoded `SYSTEM_NAMESPACE`). Image built locally (68.5 MB distroless); CI matrix builds `multica-fleet-portal` |
-| P4/P5 | policies, ops, migration | later | |
+| S10 | CI red on `main`: machine image build failed with `/licenses/MULTICA-LICENSE: not found`; actions carried the Node.js 20 deprecation | done | `images/machine/.dockerignore` was `*` + `!rootfs/`, so the build context dropped `licenses/` — added `!licenses/` (verified with a scratch `COPY` build). Bumped checkout v7, setup-helm v5, setup-buildx v4, login v4, metadata v6, build-push v7 (node24 majors, no input changes). Run 49135427646: all 5 jobs green, no annotations |
+| S11 | controller: default egress NetworkPolicy for machine pods | done | `machine::desired` → `MachineObjects.egress` (`<machine>-egress`, allow-all egress rule), applied every round in `machine_controller::apply`; the Account namespace is default-deny egress but DNS, so a machine could never reach the Multica server/registries. Per-profile `spec.egress` presets stay P4; test `egress_allows_all_for_the_machine_pods` |
+| S12 | chart + defaults: real image coordinates, `fleet-system` guard | done | values.yaml pulled `ghcr.io/niki-on-github/…:0.1.0` (not published) → `ghcr.io/isabellas-agent/multica-fleet-{controller,portal}` tag `main`; `DEFAULT_MACHINE_IMAGE` → `…-machine:main` (`api/src/config.rs`, lib.rs doc example); `templates/configmap.yaml` fails outside namespace `fleet-system`, CI lints with `-n fleet-system` |
+| S13 | README: proper project README | done | architecture, requirements (Kata, storage classes, Multica key, OIDC), install + values example, first machine, cluster-test checklist, local dev, CI, troubleshooting, layout, licenses. `spike/` manifests now use `ghcr.io/isabellas-agent/multica-fleet-machine:main` + `FLEET_DOCKER_DEVICE` instead of the mkfs wrapper |
+| P4/P5 | policies, ops, migration | later | egress presets (`MachineProfile.spec.egress`), ops runbooks, migration |
 
 ## Resume notes (overwrite each run, ≤10 lines)
 
-- Toolchain: `../rs.sh` = `nix shell nixpkgs#cargo … -c`; helm via `nix shell nixpkgs#kubernetes-helm`.
+- Toolchain: `nix develop -c cargo …` (flake dev shell: cargo, rustfmt, clippy, helm, kubectl, kind, typst).
 - Portal tests use wiremock for the kube API (`crates/portal/tests/common`), Multica, fleet-agent and an OIDC provider; no cluster needed.
+- Images: CI pushes `ghcr.io/isabellas-agent/multica-fleet-{controller,portal,machine}`, tags `main` + `sha-<short>`; `api::config::DEFAULT_MACHINE_IMAGE` = `…-machine:main`.
+- Chart installs only into `fleet-system` (configmap template fails otherwise; `helm lint -n fleet-system`).
 - fleet-agent token = `api::agent_token(key, ns, machine)`; key Secret `<release>-agent-key` (controller + portal).
 - Portal writes Secrets only in fleet-system; controller copies `…/copy=true` ones into `fleet-<acc>` (tokens, env profiles).
+- Machine egress is allow-all (`<machine>-egress`); per-profile presets are P4.
 - Drain assumption to confirm in spike 3a: after `POST /shutdown` the daemon finishes running tasks while the pod is terminating.
-- Nothing ran on a cluster yet: spike (`spike/CHECKLIST.md`) and a first install of chart + portal are the next human steps.
-- Source of the machine image: `https://github.com/niki-on-github/multica-agent-runtime` (MIT), clone shallow outside the repo when needed.
+- Nothing ran on a cluster yet: `README.md` → "Cluster test" and `spike/CHECKLIST.md` are the human steps.
+- Source of the machine image: `https://github.com/niki-on-github/multica-agent-runtime` (MIT).
 
 ## Spike results (filled in by a human)
 

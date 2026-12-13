@@ -34,22 +34,11 @@ spec:
         fsGroupChangePolicy: OnRootMismatch
       containers:
         - name: machine
-          image: ghcr.io/niki-on-github/multica-agent-runtime:v0.15.0-cpu
-          # The published image cannot format a block device yet: format /dev/docker-disk (ext4) on first
-          # use, mount it at /data/docker, then run the normal entrypoint. Moves into the image in P2.
-          command: ["/bin/bash", "-c"]
-          args:
-            - |
-              set -euo pipefail
-              dev=/dev/docker-disk
-              if [ -b "$dev" ]; then
-                blkid "$dev" >/dev/null 2>&1 || mkfs.ext4 -q -L docker "$dev"
-                mkdir -p /data/docker && mount "$dev" /data/docker
-              else
-                echo "spike: $dev missing, Docker data stays on /data" >&2
-              fi
-              exec /usr/bin/tini -g -- /usr/local/bin/entrypoint.sh daemon
+          # Built by this repository's CI (.github/workflows/ci.yml); `main` = latest main build.
+          image: ghcr.io/isabellas-agent/multica-fleet-machine:main
           env:
+            # the entrypoint formats the block volume (ext4) and mounts it at /data/docker
+            - {name: FLEET_DOCKER_DEVICE, value: /dev/docker-disk}
             - {name: DIND_MODE, value: rootful}
             - {name: AGENT_SANDBOX, value: required}
             - {name: MULTICA_SERVER_URL, value: "http://multica-backend.multica.svc.cluster.local:8080"}

@@ -1,12 +1,252 @@
 # multica-fleet
 
-Per-user Multica machines on Kubernetes: every Multica machine is one permanently running pod (stock
-`multica daemon`, CLIs, Docker and Nix in a Kata VM) that its owner manages in a web portal.
+Per-user [Multica](https://github.com/multica-ai/multica) machines on Kubernetes.
 
-- Plan: `plan/multica-fleet/` (PDF + Typst source), summary in `PLAN-SUMMARY.md`
-- Progress: `PROGRESS.md`
-- Crates: `crates/api` (CRDs, config), `crates/multica-client`, `crates/controller`, `crates/portal`,
-  `crates/fleet-agent`
-- Dev shell: `nix develop`
+One Multica *machine* is one permanently running pod: the stock `multica daemon` with the agent CLIs
+(Claude Code, Codex, OpenCode 2, Pi, Oh My Pi), a rootful Docker engine and Nix inside a Kata VM, plus
+`fleet-agent` for terminal, health and disk. Users get their own machines and manage them in a web
+portal (OIDC login, their own Multica key): create/edit/pause/delete, profiles, API tokens, env
+profiles, agents, terminal. multica-fleet never speaks the daemon protocol — it manages pods, volumes,
+logins and settings.
 
-Built on [Multica](https://github.com/multica-ai/multica).
+Built on top of the `multica-agent-runtime` image (MIT) by niki-on-github.
+
+- Plan: `plan/multica-fleet/main.typ` (Typst) + `plan/multica-fleet/multica-fleet-plan.pdf`, condensed in
+  `PLAN-SUMMARY.md`
+- Progress / step log: `PROGRESS.md`
+- Repository rules for agents: `AGENTS.md`
+
+## How it works
+
+| Component | Runs as | Role |
+|---|---|---|
+| **portal** (`crates/portal`) | Deployment in `fleet-system` | OIDC login, links a user to their Multica key, all UI (machines, profiles, tokens, env profiles, agents, admin, terminal, audit). Writes CRs and Secrets, never pods. |
+| **controller** (`crates/controller`) | Deployment in `fleet-system` | Reconciles `Account` (namespace, ServiceAccount, NetworkPolicies, quota, key Secret copy) and `Machine` (PVCs, Service, egress policy, StatefulSet, token Secret, status, drain/update, deletion). Validates `MachineProfile`. |
+| **machine** (`images/machine`) | StatefulSet, 1 replica | Multica daemon with a user key in a Kata VM: CLIs, rootful or rootless Docker, Nix, Chrome/Playwright, `fleet-agent`. |
+| **fleet-agent** (`crates/fleet-agent`) | process inside the machine pod | Bearer-token HTTP on `:8443`: `GET /healthz`, `/v1/status` (daemon `/health`), `/v1/disk`, `POST /v1/drain`, `GET /v1/terminal` (WebSocket PTY), `PUT /v1/files`. |
+
+API group `fleet.niki-on-github.github.io/v1alpha1`:
+
+| Kind | Scope | What it is |
+|---|---|---|
+| `Account` (`fa`) | cluster | one per login identity (`issuer`+`subject`) and Multica user; owns the namespace `fleet-<account>`, quota, NetworkPolicies and the copy of the key Secret |
+| `Machine` (`fm`) | namespaced (`fleet-<account>`) | one machine: display name, profile, CLIs, tasks, resources, storage, `envFrom`, paused, update policy |
+| `MachineProfile` | namespaced (own `fleet-<account>`, shared in `fleet-system`) | image, runtime class, Docker/sandbox mode, env, files, node selector, tolerations, egress |
+
+Machine phases: `Pending`, `Starting`, `Online`, `UpdatePending`, `Draining`, `Restarting`, `Paused`,
+`Failed` — see `kubectl get machines -A` and `status.conditions`.
+
+Isolation and storage:
+
+- Namespace per account `fleet-<account>`; default-deny ingress+egress, ingress only from `fleet-system`,
+  DNS allowed. Each machine additionally gets an allow-all **egress** policy (it has to reach the Multica
+  server, registries and the internet); per-profile egress presets are P4.
+- Volumes per machine, owned by the controller (not by the StatefulSet, so they can grow):
+  `<machine>-home` → `/home/agent`, `<machine>-data` → `/data`, `<machine>-docker` (block mode) →
+  `/dev/docker-disk`, formatted ext4 and mounted at `/data/docker` by the entrypoint when
+  `FLEET_DOCKER_DEVICE` is set.
+- Updates drain through fleet-agent (`POST /shutdown` on the daemon) and respect the machine's update
+  policy (`whenIdle` — default — or `now`); `FLEET_MACHINE_MAX_PARALLEL_UPDATES` limits concurrent
+  restarts. Deletion drains, stops the pod, then deletes the machine's runtimes through the Multica API
+  (agents still bound → condition `Deleting/AgentsBound`, retried).
+
+## Requirements
+
+### Cluster
+
+- Kubernetes with CRDs, server-side apply and NetworkPolicy. The crate types are built against 1.33
+  (`k8s-openapi` feature `v1_33`).
+- **Kata Containers** as runtime class `kata-qemu` on the worker nodes (`privileged_without_host_devices
+  = true`, e.g. kata-deploy). Machines are privileged containers and are only safe inside that VM.
+  Different class names are possible per profile; `FLEET_MACHINE_KATA_RUNTIME_CLASSES` lists the ones
+  treated as Kata.
+- A storage class for `home`/`data` (`ReadWriteOnce`, supports volume expansion) and a **block-mode**
+  class for `docker` (`volumeMode: Block`). Defaults: cluster default / none — set
+  `storage.storageClassName` and `storage.dockerStorageClassName`.
+- ~1 CPU / 4 GiB per idle machine (requests) plus up to 8 CPU / 16 GiB (limits) by default; 155 GiB of
+  volumes per machine (5 + 100 + 50 GiB, configurable).
+- An ingress controller only if you enable `portal.ingress`.
+
+### Multica
+
+- A reachable Multica installation (server `http://…:8080`, the app URL) and one **personal access key**
+  per user, which the user pastes into the portal. The portal checks with `GET /api/me` that the key
+  belongs to the same email as the login (`portal.requireEmailMatch`).
+- The machine image pins the Multica backend version it ships (`v0.15.0`); keep the server compatible.
+
+### OIDC
+
+At least one provider (Kanidm, Entra ID, Keycloak, …) with groups for access/admin. Redirect URI per
+provider: `<portal.url>/auth/<provider-id>/callback`. The client secret lives in a Secret in
+`fleet-system` and is read at portal startup (`portal.providers[].clientSecretRef`).
+
+### Images
+
+CI (`.github/workflows/ci.yml`) builds and pushes three public images to GHCR on every push to `main`,
+tagged `main` and `sha-<short>`:
+
+| Image | Contents |
+|---|---|
+| `ghcr.io/isabellas-agent/multica-fleet-controller:main` | distroless controller |
+| `ghcr.io/isabellas-agent/multica-fleet-portal:main` | distroless portal (templates/static compiled in) |
+| `ghcr.io/isabellas-agent/multica-fleet-machine:main` | Ubuntu 26.04 machine: Multica `v0.15.0`, CLIs, Docker, Nix, Chrome/Playwright, `fleet-agent` |
+
+Pin `sha-<short>` instead of `main` for a reproducible install (`controller.image.tag`,
+`portal.image.tag`, `machine.image`).
+
+## Install
+
+The chart **must** be installed in namespace `fleet-system` (the controller and portal use it for
+`Account`s, key Secrets, OIDC secrets and shared profiles); it refuses any other namespace. It ships the
+CRDs (`charts/multica-fleet/crds/`), the controller, the portal and generated-once Secrets (agent key,
+session key — kept across upgrades).
+
+```sh
+kubectl create namespace fleet-system
+```
+
+1. OIDC client secret (name/key as referenced from `portal.providers`):
+
+   ```sh
+   kubectl -n fleet-system create secret generic portal-oidc-kanidm \
+     --from-literal=client-secret='<oidc client secret>'
+   ```
+
+2. Values. Minimum for a working install:
+
+   ```yaml
+   # my-values.yaml
+   multica:
+     serverUrl: http://multica-backend.multica.svc:8080   # required
+     appUrl: https://multica.example.com                  # shown to users, optional
+   portal:
+     url: https://fleet.example                           # required, public base URL
+     providers:
+       - id: kanidm
+         displayName: Kanidm
+         issuer: https://id.example/oauth2/openid/multica-fleet
+         clientID: multica-fleet
+         clientSecretRef: {name: portal-oidc-kanidm, key: client-secret}
+         scopes: [openid, profile, email, groups]
+         claims: {subject: sub, email: email, name: preferred_username, groups: groups}
+         access: {anyGroup: ["apps@id.example"]}         # who may log in (empty = everyone)
+         admins: {anyGroup: ["admins@id.example"]}       # who is an admin
+     ingress: {enabled: true, tlsSecretName: fleet-tls}   # or expose the Service yourself
+   machine:
+     images: []                                          # extra images users may pick in profiles
+   storage:
+     storageClassName: <rwo class>
+     dockerStorageClassName: <block-mode class>
+   shell:
+     users: true            # allow users their own terminal (admins always may)
+   ```
+
+   Every value maps to a `FLEET_*` variable of the ConfigMap `<release>-config`; `extraConfig` adds or
+   overrides any `FLEET_*` variable. Full list, defaults and comments: `charts/multica-fleet/values.yaml`
+   and `crates/api/src/config.rs`. `charts/multica-fleet/ci-values.yaml` is the minimal set CI lints.
+
+3. Install and watch:
+
+   ```sh
+   helm install fleet charts/multica-fleet -n fleet-system -f my-values.yaml
+   kubectl -n fleet-system rollout status deploy/fleet-controller deploy/fleet-portal
+   kubectl get crd | grep fleet.niki-on-github
+   ```
+
+4. First use: open `portal.url`, log in, paste your Multica key on `/account`. Then create a
+   `MachineProfile` (`/profiles`, admin: `/admin/profiles/new` for a shared one) and a machine (`/`).
+   Images users may pick: `machine.image` (default `ghcr.io/isabellas-agent/multica-fleet-machine:main`)
+   plus `machine.images` — a user profile's image must be in that allow-list. Shared profiles (in
+   `fleet-system`, admin only) may use any image, runtime class, node selector and tolerations.
+
+5. Check a machine:
+
+   ```sh
+   kubectl get machines -A                     # phase Online, node, tasks
+   kubectl -n fleet-<account> get sts,pod,pvc,netpol
+   kubectl -n fleet-<account> describe machine <name>
+   ```
+
+## Cluster test
+
+The first real cluster run is a human step (no cluster access from agent runtimes). Two checklists:
+
+- **Product install** (after this chart): portal reachable and login works; key paste creates the
+  `Account` and namespace `fleet-<account>` with quota/NetworkPolicy; profile + machine creation gives a
+  pod in `Running` with phase `Online`; runtimes appear in Multica and an agent on them runs a task;
+  terminal (`/machines/<name>/terminal`) and file upload work; restart of the pod keeps the runtime ids
+  (daemon id in `/home/agent`); pause → 0 replicas, resume → back online; update (profile change,
+  `whenIdle`) drains and restarts once idle; `kubectl delete machine` drains, removes the runtimes and
+  keeps the volumes (`storage.reclaimPolicy=Retain`).
+- **P0 spike** (`spike/CHECKLIST.md`) — two machines of one user in a Kata VM with today's image, no
+  CRDs; useful to validate Kata, block storage, drain behaviour and node loss on a new cluster. Record
+  results in `PROGRESS.md` → "Spike results".
+
+## Local development
+
+```sh
+nix develop                 # cargo, rustc, rustfmt, clippy, kubectl, helm, kind, typst
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked          # unit + wiremock tests: no cluster needed
+```
+
+- CRDs are generated: `cargo run -p api --bin crdgen > charts/multica-fleet/crds/crds.yaml`
+  (a test fails when the file is stale).
+- Chart: `helm lint charts/multica-fleet -n fleet-system -f charts/multica-fleet/ci-values.yaml`.
+- Shell scripts: `shellcheck -x -P images/machine/rootfs/usr/local/lib/multica-agent-runtime images/machine/rootfs/usr/local/bin/entrypoint.sh images/machine/rootfs/usr/local/lib/multica-agent-runtime/fleet.sh`.
+- Images, built from the repository root:
+
+  ```sh
+  docker build -f images/controller/Dockerfile -t multica-fleet-controller .
+  docker build -f images/portal/Dockerfile -t multica-fleet-portal .
+  docker build --build-context fleet=. -f images/machine/Dockerfile -t multica-fleet-machine images/machine
+  ```
+  The machine image is heavy (multiplies the CI-built layers) — prefer letting CI build it.
+- Plan PDF: `plan/multica-fleet/build.sh` (typst).
+
+## CI
+
+`.github/workflows/ci.yml` runs on pushes to `main` and on pull requests:
+
+- `rust`: `cargo fmt --check`, `clippy -D warnings`, `cargo test`.
+- `chart-and-scripts`: `helm lint` (namespace `fleet-system`) and `shellcheck`.
+- `images`: matrix build of controller, portal and machine images; pushes to GHCR (`main`, `sha-<short>`)
+  on `main` only.
+
+## Troubleshooting
+
+| Symptom | Cause / fix |
+|---|---|
+| `Machine` condition `WrongNamespace` | `Machine`s belong in `fleet-<account>`, never elsewhere. |
+| `ProfileNotFound` / `ProfileInvalid` | Create the `MachineProfile` (own namespace, or shared in `fleet-system`); a user profile's image must be in `machine.image` + `machine.images`; Docker needs a Kata runtime class (`FLEET_MACHINE_KATA_RUNTIME_CLASSES`). |
+| Pod `Pending` | No node with the runtime class (`kubectl get runtimeclass`), block-mode class missing (`docker` PVC stays `Pending`) or not enough CPU/memory for the requests. |
+| `ImagePullBackOff` | The `main` tag moved or the image was never built: use an existing `sha-<short>`/tag and check `kubectl -n fleet-<account> describe pod <machine>-0`. |
+| `Account` not `Ready` | Controller logs (`kubectl -n fleet-system logs deploy/fleet-controller`); the key Secret must be in `fleet-system`. |
+| Portal login redirects back / `500` after OIDC | Client secret missing in `fleet-system`, wrong redirect URI (`<portal.url>/auth/<id>/callback`), or `portal.url` not the public URL (cookie is `__Host-` when `https`). |
+| Terminal opens but stays blank | `shell` disabled for the account (`Account.spec.shell.enabled`, `shell.users`/`shell.admins`) or the browser origin ≠ `portal.url`. |
+| Machines unreachable from portal/controller | `fleet-<account>` NetworkPolicy ingress is only from `fleet-system`; keep the portal there. |
+| `helm upgrade` loses sessions | It does not: the session key Secret is kept (`helm.sh/resource-policy: keep`). Rotating it logs everyone out. |
+
+## Repository layout
+
+```
+crates/api            CRDs (Account, Machine, MachineProfile), FLEET_* config, token/URL helpers, crdgen
+crates/multica-client Multica API client (me, runtimes, agents, env)
+crates/controller     Account + Machine reconcilers (pure desired-object builders + kube-runtime loops)
+crates/portal         axum + askama + htmx portal (OIDC, machines, profiles, tokens, agents, admin, terminal, audit)
+crates/fleet-agent    in-pod server: health, status, drain, disk, terminal (PTY/WS), file upload
+charts/multica-fleet  Helm chart: CRDs, controller, portal, values
+images/machine        machine image (Dockerfile, rootfs, licenses) — forked from multica-agent-runtime
+images/controller     controller image
+images/portal         portal image
+spike                 P0 cluster spike: two throwaway machines, no CRDs
+plan/multica-fleet    plan (Typst source, PDF)
+```
+
+## License
+
+Repository code is MIT (`LICENSE`). The machine image redistributes the Multica CLI/daemon binary; its
+license (Apache-2.0 with additional conditions) is shipped in the image at
+`/usr/share/doc/multica/LICENSE` and in `images/machine/licenses/MULTICA-LICENSE`. Vendored browser
+assets (htmx, xterm.js) keep their licenses (`crates/portal/static/xterm.LICENSE`).
