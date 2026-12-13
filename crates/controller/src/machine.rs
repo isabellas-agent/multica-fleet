@@ -5,14 +5,16 @@ use std::collections::BTreeMap;
 
 use api::config::{ReclaimPolicy, go_duration};
 use api::{ACCOUNT_LABEL, Account, Config, MACHINE_LABEL, Machine, MachineProfileSpec};
+use k8s_openapi::ByteString;
 use k8s_openapi::api::apps::v1::{
     StatefulSet, StatefulSetPersistentVolumeClaimRetentionPolicy, StatefulSetSpec,
 };
 use k8s_openapi::api::core::v1::{
     ConfigMapVolumeSource, Container, EmptyDirVolumeSource, EnvFromSource, EnvVar,
     PersistentVolumeClaim, PersistentVolumeClaimSpec, PodSecurityContext, PodSpec, PodTemplateSpec,
-    ResourceRequirements, SecretEnvSource, SecurityContext, Service, ServicePort, ServiceSpec,
-    Toleration, Volume, VolumeDevice, VolumeMount, VolumeResourceRequirements,
+    ResourceRequirements, Secret, SecretEnvSource, SecretVolumeSource, SecurityContext, Service,
+    ServicePort, ServiceSpec, Toleration, Volume, VolumeDevice, VolumeMount,
+    VolumeResourceRequirements,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
@@ -28,6 +30,42 @@ pub const FLEET_AGENT_PORT: i32 = 8443;
 pub const DOCKER_DEVICE: &str = "/dev/docker-disk";
 /// Annotation on the pod template with the hash of all inputs (detects pending changes).
 pub const HASH_ANNOTATION: &str = "fleet.niki-on-github.github.io/applied-hash";
+
+/// Directory of the fleet-agent token (`token`) in the machine; see `fleet.sh`.
+pub const FLEET_AGENT_TOKEN_DIR: &str = "/etc/fleet-agent";
+
+/// Secret with the machine's fleet-agent token (key `token`), in the machine's namespace.
+pub fn agent_secret_name(machine: &str) -> String {
+    format!("{machine}-fleet-agent")
+}
+
+/// The token Secret; created once, never rotated by apply (the token is random).
+pub fn agent_token_secret(machine: &Machine, token: &str) -> Secret {
+    let name = machine.name_any();
+    Secret {
+        metadata: ObjectMeta {
+            name: Some(agent_secret_name(&name)),
+            namespace: machine.namespace(),
+            labels: Some(BTreeMap::from([(MACHINE_LABEL.to_string(), name.clone())])),
+            owner_references: machine.controller_owner_ref(&()).map(|o| vec![o]),
+            ..Default::default()
+        },
+        type_: Some("Opaque".into()),
+        data: Some(BTreeMap::from([(
+            "token".to_string(),
+            ByteString(token.as_bytes().to_vec()),
+        )])),
+        ..Default::default()
+    }
+}
+
+/// 32 random bytes from the kernel, hex encoded.
+pub fn new_token() -> std::io::Result<String> {
+    use std::io::Read;
+    let mut b = [0u8; 32];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
 
 pub struct MachineObjects {
     pub statefulset: StatefulSet,
@@ -217,6 +255,12 @@ pub fn desired(
         mount("data", "/data"),
         mount("shm", "/dev/shm"),
         mount("tmp", "/tmp"),
+        VolumeMount {
+            name: "fleet-agent".into(),
+            mount_path: FLEET_AGENT_TOKEN_DIR.into(),
+            read_only: Some(true),
+            ..Default::default()
+        },
     ];
     let mut volumes = vec![
         Volume {
@@ -230,6 +274,15 @@ pub fn desired(
         Volume {
             name: "tmp".into(),
             empty_dir: Some(Default::default()),
+            ..Default::default()
+        },
+        Volume {
+            name: "fleet-agent".into(),
+            secret: Some(SecretVolumeSource {
+                secret_name: Some(agent_secret_name(&name)),
+                default_mode: Some(0o440), // agent user via fsGroup 1000
+                ..Default::default()
+            }),
             ..Default::default()
         },
     ];
@@ -643,6 +696,38 @@ spec:
             .unwrap();
         assert_eq!(m.sub_path.as_deref(), Some("models.json"));
         assert_eq!(m.mount_path, "/home/agent/.pi/agent/models.json");
+    }
+
+    #[test]
+    fn fleet_agent_token() {
+        let m = machine("");
+        let o = desired(&m, &profile("image: img:1"), &account("{}"), &cfg());
+        let pod = o
+            .statefulset
+            .spec
+            .as_ref()
+            .unwrap()
+            .template
+            .spec
+            .as_ref()
+            .unwrap();
+        let vol = pod
+            .volumes
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|v| v.name == "fleet-agent")
+            .unwrap();
+        assert_eq!(
+            vol.secret.as_ref().unwrap().secret_name.as_deref(),
+            Some("web-fleet-agent")
+        );
+        let t = new_token().unwrap();
+        assert_eq!(t.len(), 64);
+        assert_ne!(t, new_token().unwrap());
+        let s = agent_token_secret(&m, &t);
+        assert_eq!(s.metadata.namespace.as_deref(), Some("fleet-alice"));
+        assert_eq!(s.data.unwrap()["token"].0, t.as_bytes());
     }
 
     #[test]
