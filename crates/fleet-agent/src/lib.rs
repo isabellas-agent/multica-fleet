@@ -7,15 +7,22 @@
 //! | `GET /v1/status` | token | daemon `/health` (active tasks, runtimes, CLIs) |
 //! | `POST /v1/drain` | token | daemon `/shutdown`: stop claiming, finish running tasks |
 //! | `GET /v1/disk` | token | size/used/available of the machine's volumes |
+//! | `GET /v1/terminal` | token | WebSocket terminal: shell or allowed login command ([`terminal`]) |
+//! | `PUT /v1/files?path=` | token | upload a file into the home volume ([`files`]) |
 
+pub mod files;
+pub mod terminal;
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{Request, State};
+use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -27,6 +34,14 @@ pub struct AgentState {
     /// Mount points reported by `/v1/disk`.
     pub disk_paths: Vec<String>,
     pub http: reqwest::Client,
+    /// Working directory of terminals, root of uploads.
+    pub home: PathBuf,
+    /// Program of `mode=shell`.
+    pub shell: Vec<String>,
+    /// Login allow-list: name → argv ([`terminal::parse_login_commands`]).
+    pub login_commands: BTreeMap<String, Vec<String>>,
+    /// Terminals close after this long without input.
+    pub idle_timeout: Duration,
 }
 
 impl AgentState {
@@ -40,6 +55,10 @@ impl AgentState {
             daemon_url: daemon_url.trim_end_matches('/').into(),
             disk_paths,
             http,
+            home: PathBuf::from("/home/agent"),
+            shell: vec!["/bin/bash".into(), "-l".into()],
+            login_commands: BTreeMap::new(),
+            idle_timeout: Duration::from_secs(30 * 60),
         }
     }
 }
@@ -49,6 +68,11 @@ pub fn router(state: Arc<AgentState>) -> Router {
         .route("/v1/status", get(status))
         .route("/v1/drain", post(drain))
         .route("/v1/disk", get(disk))
+        .route("/v1/terminal", get(terminal::terminal))
+        .route(
+            "/v1/files",
+            put(files::put_file).layer(DefaultBodyLimit::max(files::MAX_UPLOAD)),
+        )
         .route_layer(middleware::from_fn_with_state(state.clone(), auth));
     Router::new()
         .route("/healthz", get(|| async { "ok" }))

@@ -47,7 +47,7 @@ fleet_select_clis() {
   log "CLIs offered to the daemon: $want"
 }
 
-# fleet-agent (status, drain, disk usage for the portal and controller) next to the daemon, as the
+# fleet-agent (status, drain, disk usage, terminal, file upload for the portal and controller) next to the daemon, as the
 # agent user; restarted when it exits. Needs the machine token in $FLEET_AGENT_TOKEN_FILE.
 fleet_start_agent() {
   : "${FLEET_AGENT_TOKEN_FILE:=/etc/fleet-agent/token}"

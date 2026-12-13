@@ -178,6 +178,12 @@ pub fn desired(
                 .to_string(),
         ),
         env("MULTICA_DAEMON_PORT", DAEMON_PORT.to_string()),
+        // fleet-agent terminal (P2c): login allow-list and idle timeout
+        env("FLEET_LOGIN_COMMANDS", cfg.login_commands.join(",")),
+        env(
+            "FLEET_SHELL_IDLE_TIMEOUT_SECONDS",
+            cfg.shell_idle_timeout.as_secs().to_string(),
+        ),
         env(
             "MULTICA_GC_COMPLETED_TASK_TTL",
             gc(&retention.completed, cfg.retention_task_dirs_completed),
@@ -662,6 +668,11 @@ spec:
         assert_eq!(env_of(&o, "MULTICA_DAEMON_MAX_CONCURRENT_TASKS"), Some("2"));
         assert_eq!(env_of(&o, "MULTICA_GC_COMPLETED_TASK_TTL"), Some("720h")); // clamped to 30d
         assert_eq!(env_of(&o, "MULTICA_GC_ARTIFACT_TTL"), Some("1h"));
+        assert_eq!(
+            env_of(&o, "FLEET_LOGIN_COMMANDS"),
+            Some("claude,codex,pi,omp,gh")
+        );
+        assert_eq!(env_of(&o, "FLEET_SHELL_IDLE_TIMEOUT_SECONDS"), Some("1800"));
     }
 
     #[test]

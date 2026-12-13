@@ -1,0 +1,114 @@
+//! File upload into the home volume (plan: CLI logins L452–470), e.g. Codex or Pi `auth.json`.
+//!
+//! `PUT /v1/files?path=<path relative to the home>` with the raw file as body (at most
+//! [`MAX_UPLOAD`]). Parent directories are created (mode 0700); the file is written next to its
+//! target and renamed into place, mode 0600, so a CLI never reads half a file.
+
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::{Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::AgentState;
+
+/// Login files are small; this also bounds memory per request.
+pub const MAX_UPLOAD: usize = 1024 * 1024;
+
+/// A path below the home: relative, only normal components (no `..`, no `.`, not empty).
+pub fn safe_relative(path: &str) -> Option<PathBuf> {
+    let p = Path::new(path);
+    let ok = !path.is_empty()
+        && p.components().all(|c| matches!(c, Component::Normal(_)))
+        && !path.ends_with('/');
+    ok.then(|| p.to_path_buf())
+}
+
+#[derive(Deserialize)]
+pub struct FileQuery {
+    pub path: String,
+}
+
+fn error(code: StatusCode, msg: impl Into<String>) -> Response {
+    (code, Json(json!({"error": msg.into()}))).into_response()
+}
+
+pub async fn put_file(
+    State(st): State<Arc<AgentState>>,
+    Query(q): Query<FileQuery>,
+    body: Bytes,
+) -> Response {
+    let Some(rel) = safe_relative(&q.path) else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "path must be relative to the home, without `..`",
+        );
+    };
+    let target = st.home.join(&rel);
+    let len = body.len();
+    let res = tokio::task::spawn_blocking(move || write_atomic(&target, &body)).await;
+    match res {
+        Ok(Ok(())) => {
+            tracing::info!(path = %rel.display(), bytes = len, "file uploaded");
+            (
+                StatusCode::CREATED,
+                Json(json!({"path": rel, "bytes": len})),
+            )
+                .into_response()
+        }
+        Ok(Err(e)) => error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+fn write_atomic(target: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = target.parent().unwrap_or(Path::new("."));
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    let name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = dir.join(format!(".{name}.fleet-upload-{}", std::process::id()));
+    let res = (|| {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, target)
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_paths_below_home() {
+        assert_eq!(
+            safe_relative(".codex/auth.json"),
+            Some(PathBuf::from(".codex/auth.json"))
+        );
+        assert_eq!(safe_relative("a"), Some(PathBuf::from("a")));
+        for bad in ["", "/etc/passwd", "../x", "a/../../x", "./a", "a/"] {
+            assert_eq!(safe_relative(bad), None, "{bad}");
+        }
+    }
+}
