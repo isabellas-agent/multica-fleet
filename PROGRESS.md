@@ -1,6 +1,6 @@
 # multica-fleet progress
 
-**Next: P3g** · Rules: `AGENTS.md` · Plan: `PLAN-SUMMARY.md` (line refs into `plan/multica-fleet/main.typ`)
+**Next: P3h** · Rules: `AGENTS.md` · Plan: `PLAN-SUMMARY.md` (line refs into `plan/multica-fleet/main.typ`)
 
 | Step | What | Status | Notes |
 |------|------|--------|-------|
@@ -30,7 +30,7 @@
 | P3f1 | controller: copy account Secrets labelled for copying from fleet-system into `fleet-<user>` (tokens, env profiles; stale copies removed); mount `env-profiles` at `/etc/multica-agent-runtime/profiles` | done | Source in fleet-system: labels `…/account=<acc>`, `…/copy=true`, annotation `…/copy-as=<name>` → copy `<name>` (labels `…/copied=true`, owner Account); reserved: `multica-key`, `*-fleet-agent`; copies without source deleted. Account controller now watches fleet-system Secrets with the account label (key changes too, no 10 min wait). Machines mount Secret `env-profiles` (optional, mode 0440) at the image's `AGENT_PROFILES_DIR` — declarative profile files `<name>.json` = `{"description","vars":{},"mcp":{}}` |
 | P3f2 | portal: tokens/API keys page (Secrets → machine `envFrom` choice), env profiles page (vars + MCP JSON) (L385–391, L452–470) | done | `portal::secrets`. Token set `<n>` = Secret `tok-<acc>-<n>` in fleet-system (copy as `token-<n>`), values write-only (bare `KEY` line keeps value), `MULTICA_*`/`FLEET_*`/HOME/PATH/… refused; machine form checkboxes `token:<n>` → `spec.envFrom` (restart via the update policy). Env profiles = one Secret `envp-<acc>` (copy as `env-profiles`), key `<name>.json` = `{description, vars, mcp}`; deleting the last profile deletes the Secret. Pages `/tokens`, `/env-profiles` (nav), audit `token.save/delete`, `env-profile.save/delete` |
 | P3f3 | portal: profiles page (own CRUD with validation, shared read-only) | done | `portal::profiles` (`/profiles`, nav). Form: image (from `FLEET_MACHINE_IMAGES`), docker, sandbox, env (`KEY=value`, `MULTICA_*` etc. refused); other fields kept; validation moved to `api::profile::{validate, runtime_class}` (controller wraps it). Delete refused (409) while a machine uses the profile |
-| P3g | agents page through the Multica API (create/edit, env profile, runtime sharing) (L430–431, L840–849) | todo | |
+| P3g | agents page through the Multica API (create/edit, env profile, runtime sharing) (L430–431, L840–849) | done | `portal::agents` (`/agents?ws=`, nav). Key read from the account's key Secret in fleet-system. Only runtimes in the account's `Machine.status.runtimes` and agents on them are shown/changed (checked server-side before every write). Env profile = `AGENT_ENV_PROFILE` in custom env (other vars kept). Sharing: visibility private/public + `shared_with` member ids (free text; no member picker — Multica members API not in the plan list). Errors come back as `?error=` on redirect |
 | P3h | admin page: all accounts/machines, limits, shell per account, shared profiles, capacity, audit log (L433, L516–526) | todo | |
 | P3i | chart + image: portal Deployment, RBAC (Secrets in fleet-system, CRDs), Service/Ingress, OIDC secrets; `images/portal/Dockerfile`, CI | todo | |
 | P4/P5 | policies, ops, migration | later | |

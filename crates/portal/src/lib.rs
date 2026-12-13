@@ -3,6 +3,7 @@
 
 pub mod account;
 pub mod agent;
+pub mod agents;
 pub mod audit;
 pub mod machines;
 pub mod oidc;
@@ -111,6 +112,7 @@ pub fn router(portal: Portal) -> Router {
         .merge(machines::routes())
         .merge(secrets::routes())
         .merge(profiles::routes())
+        .merge(agents::routes())
         .layer(middleware::map_response(security_headers))
         .with_state(AppState(Arc::new(portal)))
 }
