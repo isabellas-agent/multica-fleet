@@ -16,6 +16,7 @@ use api::{
 use futures::StreamExt;
 use k8s_openapi::api::apps::v1::StatefulSet;
 use k8s_openapi::api::core::v1::{Container, PersistentVolumeClaim, Pod, Secret, Service};
+use k8s_openapi::api::networking::v1::NetworkPolicy;
 use k8s_openapi::jiff::Timestamp;
 use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams, PostParams};
 use kube::runtime::controller::{Action, Controller};
@@ -28,7 +29,7 @@ use tracing::{info, warn};
 use crate::Ctx;
 use crate::account::{KEY_SECRET, MANAGER};
 use crate::machine::{
-    HASH_ANNOTATION, agent_secret_name, agent_token_secret, desired, validate_profile,
+    HASH_ANNOTATION, agent_secret_name, agent_token_secret, desired, egress_name, validate_profile,
 };
 use crate::machine_state::{Observed, Plan, Wanted, decide};
 
@@ -473,6 +474,12 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
     // The Service never restarts anything: keep it current every round.
     Api::<Service>::namespaced(ctx.client.clone(), &ns)
         .patch(&name, &ssa(), &Patch::Apply(&objs.service))
+        .await?;
+
+    // Egress is part of the network policy of the namespace, not of the pod template: apply it every
+    // round so an existing machine gets it without a restart.
+    Api::<NetworkPolicy>::namespaced(ctx.client.clone(), &ns)
+        .patch(&egress_name(&name), &ssa(), &Patch::Apply(&objs.egress))
         .await?;
 
     // Volumes are applied every round too: growing a PVC needs no restart (the storage class must

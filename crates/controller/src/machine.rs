@@ -14,6 +14,7 @@ use k8s_openapi::api::core::v1::{
     SecretVolumeSource, SecurityContext, Service, ServicePort, ServiceSpec, Toleration, Volume,
     VolumeDevice, VolumeMount, VolumeResourceRequirements,
 };
+use k8s_openapi::api::networking::v1::{NetworkPolicy, NetworkPolicyEgressRule, NetworkPolicySpec};
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
 use kube::{Resource, ResourceExt};
@@ -65,6 +66,9 @@ pub struct MachineObjects {
     pub pvcs: Vec<PersistentVolumeClaim>,
     /// Hash of the pod template; differs from the running one → restart needed.
     pub hash: String,
+    /// `<machine>-egress`: the account namespace denies everything but DNS, so the machine needs its
+    /// own allow rule (see [`desired`]). Applied every round, like the Service; restarts nothing.
+    pub egress: NetworkPolicy,
 }
 
 /// Checks a profile before machines use it. `shared` = profile in `fleet-system` (written by admins).
@@ -91,6 +95,11 @@ fn env(name: &str, value: impl Into<String>) -> EnvVar {
 /// Name of a machine volume (`home`, `data`, `docker`).
 pub fn pvc_name(machine: &str, volume: &str) -> String {
     format!("{machine}-{volume}")
+}
+
+/// Name of the machine's egress policy.
+pub fn egress_name(machine: &str) -> String {
+    format!("{machine}-egress")
 }
 
 fn q(s: &str) -> Quantity {
@@ -442,6 +451,31 @@ pub fn desired(
         hash.clone(),
     )]));
 
+    // ---- egress
+    // `Account` installs default-deny (Ingress+Egress) plus DNS in the user namespace; a machine
+    // alone would never reach the Multica server, registries or the internet. Give it an explicit
+    // allow-all egress policy: the account's default-deny ingress still keeps other accounts out,
+    // and per-profile egress presets (`MachineProfile.spec.egress`) narrow this later (P4).
+    let egress = NetworkPolicy {
+        metadata: ObjectMeta {
+            name: Some(egress_name(&name)),
+            namespace: Some(ns.clone()),
+            labels: meta.labels.clone(),
+            owner_references: machine.controller_owner_ref(&()).map(|o| vec![o]),
+            ..Default::default()
+        },
+        spec: Some(NetworkPolicySpec {
+            pod_selector: Some(LabelSelector {
+                match_labels: Some(labels.clone()),
+                ..Default::default()
+            }),
+            policy_types: Some(vec!["Egress".into()]),
+            // A rule without `to`/`ports` allows all egress.
+            egress: Some(vec![NetworkPolicyEgressRule::default()]),
+            ..Default::default()
+        }),
+    };
+
     let statefulset = StatefulSet {
         metadata: meta.clone(),
         spec: Some(StatefulSetSpec {
@@ -475,6 +509,7 @@ pub fn desired(
     MachineObjects {
         statefulset,
         service,
+        egress,
         pvcs: claims,
         hash,
     }
@@ -630,6 +665,45 @@ spec:
             o.statefulset.metadata.owner_references.as_ref().unwrap()[0].kind,
             "Machine"
         );
+    }
+
+    #[test]
+    fn egress_allows_all_for_the_machine_pods() {
+        // Account namespaces deny all egress but DNS; without this rule the daemon never reaches the
+        // Multica server and the machine never comes online.
+        let o = desired(
+            &machine(""),
+            &profile("image: img:1"),
+            &account("{}"),
+            &cfg(),
+        );
+        let np = &o.egress;
+        assert_eq!(np.metadata.name.as_deref(), Some("web-egress"));
+        assert_eq!(np.metadata.namespace.as_deref(), Some("fleet-alice"));
+        assert_eq!(
+            np.metadata.owner_references.as_ref().unwrap()[0].kind,
+            "Machine"
+        );
+        let spec = np.spec.as_ref().unwrap();
+        assert_eq!(
+            spec.policy_types.as_deref(),
+            Some(&["Egress".to_string()][..])
+        );
+        let selector = spec
+            .pod_selector
+            .as_ref()
+            .unwrap()
+            .match_labels
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            selector.get("fleet.niki-on-github.github.io/machine"),
+            Some(&"web".to_string())
+        );
+        // A rule without `to`/`ports` allows every egress destination.
+        let rules = spec.egress.as_ref().unwrap();
+        assert_eq!(rules.len(), 1);
+        assert!(rules[0].to.is_none() && rules[0].ports.is_none());
     }
 
     #[test]
