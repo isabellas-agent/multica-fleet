@@ -10,3 +10,11 @@ main { max-width: 60rem; margin: 0 auto; padding: 1.5rem; }
 .button, button { display: inline-block; padding: .5rem 1rem; border-radius: .375rem; border: 1px solid var(--accent);
   background: var(--accent); color: white; text-decoration: none; cursor: pointer; font: inherit; }
 .error { color: #b3261e; }
+.ok { color: #1e7a3a; }
+.hint { opacity: .75; }
+.stack { display: grid; gap: .75rem; max-width: 28rem; }
+.stack label { display: grid; gap: .25rem; }
+input { font: inherit; padding: .45rem .6rem; border-radius: .375rem; border: 1px solid color-mix(in srgb, currentColor 30%, transparent); background: transparent; color: inherit; }
+header nav a { color: inherit; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: .25rem 1rem; }
+dd { margin: 0; }

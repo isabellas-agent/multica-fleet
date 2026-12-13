@@ -1,0 +1,9 @@
+<nav>
+  <a href="/">Machines</a>
+  <a href="/account">Account</a>
+  <span>{{ user.name }}{% if user.admin %} (admin){% endif %}</span>
+  <form method="post" action="/logout">
+    <input type="hidden" name="csrf" value="{{ user.csrf }}">
+    <button type="submit">Log out</button>
+  </form>
+</nav>

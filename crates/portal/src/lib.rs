@@ -1,6 +1,7 @@
 //! multica-fleet portal: OIDC login, Multica key linking, machines UI (plan main.typ L475–535).
 //! Server-rendered with askama + htmx; writes CRs and Secrets, never pods.
 
+pub mod account;
 pub mod oidc;
 pub mod providers;
 pub mod session;
@@ -16,6 +17,7 @@ use axum::routing::{get, post};
 use axum::{Form, middleware};
 use axum_extra::extract::PrivateCookieJar;
 use axum_extra::extract::cookie::{Cookie, Key, SameSite};
+use kube::ResourceExt;
 use serde::Deserialize;
 
 use crate::providers::Provider;
@@ -26,6 +28,28 @@ pub struct Portal {
     pub providers: Vec<Provider>,
     pub cookie: CookieConfig,
     pub oidc: oidc::Oidc,
+    pub kube: kube::Client,
+    /// Shared connection pool for Multica API calls.
+    pub http: reqwest::Client,
+}
+
+impl Portal {
+    pub fn provider(&self, id: &str) -> Option<&Provider> {
+        self.providers.iter().find(|p| p.id == id)
+    }
+
+    /// Issuer of the session's provider = first half of the identity.
+    pub fn issuer(&self, s: &Session) -> &str {
+        self.provider(&s.provider)
+            .map(|p| p.issuer.as_str())
+            .unwrap_or_default()
+    }
+
+    pub async fn account_of(&self, s: &Session) -> Result<Option<api::Account>, AppError> {
+        account::find(&self.kube, self.issuer(s), &s.subject)
+            .await
+            .map_err(AppError::kube)
+    }
 }
 
 #[derive(Clone)]
@@ -49,6 +73,8 @@ pub fn router(portal: Portal) -> Router {
         .route("/", get(home))
         .route("/login", get(login))
         .route("/logout", post(logout))
+        .route("/account", get(account_page))
+        .route("/account/key", post(account_key))
         .route("/auth/{provider}/login", get(auth_login))
         .route("/auth/{provider}/callback", get(auth_callback))
         .route("/static/htmx.min.js", get(htmx))
@@ -63,6 +89,16 @@ pub struct AppError(StatusCode, String);
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         (self.0, self.1).into_response()
+    }
+}
+
+impl AppError {
+    pub fn kube(e: kube::Error) -> Self {
+        tracing::error!(error = %e, "kubernetes API");
+        AppError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The cluster API is not available right now; please try again.".into(),
+        )
     }
 }
 
@@ -92,11 +128,154 @@ struct HomePage {
     user: Session,
 }
 
-async fn home(User(user): User) -> Result<Html<String>, AppError> {
-    page(HomePage {
+async fn home(State(st): State<AppState>, User(user): User) -> Result<Response, AppError> {
+    if st.0.account_of(&user).await?.is_none() {
+        return Ok(Redirect::to("/account").into_response());
+    }
+    Ok(page(HomePage {
         csrf: Some(user.csrf.clone()),
         user,
+    })?
+    .into_response())
+}
+
+#[derive(Template)]
+#[template(path = "account.html")]
+struct AccountPage {
+    csrf: Option<String>,
+    user: Session,
+    account: Option<api::Account>,
+    multica_app_url: Option<String>,
+    require_email_match: bool,
+    error: Option<String>,
+    saved: bool,
+}
+
+async fn account_page(
+    State(st): State<AppState>,
+    User(user): User,
+) -> Result<Html<String>, AppError> {
+    let account = st.0.account_of(&user).await?;
+    account_view(&st, user, account, None, false)
+}
+
+fn account_view(
+    st: &AppState,
+    user: Session,
+    account: Option<api::Account>,
+    error: Option<String>,
+    saved: bool,
+) -> Result<Html<String>, AppError> {
+    page(AccountPage {
+        csrf: Some(user.csrf.clone()),
+        user,
+        account,
+        multica_app_url: st.0.config.multica_app_url.clone(),
+        require_email_match: st.0.config.portal_require_email_match,
+        error,
+        saved,
     })
+}
+
+#[derive(Deserialize)]
+struct KeyForm {
+    csrf: String,
+    key: String,
+}
+
+/// Links a Multica key (onboarding) or replaces it (key rotation).
+async fn account_key(
+    State(st): State<AppState>,
+    User(user): User,
+    Form(f): Form<KeyForm>,
+) -> Result<Response, AppError> {
+    if !user.csrf_ok(&f.csrf) {
+        return Err(AppError(StatusCode::FORBIDDEN, "invalid CSRF token".into()));
+    }
+    let p = &st.0;
+    let existing = p.account_of(&user).await?;
+    let fail = |msg: &str, existing: Option<api::Account>| -> Result<Response, AppError> {
+        Ok((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            account_view(&st, user.clone(), existing, Some(msg.to_string()), false)?,
+        )
+            .into_response())
+    };
+    let key = f.key.trim();
+    if !account::key_looks_valid(key) {
+        return fail(
+            "That does not look like a Multica personal access key.",
+            existing,
+        );
+    }
+    let me =
+        match multica_client::Client::with_http(p.http.clone(), &p.config.multica_server_url, key)
+            .me()
+            .await
+        {
+            Ok(me) => me,
+            Err(e) if matches!(e.status().map(|s| s.as_u16()), Some(401 | 403)) => {
+                return fail("Multica did not accept this key.", existing);
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "multica /api/me");
+                return fail(
+                    "Multica is not reachable right now; please try again.",
+                    existing,
+                );
+            }
+        };
+    if p.config.portal_require_email_match && !account::email_matches(&user.email, &me.email) {
+        return fail(
+            &format!(
+                "This key belongs to the Multica user {}, but you are logged in as {}. Use a key of your own Multica account.",
+                if me.email.is_empty() {
+                    "without an email"
+                } else {
+                    &me.email
+                },
+                if user.email.is_empty() {
+                    "a login without an email"
+                } else {
+                    &user.email
+                },
+            ),
+            existing,
+        );
+    }
+    if let Some(a) = &existing
+        && a.spec.multica.user_id != me.id
+    {
+        return fail(
+            "This key belongs to a different Multica user than the one linked to your account.",
+            existing,
+        );
+    }
+    let name = existing.as_ref().map(|a| a.name_any()).unwrap_or_else(|| {
+        account::account_name(&user.email, &user.name, p.issuer(&user), &user.subject)
+    });
+    if account::linked_elsewhere(&p.kube, &me.id, Some(&name))
+        .await
+        .map_err(AppError::kube)?
+    {
+        return fail(
+            "This Multica user is already linked to another login. Ask an admin if this is wrong.",
+            existing,
+        );
+    }
+    let new = account::NewAccount {
+        name: &name,
+        issuer: p.issuer(&user),
+        subject: &user.subject,
+        email: &user.email,
+        multica_user_id: &me.id,
+    };
+    account::save(&p.kube, &new, key)
+        .await
+        .map_err(AppError::kube)?;
+    tracing::info!(account = %name, subject = %user.subject, replaced = existing.is_some(), "multica key saved");
+    let account = p.account_of(&user).await?;
+    Ok(account_view(&st, user, account, None, true)?.into_response())
 }
 
 async fn login(State(st): State<AppState>) -> Result<Html<String>, AppError> {
@@ -308,4 +487,10 @@ async fn security_headers(mut r: Response) -> Response {
         h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     r
+}
+
+/// A kube client talking to `url` without auth (tests, against a mock API server).
+pub fn test_kube_client(url: &str) -> kube::Client {
+    let cfg = kube::Config::new(url.parse().expect("url"));
+    kube::Client::try_from(cfg).expect("kube client")
 }

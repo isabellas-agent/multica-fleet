@@ -14,6 +14,8 @@ use portal::session::{self, CookieConfig};
 use portal::{Portal, oidc::Oidc, providers, router};
 use serde_json::{Value, json};
 use tower::ServiceExt;
+
+mod common;
 use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -43,6 +45,10 @@ async fn provider() -> MockServer {
 }
 
 fn app(issuer: &str) -> axum::Router {
+    app_k(issuer, "http://127.0.0.1:9")
+}
+
+fn app_k(issuer: &str, kube: &str) -> axum::Router {
     let yaml = format!(
         "providers:
   - id: mock
@@ -66,6 +72,8 @@ fn app(issuer: &str) -> axum::Router {
             "http://portal.test",
             HashMap::from([("mock".to_string(), "secret".to_string())]),
         ),
+        kube: portal::test_kube_client(kube),
+        http: reqwest::Client::new(),
     })
 }
 
@@ -167,7 +175,8 @@ fn claims(s: &MockServer, nonce: &str, groups: &[&str]) -> Value {
 #[tokio::test]
 async fn login_flow_creates_a_session() {
     let s = provider().await;
-    let app = app(&s.uri());
+    let k = common::kube(vec![common::account("alice-1", &s.uri(), "user-1", "u1")]).await;
+    let app = app_k(&s.uri(), &k.uri());
     let (cookie, q) = start(&app).await;
     assert_eq!(q["response_type"], "code");
     assert_eq!(q["client_id"], "fleet");

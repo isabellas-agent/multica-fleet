@@ -54,12 +54,17 @@ async fn main() {
         .await
         .unwrap_or_else(|e| fail(format!("OIDC client secrets: {e}")));
     let oidc = Oidc::new(&url, secrets);
+    let kube = kube::Client::try_default()
+        .await
+        .unwrap_or_else(|e| fail(format!("kube client: {e}")));
     let listen = config.portal_listen.clone();
     let app = router(Portal {
         config,
         providers,
         cookie,
         oidc,
+        kube,
+        http: reqwest::Client::new(),
     });
 
     let listener = tokio::net::TcpListener::bind(&listen)

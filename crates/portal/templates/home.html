@@ -1,13 +1,5 @@
 {% extends "base.html" %}
-{% block nav %}
-<nav>
-  <span>{{ user.name }}{% if user.admin %} (admin){% endif %}</span>
-  <form method="post" action="/logout">
-    <input type="hidden" name="csrf" value="{{ user.csrf }}">
-    <button type="submit">Log out</button>
-  </form>
-</nav>
-{% endblock %}
+{% block nav %}{% include "_nav.html" %}{% endblock %}
 {% block content %}
 <h1>Machines</h1>
 <p>Signed in as {{ user.email }}.</p>
