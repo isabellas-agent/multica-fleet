@@ -103,8 +103,11 @@ run_daemon() {
   fleet_select_clis
   fleet_start_agent
   multica version || true
-  # registers the token and the workspaces it can see in $HOME/.multica
-  multica login --token "$MULTICA_TOKEN"
+  # registers the token and the workspaces it can see in $HOME/.multica; its stdout only holds a
+  # "Run 'multica daemon start'" hint that is wrong here (errors still go to stderr)
+  multica login --token "$MULTICA_TOKEN" >/dev/null
+  log "logged in to ${MULTICA_SERVER_URL:-the default server}; starting the daemon"
+  fleet_daemon_log_to_stdout
   exec multica daemon start --foreground "$@"
 }
 

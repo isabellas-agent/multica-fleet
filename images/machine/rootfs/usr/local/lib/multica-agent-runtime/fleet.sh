@@ -63,3 +63,13 @@ fleet_start_agent() {
     done
   ) &
 }
+
+# Without a terminal on stderr the daemon logs only to $HOME/.multica/daemon.log (rotated) and raw
+# crash output to daemon.err.log; follow both into the container output so `kubectl logs` shows
+# registration, tasks and errors. `tail -F` survives rotation; -n 0 skips lines of earlier runs.
+fleet_daemon_log_to_stdout() {
+  local dir="$HOME/.multica"
+  mkdir -p "$dir"
+  touch "$dir/daemon.log" "$dir/daemon.err.log"
+  tail -q -F -n 0 "$dir/daemon.log" "$dir/daemon.err.log" 2>/dev/null &
+}
