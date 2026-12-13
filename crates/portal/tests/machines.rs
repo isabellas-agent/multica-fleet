@@ -573,3 +573,49 @@ async fn admin_page() {
     assert_eq!(applied[1].1, json!({"spec": {"paused": true}}));
     assert_eq!(applied.len(), 2);
 }
+
+#[tokio::test]
+async fn claude_token_is_saved_and_attached() {
+    let k = kube(vec![common::machine("web", "Paused", true, &[])]).await;
+    let s = alice();
+    // not a Claude token: nothing written
+    let (st, _, body) = call(
+        app(&k.uri()),
+        post("/machines/web/claude-token", &s, "token=ghp_nope"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.contains("not a Claude token"), "{body}");
+    assert!(common::applied(&k).await.is_empty());
+
+    let (st, _, body) = call(
+        app(&k.uri()),
+        post(
+            "/machines/web/claude-token",
+            &s,
+            "token=sk-ant-oat01-abcdef0123456789%0Aabc",
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(body.contains("attached to this machine"), "{body}");
+    let applied = common::applied(&k).await;
+    assert!(
+        applied[0].0.ends_with("/secrets/tok-alice-1-claude"),
+        "{applied:?}"
+    );
+    assert_eq!(
+        applied[0].1["data"]["CLAUDE_CODE_OAUTH_TOKEN"],
+        json!(base64(b"sk-ant-oat01-abcdef0123456789abc"))
+    );
+    assert!(applied[1].0.ends_with("/machines/web"));
+    assert_eq!(
+        applied[1].1["spec"]["envFrom"],
+        json!([{"secretRef": {"name": "token-claude"}}])
+    );
+}
+
+fn base64(b: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(b)
+}

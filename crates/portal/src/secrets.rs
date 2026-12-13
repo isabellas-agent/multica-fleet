@@ -166,7 +166,7 @@ pub fn env_profiles_secret(account: &str, profiles: &BTreeMap<String, Value>) ->
     }
 }
 
-fn secret_strings(s: &Secret) -> BTreeMap<String, String> {
+pub(crate) fn secret_strings(s: &Secret) -> BTreeMap<String, String> {
     s.data
         .clone()
         .unwrap_or_default()
@@ -214,11 +214,11 @@ async fn account(st: &AppState, user: &Session) -> Result<Result<Account, Respon
         .ok_or_else(|| Redirect::to("/account").into_response()))
 }
 
-fn api_(st: &AppState) -> Api<Secret> {
+pub(crate) fn api_(st: &AppState) -> Api<Secret> {
     Api::namespaced(st.0.kube.clone(), SYSTEM_NAMESPACE)
 }
 
-fn ssa() -> PatchParams {
+pub(crate) fn ssa() -> PatchParams {
     PatchParams::apply(MANAGER).force()
 }
 

@@ -3,6 +3,7 @@
 {% block nav %}{% include "_nav.html" %}{% endblock %}
 {% block content %}
 <p><a href="/machines/{{ machine }}">← {{ machine }}</a> · <code>{{ label }}</code> · <span id="terminal-state">connected</span></p>
+{% if label == "claude" %}<p class="hint">This prints a long-lived token and stores nothing. Copy the <code>sk-ant-oat01-…</code> value, then paste it under <a href="/machines/{{ machine }}">{{ machine }} → Claude token</a>; the portal saves it and attaches it to the machine.</p>{% endif %}
 <link rel="stylesheet" href="/static/xterm.css">
 <div id="terminal" data-ws="{{ ws_path }}"></div>
 <script src="/static/xterm.js" defer></script>

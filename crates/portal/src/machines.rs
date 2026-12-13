@@ -36,6 +36,7 @@ pub fn routes() -> Router<AppState> {
             "/machines/{name}/files",
             post(upload).layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024)),
         )
+        .route("/machines/{name}/claude-token", post(claude_token))
         .route("/machines/{name}/pause", post(pause))
         .route("/machines/{name}/resume", post(resume))
         .route("/machines/{name}/apply-now", post(apply_now))
@@ -753,6 +754,29 @@ async fn delete(
 mod tests {
     use super::*;
 
+    #[test]
+    fn claude_tokens() {
+        let t = "sk-ant-oat01-AbC_d-0123456789xyz";
+        assert_eq!(clean_claude_token(t).as_deref(), Some(t));
+        // copied out of a terminal: wrapped, with the export prefix
+        let wrapped = "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-AbC_d-01234\n56789xyz  ";
+        assert_eq!(clean_claude_token(wrapped).as_deref(), Some(t));
+        assert_eq!(clean_claude_token("ghp_123456789012345678901234"), None);
+        assert_eq!(clean_claude_token("sk-ant-oat01-a;rm -rf"), None);
+        assert_eq!(clean_claude_token(""), None);
+    }
+
+    #[test]
+    fn token_set_attached_once() {
+        let spec = MachineSpec::default();
+        let once = with_token_set(&spec, "claude");
+        assert_eq!(once.env_from.len(), 1);
+        assert_eq!(once.env_from[0].secret_ref.name, "token-claude");
+        assert_eq!(with_token_set(&once, "claude"), once);
+        let two = with_token_set(&once, "a-first");
+        assert_eq!(two.env_from[0].secret_ref.name, "token-a-first");
+    }
+
     fn cfg() -> api::Config {
         api::Config::from_vars([("FLEET_MULTICA_SERVER_URL", "http://m")]).unwrap()
     }
@@ -908,6 +932,7 @@ struct DetailPage {
     error: Option<String>,
     shell: bool,
     logins: Vec<String>,
+    claude_login: bool,
 }
 
 async fn detail_page(
@@ -946,6 +971,9 @@ async fn detail_page(
     page(DetailPage {
         csrf: Some(user.csrf.clone()),
         shell: crate::terminal::shell_allowed(a, &user, &st.0.config),
+        claude_login: crate::terminal::login_names(&st.0.config)
+            .iter()
+            .any(|l| l == "claude"),
         logins: crate::terminal::login_names(&st.0.config),
         user,
         row: row(m, &st.0.config),
@@ -974,6 +1002,118 @@ async fn detail(
     };
     let m = get_machine(&st, &a, &name).await?.ok_or_else(not_found)?;
     Ok(detail_page(&st, user, &a, &m, None, None)
+        .await?
+        .into_response())
+}
+
+/// Token set the "Claude token" form writes.
+pub const CLAUDE_TOKEN_SET: &str = "claude";
+/// Variable Claude Code reads a `claude setup-token` token from.
+pub const CLAUDE_TOKEN_VAR: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+
+/// A `claude setup-token` token (`sk-ant-oat01-…`); whitespace from copying out of a terminal
+/// (line wraps) is removed.
+pub fn clean_claude_token(raw: &str) -> Option<String> {
+    let t: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
+    let t = t
+        .strip_prefix(&format!("{CLAUDE_TOKEN_VAR}="))
+        .unwrap_or(&t)
+        .to_string();
+    (t.starts_with("sk-ant-")
+        && (20..=512).contains(&t.len())
+        && t.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+    .then_some(t)
+}
+
+/// Adds a token set to the machine's `envFrom` (kept sorted, no duplicates).
+pub fn with_token_set(spec: &MachineSpec, set: &str) -> MachineSpec {
+    let mut spec = spec.clone();
+    let name = crate::secrets::token_copy_name(set);
+    if !spec.env_from.iter().any(|e| e.secret_ref.name == name) {
+        spec.env_from.push(api::machine::EnvFromSecret {
+            secret_ref: api::LocalRef { name },
+        });
+        spec.env_from
+            .sort_by(|a, b| a.secret_ref.name.cmp(&b.secret_ref.name));
+    }
+    spec
+}
+
+#[derive(Deserialize)]
+struct ClaudeTokenForm {
+    csrf: String,
+    token: String,
+}
+
+/// `claude setup-token` only prints a token: store it as token set `claude`
+/// (`CLAUDE_CODE_OAUTH_TOKEN`) and attach the set to this machine in one step.
+async fn claude_token(
+    State(st): State<AppState>,
+    User(user): User,
+    Path(name): Path<String>,
+    Form(f): Form<ClaudeTokenForm>,
+) -> Result<Response, AppError> {
+    csrf_check(&user, &f.csrf)?;
+    let a = match account(&st, &user).await? {
+        Ok(a) => a,
+        Err(r) => return Ok(r),
+    };
+    let m = get_machine(&st, &a, &name).await?.ok_or_else(not_found)?;
+    let Some(token) = clean_claude_token(&f.token) else {
+        let e = "That is not a Claude token: paste the sk-ant-… value that `claude setup-token` printed.";
+        return Ok((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            detail_page(&st, user, &a, &m, None, Some(e.into())).await?,
+        )
+            .into_response());
+    };
+    let acc = a.name_any();
+    let secret_name = crate::secrets::token_secret_name(&acc, CLAUDE_TOKEN_SET);
+    let mut vars = crate::secrets::api_(&st)
+        .get_opt(&secret_name)
+        .await
+        .map_err(AppError::kube)?
+        .map(|s| crate::secrets::secret_strings(&s))
+        .unwrap_or_default();
+    vars.insert(CLAUDE_TOKEN_VAR.into(), token);
+    let secret = crate::secrets::token_secret(&acc, CLAUDE_TOKEN_SET, &vars);
+    crate::secrets::api_(&st)
+        .patch(&secret_name, &crate::secrets::ssa(), &Patch::Apply(&secret))
+        .await
+        .map_err(AppError::kube)?;
+    st.0.audit
+        .record(crate::audit::Audit::event(
+            &user,
+            "token.save",
+            &format!("{acc}/{CLAUDE_TOKEN_SET}"),
+            CLAUDE_TOKEN_VAR,
+        ))
+        .await;
+    let spec = with_token_set(&m.spec, CLAUDE_TOKEN_SET);
+    let attached = spec != m.spec;
+    if attached {
+        Api::<Machine>::namespaced(st.0.kube.clone(), &ns(&a))
+            .patch(&name, &ssa(), &Patch::Apply(&Machine::new(&name, spec)))
+            .await
+            .map_err(AppError::kube)?;
+        audit(
+            &st,
+            &user,
+            "machine.update",
+            &a,
+            &name,
+            "envFrom token-claude",
+        )
+        .await;
+    }
+    let m = get_machine(&st, &a, &name).await?.ok_or_else(not_found)?;
+    let notice = if attached {
+        "Claude token saved as token set \"claude\" and attached to this machine; it restarts per its update policy (use Apply now to restart at once)."
+    } else {
+        "Claude token updated; the machine uses it after its next restart (pause and resume it to restart now)."
+    };
+    Ok(detail_page(&st, user, &a, &m, Some(notice.into()), None)
         .await?
         .into_response())
 }
