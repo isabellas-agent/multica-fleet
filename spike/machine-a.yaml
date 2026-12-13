@@ -1,0 +1,97 @@
+# P0 spike: one Multica machine = one StatefulSet with 1 replica in a Kata VM.
+# Throw-away manifest (no CRDs). machine-b.yaml is the same with "-a" -> "-b".
+apiVersion: v1
+kind: Service
+metadata:
+  name: spike-a
+  namespace: fleet-spike
+spec:
+  clusterIP: None          # headless, required by the StatefulSet
+  selector: {app: spike-a}
+  ports: [{name: health, port: 19514}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: spike-a
+  namespace: fleet-spike
+spec:
+  replicas: 1
+  serviceName: spike-a
+  podManagementPolicy: OrderedReady
+  selector:
+    matchLabels: {app: spike-a}
+  template:
+    metadata:
+      labels: {app: spike-a}
+    spec:
+      runtimeClassName: kata-qemu
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 7200   # drain: running tasks may finish (FLEET_MACHINE_DRAIN_TIMEOUT)
+      securityContext:
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+      containers:
+        - name: machine
+          image: ghcr.io/niki-on-github/multica-agent-runtime:v0.15.0-cpu
+          # The published image cannot format a block device yet: format /dev/docker-disk (ext4) on first
+          # use, mount it at /data/docker, then run the normal entrypoint. Moves into the image in P2.
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              dev=/dev/docker-disk
+              if [ -b "$dev" ]; then
+                blkid "$dev" >/dev/null 2>&1 || mkfs.ext4 -q -L docker "$dev"
+                mkdir -p /data/docker && mount "$dev" /data/docker
+              else
+                echo "spike: $dev missing, Docker data stays on /data" >&2
+              fi
+              exec /usr/bin/tini -g -- /usr/local/bin/entrypoint.sh daemon
+          env:
+            - {name: DIND_MODE, value: rootful}
+            - {name: AGENT_SANDBOX, value: required}
+            - {name: MULTICA_SERVER_URL, value: "http://multica-backend.multica.svc.cluster.local:8080"}
+            - {name: MULTICA_APP_URL, value: "https://multica.example.com"}
+            # MULTICA_DAEMON_ID deliberately unset: the spike checks that the id persists in /home/agent
+            - {name: MULTICA_DAEMON_DEVICE_NAME, value: spike-a}
+            - {name: MULTICA_AGENT_RUNTIME_NAME, value: "spike · a"}
+            - {name: MULTICA_DAEMON_MAX_CONCURRENT_TASKS, value: "4"}
+            - {name: MULTICA_DAEMON_PORT, value: "19514"}
+          envFrom:
+            # MULTICA_TOKEN (the user's key) + CLI tokens, see secret.example.yaml
+            - secretRef: {name: spike-a}
+          securityContext:
+            privileged: true      # inside the Kata VM only (privileged_without_host_devices = true)
+            runAsUser: 0
+          resources:
+            requests: {cpu: "1", memory: 4Gi}
+            limits: {cpu: "8", memory: 16Gi}
+          volumeMounts:
+            - {name: home, mountPath: /home/agent}
+            - {name: data, mountPath: /data}
+            - {name: shm, mountPath: /dev/shm}
+            - {name: tmp, mountPath: /tmp}
+          volumeDevices:
+            - {name: docker, devicePath: /dev/docker-disk}
+      volumes:
+        - {name: shm, emptyDir: {medium: Memory, sizeLimit: 2Gi}}
+        - {name: tmp, emptyDir: {}}
+  volumeClaimTemplates:
+    - metadata: {name: home}
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: openebs-zfspv
+        resources: {requests: {storage: 5Gi}}
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: openebs-zfspv
+        resources: {requests: {storage: 100Gi}}
+    - metadata: {name: docker}
+      spec:
+        accessModes: [ReadWriteOnce]
+        volumeMode: Block
+        storageClassName: openebs-zfspv-zvol
+        resources: {requests: {storage: 50Gi}}
