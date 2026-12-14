@@ -77,6 +77,24 @@ async fn kube() -> MockServer {
         .with_priority(1)
         .mount(&k)
         .await;
+    // agent profiles: gitea and other clash on X, docs fits with both
+    use base64::Engine;
+    let enc =
+        |v: serde_json::Value| base64::engine::general_purpose::STANDARD.encode(v.to_string());
+    Mock::given(method("GET"))
+        .and(path("/api/v1/namespaces/fleet-system/secrets/envp-alice-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "apiVersion": "v1", "kind": "Secret",
+            "metadata": {"name": "envp-alice-1", "namespace": "fleet-system"},
+            "data": {
+                "gitea.json": enc(json!({"description": "Gitea", "vars": {"X": "1"}, "mcpServers": ["gitea"]})),
+                "other.json": enc(json!({"vars": {"X": "2"}})),
+                "docs.json": enc(json!({"vars": {"Y": "y"}}))
+            }
+        })))
+        .with_priority(1)
+        .mount(&k)
+        .await;
     k
 }
 
@@ -124,13 +142,32 @@ async fn multica() -> MockServer {
     Mock::given(method("GET"))
         .and(path("/api/agents/ag-1/env"))
         .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({"custom_env": {"AGENT_ENV_PROFILE": "gitea", "X": "1"}})),
+            ResponseTemplate::new(200).set_body_json(
+                json!({"custom_env": {"AGENT_ENV_PROFILE": "gitea,gone", "X": "1"}}),
+            ),
         )
         .mount(&m)
         .await;
+    // what the agent is doing: its latest run and the run's transcript
+    Mock::given(method("GET"))
+        .and(path("/api/agents/ag-1/tasks"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id": "t-1", "status": "running", "issue_identifier": "HOME-22",
+             "issue_title": "Implement the features", "started_at": "2026-12-14T18:00:00Z",
+             "created_at": "2026-12-14T18:00:00Z"}
+        ])))
+        .mount(&m)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/tasks/t-1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"task_id": "t-1", "seq": 1, "type": "text", "content": "Reading <the> issue"},
+            {"task_id": "t-1", "seq": 2, "type": "tool_use", "tool": "Bash", "input": {"command": "cargo test"}}
+        ])))
+        .mount(&m)
+        .await;
     Mock::given(method("POST")).and(path("/api/agents"))
-        .and(body_partial_json(json!({"name": "Rev", "runtime_id": "rt-1", "custom_env": {"AGENT_ENV_PROFILE": "gitea"}})))
+        .and(body_partial_json(json!({"name": "Rev", "runtime_id": "rt-1", "custom_env": {"AGENT_ENV_PROFILE": "docs,gitea"}})))
         .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": "ag-3", "workspace_id": "ws-1", "name": "Rev", "runtime_id": "rt-1"})))
         .mount(&m).await;
     Mock::given(method("PUT"))
@@ -144,14 +181,6 @@ async fn multica() -> MockServer {
         .and(path("/api/agents/ag-1/env"))
         .and(body_partial_json(json!({"custom_env": {"X": "1"}})))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"custom_env": {"X": "1"}})))
-        .mount(&m)
-        .await;
-    Mock::given(method("PATCH"))
-        .and(path("/api/runtimes/rt-1"))
-        .and(body_partial_json(
-            json!({"visibility": "public", "shared_with": ["u-2", "u-3"]}),
-        ))
-        .respond_with(ResponseTemplate::new(200).set_body_json(rt("rt-1", "web box")))
         .mount(&m)
         .await;
     m
@@ -194,30 +223,70 @@ async fn agents_on_own_machines() {
     let (st, _, body) = call(app(&k.uri(), &m.uri()), get).await;
     assert_eq!(st, StatusCode::OK, "{body}");
     assert!(
-        body.contains("Coder") && body.contains("<span class=\"tag\">gitea</span>"),
+        body.contains("Coder") && body.contains(r#"<span class="tag tag-profile">gitea</span>"#),
         "{body}"
     );
+    assert!(
+        body.contains("gone?"),
+        "a missing profile is marked: {body}"
+    );
     assert!(!body.contains("Elsewhere") && !body.contains("laptop"));
-    assert!(body.contains(r#"action="/runtimes/rt-1/sharing""#));
+    // no runtime sharing block any more; forms live in dialogs
+    assert!(!body.contains("sharing") && body.contains(r#"id="agent-edit-ag-1""#));
+    // what it is doing right now
+    assert!(body.contains("state-working") && body.contains("HOME-22 · Implement the features"));
+    // profiles as checkboxes with value fingerprints (never values) for the collision check
+    assert!(
+        body.contains(r#"name="profile:gitea" data-profile="gitea" data-vars="{&#34;X&#34;:&#34;"#),
+        "{body}"
+    );
+    assert!(!body.contains(r#":&#34;1&#34;"#));
     // the model picker lists what the CLI reported, not a hardcoded catalogue
-    assert!(body.contains(r#"list="models-ag-ag-1""#), "{body}");
+    assert!(body.contains(r#"list="models-ag-1""#), "{body}");
     assert!(
         body.contains(r#"<option value="claude-opus-5-5" label="Claude Opus 5.5 (default)">"#),
         "{body}"
     );
-    assert!(
-        body.contains(r#"<option value="claude-sonnet-5-5" label="Claude Sonnet 5.5">"#),
-        "{body}"
-    );
-    assert!(body.contains("2 models offered by the CLI"), "{body}");
     assert!(body.contains(r#"list="models-new""#), "{body}");
 
+    // the activity dialog's content: escaped transcript of the latest run
+    let get = Request::get("/agents/ag-1/activity?ws=ws-1")
+        .header(header::COOKIE, cookie(&s))
+        .body(Body::empty())
+        .unwrap();
+    let (st, _, body) = call(app(&k.uri(), &m.uri()), get).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(
+        body.contains("Reading &#60;the&#62; issue") || body.contains("Reading &lt;the&gt; issue"),
+        "{body}"
+    );
+    assert!(body.contains("cargo test") && body.contains("Bash"));
+    let get = Request::get("/agents/ag-2/activity?ws=ws-1")
+        .header(header::COOKIE, cookie(&s))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        call(app(&k.uri(), &m.uri()), get).await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    // two profiles setting X differently: refused before calling Multica
+    let (_, loc, _) = call(
+        app(&k.uri(), &m.uri()),
+        post(
+            "/agents",
+            &s,
+            "ws=ws-1&name=Rev&runtime_id=rt-1&profile%3Agitea=on&profile%3Aother=on",
+        ),
+    )
+    .await;
+    assert!(loc.unwrap().contains("same%20variable"));
     let (st, loc, _) = call(
         app(&k.uri(), &m.uri()),
         post(
             "/agents",
             &s,
-            "ws=ws-1&name=Rev&runtime_id=rt-1&env_profile=gitea",
+            "ws=ws-1&name=Rev&runtime_id=rt-1&profile%3Agitea=on&profile%3Adocs=on",
         ),
     )
     .await;
@@ -232,13 +301,13 @@ async fn agents_on_own_machines() {
     )
     .await;
     assert!(loc.unwrap().contains("error="));
-    // edit: profile removed → env without AGENT_ENV_PROFILE
+    // edit: no profile picked → env without AGENT_ENV_PROFILE
     let (_, loc, _) = call(
         app(&k.uri(), &m.uri()),
         post(
             "/agents/ag-1",
             &s,
-            "ws=ws-1&name=Coder+2&runtime_id=rt-1&model=opus&env_profile=",
+            "ws=ws-1&name=Coder+2&runtime_id=rt-1&model=opus",
         ),
     )
     .await;
@@ -246,23 +315,6 @@ async fn agents_on_own_machines() {
     let (_, loc, _) = call(
         app(&k.uri(), &m.uri()),
         post("/agents/ag-2", &s, "ws=ws-1&name=Y&runtime_id=rt-1"),
-    )
-    .await;
-    assert!(loc.unwrap().contains("error="));
-    // sharing
-    let (_, loc, _) = call(
-        app(&k.uri(), &m.uri()),
-        post(
-            "/runtimes/rt-1/sharing",
-            &s,
-            "ws=ws-1&visibility=public&shared_with=u-3%2C+u-2",
-        ),
-    )
-    .await;
-    assert_eq!(loc.as_deref(), Some("/agents?ws=ws-1"));
-    let (_, loc, _) = call(
-        app(&k.uri(), &m.uri()),
-        post("/runtimes/rt-9/sharing", &s, "ws=ws-1&visibility=public"),
     )
     .await;
     assert!(loc.unwrap().contains("error="));
@@ -282,7 +334,6 @@ async fn agents_on_own_machines() {
             "POST /api/agents",
             "PUT /api/agents/ag-1",
             "PUT /api/agents/ag-1/env",
-            "PATCH /api/runtimes/rt-1"
         ]
     );
 }

@@ -1,6 +1,13 @@
-//! Agents page (plan main.typ L380–383, L430–431, L840–849): agents on the user's machines and
-//! runtime sharing, straight through the Multica API with the user's key; nothing is stored in
-//! Kubernetes. An agent's env profile is `AGENT_ENV_PROFILE` in its custom env.
+//! Agents page (plan main.typ L380–383, L430–431, L840–849): the agents on the user's machines,
+//! straight through the Multica API with the user's key; nothing is stored in Kubernetes.
+//!
+//! - The page is a list; creating and editing happen in dialogs.
+//! - An agent uses none, one or several agent profiles: `AGENT_ENV_PROFILE=a,b` in its custom env
+//!   (the machine image applies them in order). Two picked profiles must not set one variable to
+//!   different values: the browser shows such a collision at once (keyed fingerprints of the
+//!   values, never the values) and the server refuses to save it.
+//! - Each agent shows what it is doing (its latest run from Multica); "Activity" opens the live
+//!   transcript of that run.
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
@@ -8,15 +15,15 @@ use std::time::Duration;
 use askama::Template;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Redirect, Response};
+use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Form, Router};
 use futures_util::future::join_all;
 use kube::api::ListParams;
 use kube::{Api, ResourceExt};
-use multica_client::{Client, ModelEntry, NewAgent, RuntimeUpdate};
+use multica_client::{AgentTask, Client, ModelEntry, NewAgent, TaskMessage};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use api::{Account, Machine, SYSTEM_NAMESPACE};
 use k8s_openapi::api::core::v1::Secret;
@@ -28,11 +35,43 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/agents", get(list).post(create))
         .route("/agents/{id}", post(update))
-        .route("/runtimes/{id}/sharing", post(sharing))
+        .route("/agents/{id}/activity", get(activity))
 }
 
-/// Env var that selects an env profile for an agent's tasks.
+/// Env var that selects the agent profiles of an agent's tasks (comma separated, in order).
 pub const PROFILE_VAR: &str = "AGENT_ENV_PROFILE";
+
+/// Profile names of an `AGENT_ENV_PROFILE` value.
+pub fn split_profiles(v: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for p in v.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        if !out.iter().any(|o| o == p) {
+            out.push(p.to_string());
+        }
+    }
+    out
+}
+
+/// Variables two or more of the picked profiles set to different values: `VAR (a ≠ b)`.
+pub fn collisions(picked: &[String], profiles: &BTreeMap<String, Value>) -> Vec<String> {
+    let mut seen: BTreeMap<String, (String, String)> = BTreeMap::new();
+    let mut out = vec![];
+    for name in picked {
+        let Some(p) = profiles.get(name) else {
+            continue;
+        };
+        for (k, v) in crate::secrets::vars_of(p) {
+            match seen.get(&k) {
+                Some((value, first)) if *value != v => out.push(format!("{k} ({first} ≠ {name})")),
+                Some(_) => {}
+                None => {
+                    seen.insert(k, (v, name.clone()));
+                }
+            }
+        }
+    }
+    out
+}
 
 #[derive(Deserialize, Default)]
 struct WsQuery {
@@ -47,13 +86,71 @@ pub struct RuntimeRow {
     pub name: String,
     pub machine: String,
     pub provider: String,
-    pub status: String,
-    pub visibility: String,
-    pub shared_with: String,
-    /// Models the CLI actually offers (discovered through Multica), for the picker.
-    pub models: Vec<ModelEntry>,
-    pub models_supported: bool,
-    pub models_error: String,
+    pub online: bool,
+}
+
+/// What an agent is doing, from its latest run.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Activity {
+    /// `working`, `queued`, `idle`, `failed`, `unknown`
+    pub state: String,
+    /// `HOME-22 · Implement the features` (or a chat thread name).
+    pub what: String,
+    /// `for 12m` / `2h ago`.
+    pub when: String,
+}
+
+pub fn activity_of(task: Option<&AgentTask>, now: time::OffsetDateTime) -> Activity {
+    let Some(t) = task else {
+        return Activity {
+            state: "idle".into(),
+            what: "no runs yet".into(),
+            when: String::new(),
+        };
+    };
+    let what = if !t.issue_identifier.is_empty() {
+        format!("{} · {}", t.issue_identifier, t.issue_title)
+    } else if !t.thread_name.is_empty() {
+        t.thread_name.clone()
+    } else {
+        "a task".into()
+    };
+    let ago = |ts: Option<&str>| {
+        ts.and_then(|s| {
+            time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok()
+        })
+        .map(|t| crate::usage::duration((now - t).as_seconds_f64()))
+    };
+    if t.is_active() {
+        Activity {
+            state: "working".into(),
+            what,
+            when: ago(t.started_at.as_deref().or(Some(&t.created_at)))
+                .map(|d| format!("for {d}"))
+                .unwrap_or_default(),
+        }
+    } else if t.is_queued() {
+        Activity {
+            state: "queued".into(),
+            what,
+            when: ago(Some(&t.created_at))
+                .map(|d| format!("waiting {d}"))
+                .unwrap_or_default(),
+        }
+    } else {
+        Activity {
+            state: if t.status == "failed" {
+                "failed"
+            } else {
+                "idle"
+            }
+            .into(),
+            what: format!("last: {what} ({})", t.status),
+            when: ago(t.completed_at.as_deref().or(Some(&t.created_at)))
+                .map(|d| format!("{d} ago"))
+                .unwrap_or_default(),
+        }
+    }
 }
 
 pub struct AgentRow {
@@ -61,13 +158,83 @@ pub struct AgentRow {
     pub name: String,
     pub runtime_id: String,
     pub runtime: String,
+    pub machine: String,
+    pub provider: String,
     pub model: String,
     pub description: String,
-    pub profile: String,
-    /// Models of the agent's runtime (same discovery as the runtime's row).
+    /// Picked agent profiles, in order.
+    pub profiles: Vec<String>,
+    /// Picked profiles that no longer exist.
+    pub missing_profiles: Vec<String>,
+    pub activity: Activity,
+    /// Models of the agent's runtime (discovered through Multica).
     pub models: Vec<ModelEntry>,
     pub models_supported: bool,
     pub models_error: String,
+}
+
+impl AgentRow {
+    pub fn uses(&self, profile: &str) -> bool {
+        self.profiles.iter().any(|p| p == profile)
+    }
+}
+
+/// An agent profile as the agent forms offer it.
+pub struct ProfileOption {
+    pub name: String,
+    pub description: String,
+    pub summary: String,
+    /// `{"VAR": "<fingerprint>"}` for the browser's collision check.
+    pub fingerprints: String,
+}
+
+pub fn profile_options(profiles: &BTreeMap<String, Value>, key: &[u8]) -> Vec<ProfileOption> {
+    profiles
+        .iter()
+        .map(|(name, p)| {
+            let vars = crate::secrets::vars_of(p);
+            let mcp = crate::secrets::mcp_of(p);
+            let fp: BTreeMap<&String, String> = vars
+                .iter()
+                .map(|(k, v)| (k, api::fingerprint(key, v)))
+                .collect();
+            let mut parts = vec![];
+            if !vars.is_empty() {
+                parts.push(format!("{} variable(s)", vars.len()));
+            }
+            if !mcp.is_empty() {
+                parts.push(format!("MCP: {}", mcp.join(", ")));
+            }
+            ProfileOption {
+                name: name.clone(),
+                description: p["description"].as_str().unwrap_or_default().into(),
+                summary: parts.join(" · "),
+                fingerprints: serde_json::to_string(&fp).unwrap_or_else(|_| "{}".into()),
+            }
+        })
+        .collect()
+}
+
+impl AgentsPage {
+    /// Empty values for the "new agent" form.
+    fn new_agent(&self) -> AgentRow {
+        AgentRow {
+            id: String::new(),
+            name: String::new(),
+            runtime_id: String::new(),
+            runtime: String::new(),
+            machine: String::new(),
+            provider: String::new(),
+            model: String::new(),
+            description: String::new(),
+            profiles: vec![],
+            missing_profiles: vec![],
+            activity: Activity::default(),
+            models: vec![],
+            models_supported: false,
+            models_error: String::new(),
+        }
+    }
 }
 
 #[derive(Template)]
@@ -79,7 +246,7 @@ struct AgentsPage {
     ws: String,
     runtimes: Vec<RuntimeRow>,
     agents: Vec<AgentRow>,
-    env_profiles: Vec<String>,
+    profiles: Vec<ProfileOption>,
     /// Union over all runtimes, for the "new agent" form (the runtime is picked in the same form).
     model_options: Vec<ModelEntry>,
     /// Why the picker has no models (empty when it has some).
@@ -251,10 +418,8 @@ async fn list(
         Err(r) => return Ok(r),
     };
     let c = client(&st, &a).await?;
-    let workspaces = c
-        .workspaces()
-        .await
-        .map_err(|e| multica_err(&st.0.config.multica_server_url, e))?;
+    let server = st.0.config.multica_server_url.clone();
+    let workspaces = c.workspaces().await.map_err(|e| multica_err(&server, e))?;
     let Some(ws) =
         q.ws.filter(|w| workspaces.iter().any(|x| &x.id == w))
             .or_else(|| workspaces.first().map(|w| w.id.clone()))
@@ -268,18 +433,9 @@ async fn list(
     let runtimes: Vec<_> = c
         .my_runtimes(&ws)
         .await
-        .map_err(|e| multica_err(&st.0.config.multica_server_url, e))?
+        .map_err(|e| multica_err(&server, e))?
         .into_iter()
         .filter(|r| machines.contains_key(&r.id))
-        .collect();
-    let names: HashMap<String, String> = runtimes
-        .iter()
-        .map(|r| {
-            (
-                r.id.clone(),
-                r.custom_name.clone().unwrap_or_else(|| r.name.clone()),
-            )
-        })
         .collect();
     // Ask every online runtime's daemon for the CLI's model list (in parallel, cached by Multica).
     let discoveries = join_all(
@@ -293,45 +449,67 @@ async fn list(
         .zip(discoveries)
         .map(|(r, d)| (r.id.clone(), d))
         .collect();
+    let stored = crate::secrets::load_profiles(&st, &a.name_any()).await?;
 
-    let mut agents: Vec<AgentRow> = vec![];
-    for ag in c
+    let own: Vec<_> = c
         .agents(&ws)
         .await
-        .map_err(|e| multica_err(&st.0.config.multica_server_url, e))?
-    {
-        if !machines.contains_key(&ag.runtime_id) {
-            continue; // only agents on this account's machines
+        .map_err(|e| multica_err(&server, e))?
+        .into_iter()
+        .filter(|ag| machines.contains_key(&ag.runtime_id)) // only agents on this account's machines
+        .collect();
+    // custom env (picked profiles) and the latest run of every agent, in parallel
+    let details = join_all(own.iter().map(|ag| {
+        let c = &c;
+        let ws = &ws;
+        async move {
+            let (env, tasks) = tokio::join!(c.agent_env(ws, &ag.id), c.agent_tasks(ws, &ag.id, 1));
+            (env.ok(), tasks)
         }
-        let profile = c
-            .agent_env(&ws, &ag.id)
-            .await
-            .ok()
-            .and_then(|e| e.get(PROFILE_VAR).cloned())
+    }))
+    .await;
+    let now = time::OffsetDateTime::now_utc();
+    let mut agents: Vec<AgentRow> = vec![];
+    for (ag, (env, tasks)) in own.into_iter().zip(details) {
+        let profiles = env
+            .as_ref()
+            .and_then(|e| e.get(PROFILE_VAR))
+            .map(|v| split_profiles(v))
             .unwrap_or_default();
+        let activity = match &tasks {
+            Ok(t) => activity_of(t.first(), now),
+            Err(e) => Activity {
+                state: "unknown".into(),
+                what: format!("status unavailable ({})", e.reason()),
+                when: String::new(),
+            },
+        };
+        let rt = runtimes.iter().find(|r| r.id == ag.runtime_id);
         let d = disc.get(&ag.runtime_id).cloned().unwrap_or_default();
         agents.push(AgentRow {
+            missing_profiles: profiles
+                .iter()
+                .filter(|p| !stored.contains_key(*p))
+                .cloned()
+                .collect(),
+            profiles,
+            activity,
             models: d.models,
             models_supported: d.supported,
             models_error: d.error,
-            runtime: names.get(&ag.runtime_id).cloned().unwrap_or_default(),
+            runtime: rt
+                .map(|r| r.custom_name.clone().unwrap_or_else(|| r.name.clone()))
+                .unwrap_or_default(),
+            provider: rt.map(|r| r.provider.clone()).unwrap_or_default(),
+            machine: machines.get(&ag.runtime_id).cloned().unwrap_or_default(),
             id: ag.id,
             name: ag.name,
             runtime_id: ag.runtime_id,
             model: ag.model,
             description: ag.description,
-            profile,
         });
     }
-    let env_profiles = {
-        let s = Api::<Secret>::namespaced(st.0.kube.clone(), SYSTEM_NAMESPACE)
-            .get_opt(&crate::secrets::env_profiles_secret_name(&a.name_any()))
-            .await
-            .map_err(AppError::kube)?;
-        crate::secrets::profiles_of(s.as_ref())
-            .into_keys()
-            .collect()
-    };
+    agents.sort_by_key(|a| a.name.to_lowercase());
     let all_lists: Vec<&[ModelEntry]> = disc
         .values()
         .filter(|d| d.supported)
@@ -348,6 +526,7 @@ async fn list(
     };
     Ok(page(AgentsPage {
         csrf: Some(user.csrf.clone()),
+        profiles: profile_options(&stored, user.csrf.as_bytes()),
         user,
         workspaces: workspaces
             .iter()
@@ -355,25 +534,16 @@ async fn list(
             .collect(),
         runtimes: runtimes
             .into_iter()
-            .map(|r| {
-                let d = disc.get(&r.id).cloned().unwrap_or_default();
-                RuntimeRow {
-                    machine: machines.get(&r.id).cloned().unwrap_or_default(),
-                    models: d.models,
-                    models_supported: d.supported,
-                    models_error: d.error,
-                    name: r.custom_name.unwrap_or(r.name),
-                    id: r.id,
-                    provider: r.provider,
-                    status: r.status,
-                    visibility: r.visibility,
-                    shared_with: r.shared_with.join(", "),
-                }
+            .map(|r| RuntimeRow {
+                machine: machines.get(&r.id).cloned().unwrap_or_default(),
+                name: r.custom_name.unwrap_or(r.name),
+                online: r.status == "online",
+                id: r.id,
+                provider: r.provider,
             })
             .collect(),
         ws,
         agents,
-        env_profiles,
         model_options,
         models_hint,
         error: q.error,
@@ -393,8 +563,20 @@ struct AgentForm {
     description: String,
     #[serde(default)]
     instructions: String,
-    #[serde(default)]
-    env_profile: String,
+    /// Checkboxes `profile:<name>`.
+    #[serde(flatten)]
+    extra: BTreeMap<String, String>,
+}
+
+impl AgentForm {
+    /// Picked profiles, in the order of the stored profiles (the form lists them that way).
+    fn picked(&self, stored: &BTreeMap<String, Value>) -> Vec<String> {
+        stored
+            .keys()
+            .filter(|n| self.extra.contains_key(&format!("profile:{n}")))
+            .cloned()
+            .collect()
+    }
 }
 
 fn csrf_check(user: &Session, token: &str) -> Result<(), AppError> {
@@ -424,9 +606,23 @@ fn urlencode(s: &str) -> String {
         .collect()
 }
 
-/// Checks that the runtime belongs to one of the account's machines.
-async fn own_runtime(st: &AppState, a: &Account, id: &str) -> Result<bool, AppError> {
-    Ok(fleet_runtimes(st, a).await?.contains_key(id))
+/// Checks the picked profiles: none may clash with another.
+async fn picked_profiles(
+    st: &AppState,
+    a: &Account,
+    f: &AgentForm,
+) -> Result<Result<Vec<String>, String>, AppError> {
+    let stored = crate::secrets::load_profiles(st, &a.name_any()).await?;
+    let picked = f.picked(&stored);
+    let clash = collisions(&picked, &stored);
+    Ok(if clash.is_empty() {
+        Ok(picked)
+    } else {
+        Err(format!(
+            "Not saved: these agent profiles set the same variable to different values: {}.",
+            clash.join(", ")
+        ))
+    })
 }
 
 async fn create(
@@ -442,13 +638,17 @@ async fn create(
     if f.name.trim().is_empty() {
         return Ok(back(&f.ws, Some("Name the agent.")));
     }
-    if !own_runtime(&st, &a, &f.runtime_id).await? {
+    if !fleet_runtimes(&st, &a).await?.contains_key(&f.runtime_id) {
         return Ok(back(&f.ws, Some("Pick a runtime of one of your machines.")));
     }
+    let picked = match picked_profiles(&st, &a, &f).await? {
+        Ok(p) => p,
+        Err(e) => return Ok(back(&f.ws, Some(&e))),
+    };
     let c = client(&st, &a).await?;
     let mut env = BTreeMap::new();
-    if !f.env_profile.trim().is_empty() {
-        env.insert(PROFILE_VAR.to_string(), f.env_profile.trim().to_string());
+    if !picked.is_empty() {
+        env.insert(PROFILE_VAR.to_string(), picked.join(","));
     }
     let new = NewAgent {
         name: f.name.trim().into(),
@@ -489,13 +689,14 @@ async fn update(
         Ok(a) => a,
         Err(r) => return Ok(r),
     };
+    let server = st.0.config.multica_server_url.clone();
     let c = client(&st, &a).await?;
     let fleet = fleet_runtimes(&st, &a).await?;
     // the agent must run on one of this account's machines, before and after
     let current = c
         .agents(&f.ws)
         .await
-        .map_err(|e| multica_err(&st.0.config.multica_server_url, e))?
+        .map_err(|e| multica_err(&server, e))?
         .into_iter()
         .find(|ag| ag.id == id);
     let Some(current) = current.filter(|ag| fleet.contains_key(&ag.runtime_id)) else {
@@ -504,6 +705,13 @@ async fn update(
     if !fleet.contains_key(&f.runtime_id) {
         return Ok(back(&f.ws, Some("Pick a runtime of one of your machines.")));
     }
+    if f.name.trim().is_empty() {
+        return Ok(back(&f.ws, Some("Name the agent.")));
+    }
+    let picked = match picked_profiles(&st, &a, &f).await? {
+        Ok(p) => p,
+        Err(e) => return Ok(back(&f.ws, Some(&e))),
+    };
     let patch = json!({
         "name": f.name.trim(),
         "runtime_id": f.runtime_id,
@@ -511,108 +719,190 @@ async fn update(
         "description": f.description.trim(),
     });
     if let Err(e) = c.update_agent(&f.ws, &id, &patch).await {
-        return Ok(back(
-            &f.ws,
-            Some(&multica_err(&st.0.config.multica_server_url, e).1),
-        ));
+        return Ok(back(&f.ws, Some(&multica_err(&server, e).1)));
     }
     let mut env = c
         .agent_env(&f.ws, &id)
         .await
-        .map_err(|e| multica_err(&st.0.config.multica_server_url, e))?;
-    let profile = f.env_profile.trim();
-    let changed = if profile.is_empty() {
+        .map_err(|e| multica_err(&server, e))?;
+    let value = picked.join(",");
+    let changed = if value.is_empty() {
         env.remove(PROFILE_VAR).is_some()
     } else {
-        env.insert(PROFILE_VAR.into(), profile.into()).as_deref() != Some(profile)
+        env.insert(PROFILE_VAR.into(), value.clone()).as_deref() != Some(value.as_str())
     };
     if changed && let Err(e) = c.set_agent_env(&f.ws, &id, &env).await {
-        return Ok(back(
-            &f.ws,
-            Some(&multica_err(&st.0.config.multica_server_url, e).1),
-        ));
+        return Ok(back(&f.ws, Some(&multica_err(&server, e).1)));
     }
     st.0.audit
         .record(crate::audit::Audit::event(
             &user,
             "agent.update",
             &id,
-            &current.name,
+            format!("{} profiles={value}", current.name),
         ))
         .await;
     Ok(back(&f.ws, None))
 }
 
+// ------------------------------------------------------------------ activity
+
+/// One line of a run's transcript.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Step {
+    /// `text`, `thinking`, `tool`, `result`, `error`
+    pub kind: &'static str,
+    pub label: String,
+    pub body: String,
+}
+
+fn clip(s: &str, max: usize) -> String {
+    let s = s.trim();
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        format!("{}…", s.chars().take(max).collect::<String>())
+    }
+}
+
+/// A short summary of a tool call's input: the command, file, pattern or URL it works on.
+pub fn tool_summary(input: Option<&serde_json::Map<String, Value>>) -> String {
+    let Some(input) = input else {
+        return String::new();
+    };
+    for key in [
+        "command",
+        "file_path",
+        "path",
+        "pattern",
+        "url",
+        "query",
+        "description",
+        "prompt",
+    ] {
+        if let Some(v) = input.get(key).and_then(Value::as_str) {
+            return clip(v, 240);
+        }
+    }
+    input
+        .values()
+        .find_map(Value::as_str)
+        .map(|v| clip(v, 240))
+        .unwrap_or_default()
+}
+
+/// The last `n` steps of a transcript, oldest first.
+pub fn steps(messages: &[TaskMessage], n: usize) -> Vec<Step> {
+    let start = messages.len().saturating_sub(n);
+    messages[start..]
+        .iter()
+        .filter_map(|m| {
+            Some(match m.kind.as_str() {
+                "text" => Step {
+                    kind: "text",
+                    label: String::new(),
+                    body: clip(&m.content, 800),
+                },
+                "thinking" => Step {
+                    kind: "thinking",
+                    label: "thinking".into(),
+                    body: clip(&m.content, 300),
+                },
+                "tool_use" => Step {
+                    kind: "tool",
+                    label: if m.tool.is_empty() {
+                        "tool".into()
+                    } else {
+                        m.tool.clone()
+                    },
+                    body: tool_summary(m.input.as_ref()),
+                },
+                "tool_result" => Step {
+                    kind: "result",
+                    label: "result".into(),
+                    body: clip(&m.output, 300),
+                },
+                "error" => Step {
+                    kind: "error",
+                    label: "error".into(),
+                    body: clip(&m.content, 600),
+                },
+                _ => return None,
+            })
+        })
+        .filter(|s| !(s.body.is_empty() && s.kind != "tool"))
+        .collect()
+}
+
+#[derive(Template)]
+#[template(path = "_agent_activity.html")]
+struct ActivityPartial {
+    activity: Activity,
+    status: String,
+    steps: Vec<Step>,
+    error: Option<String>,
+}
+
 #[derive(Deserialize)]
-struct SharingForm {
-    csrf: String,
+struct ActivityQuery {
     ws: String,
-    visibility: String,
-    #[serde(default)]
-    shared_with: String,
 }
 
-/// Parses the "shared with" field: Multica user ids, separated by commas or spaces.
-pub fn parse_ids(s: &str) -> Vec<String> {
-    let mut v: Vec<String> = s
-        .split([',', ' ', '\n'])
-        .map(str::trim)
-        .filter(|x| !x.is_empty())
-        .map(String::from)
-        .collect();
-    v.sort();
-    v.dedup();
-    v
-}
-
-async fn sharing(
+/// Live transcript of an agent's latest run (the Activity dialog reloads it every few seconds).
+async fn activity(
     State(st): State<AppState>,
     User(user): User,
     Path(id): Path<String>,
-    Form(f): Form<SharingForm>,
+    Query(q): Query<ActivityQuery>,
 ) -> Result<Response, AppError> {
-    csrf_check(&user, &f.csrf)?;
     let a = match account(&st, &user).await? {
         Ok(a) => a,
         Err(r) => return Ok(r),
     };
-    if !own_runtime(&st, &a, &id).await? {
-        return Ok(back(&f.ws, Some("Not a runtime of your machines.")));
-    }
-    if !["private", "public"].contains(&f.visibility.as_str()) {
-        return Ok(back(&f.ws, Some("Unknown visibility.")));
-    }
-    let ids = parse_ids(&f.shared_with);
-    if ids
-        .iter()
-        .any(|i| i.len() > 64 || !i.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
-    {
-        return Ok(back(
-            &f.ws,
-            Some("Shared with: Multica user ids, separated by commas."),
-        ));
-    }
+    let server = st.0.config.multica_server_url.clone();
     let c = client(&st, &a).await?;
-    let upd = RuntimeUpdate {
-        visibility: Some(f.visibility.clone()),
-        shared_with: Some(ids.clone()),
-        ..Default::default()
-    };
-    if let Err(e) = c.update_runtime(&f.ws, &id, &upd).await {
-        return Ok(back(
-            &f.ws,
-            Some(&multica_err(&st.0.config.multica_server_url, e).1),
+    let fleet = fleet_runtimes(&st, &a).await?;
+    let own = c
+        .agents(&q.ws)
+        .await
+        .map_err(|e| multica_err(&server, e))?
+        .into_iter()
+        .any(|ag| ag.id == id && fleet.contains_key(&ag.runtime_id));
+    if !own {
+        return Err(AppError(
+            StatusCode::NOT_FOUND,
+            "No such agent on your machines.".into(),
         ));
     }
-    st.0.audit
-        .record(crate::audit::Audit::event(
-            &user,
-            "runtime.sharing",
-            &id,
-            format!("{} {}", f.visibility, ids.join(",")),
-        ))
-        .await;
-    Ok(back(&f.ws, None))
+    let now = time::OffsetDateTime::now_utc();
+    let partial = match c.agent_tasks(&q.ws, &id, 1).await {
+        Ok(tasks) => {
+            let latest = tasks.first();
+            let (steps, error) = match latest {
+                Some(t) => match c.task_messages(&q.ws, &t.id).await {
+                    Ok(m) => (steps(&m, 40), None),
+                    Err(e) => (
+                        vec![],
+                        Some(format!("Transcript unavailable: {}", e.reason())),
+                    ),
+                },
+                None => (vec![], None),
+            };
+            ActivityPartial {
+                activity: activity_of(latest, now),
+                status: latest.map(|t| t.status.clone()).unwrap_or_default(),
+                steps,
+                error,
+            }
+        }
+        Err(e) => ActivityPartial {
+            activity: Activity::default(),
+            status: String::new(),
+            steps: vec![],
+            error: Some(format!("Status unavailable: {}", e.reason())),
+        },
+    };
+    Ok(Html(partial.render()?).into_response())
 }
 
 #[cfg(test)]
@@ -620,8 +910,83 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ids_and_urls() {
-        assert_eq!(parse_ids(" b, a  a\nc,"), ["a", "b", "c"]);
+    fn urls_and_profile_lists() {
         assert_eq!(urlencode("a b&c"), "a%20b%26c");
+        assert_eq!(split_profiles(" a, b,,a ,c"), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn collision_check() {
+        let p = |vars: Value| json!({"vars": vars});
+        let stored = BTreeMap::from([
+            ("a".to_string(), p(json!({"X": "1", "Y": "same"}))),
+            ("b".to_string(), p(json!({"X": "2", "Y": "same"}))),
+            ("c".to_string(), p(json!({"Z": "3"}))),
+        ]);
+        assert!(collisions(&["a".into(), "c".into()], &stored).is_empty());
+        assert_eq!(
+            collisions(&["a".into(), "b".into()], &stored),
+            ["X (a ≠ b)"]
+        );
+        // the browser gets fingerprints that match for equal values only, never the values
+        let opts = profile_options(&stored, b"session");
+        assert!(!opts[0].fingerprints.contains("same"));
+        let fa: BTreeMap<String, String> = serde_json::from_str(&opts[0].fingerprints).unwrap();
+        let fb: BTreeMap<String, String> = serde_json::from_str(&opts[1].fingerprints).unwrap();
+        assert_eq!(fa["Y"], fb["Y"]);
+        assert_ne!(fa["X"], fb["X"]);
+    }
+
+    #[test]
+    fn activity_lines() {
+        let now = time::OffsetDateTime::parse(
+            "2026-12-14T18:12:00Z",
+            &time::format_description::well_known::Rfc3339,
+        )
+        .unwrap();
+        let t = AgentTask {
+            status: "running".into(),
+            issue_identifier: "HOME-22".into(),
+            issue_title: "Features".into(),
+            started_at: Some("2026-12-14T18:00:00Z".into()),
+            ..Default::default()
+        };
+        let a = activity_of(Some(&t), now);
+        assert_eq!(
+            (a.state.as_str(), a.what.as_str(), a.when.as_str()),
+            ("working", "HOME-22 · Features", "for 12m")
+        );
+        let done = AgentTask {
+            status: "failed".into(),
+            completed_at: Some("2026-12-14T16:12:00Z".into()),
+            ..t.clone()
+        };
+        let a = activity_of(Some(&done), now);
+        assert_eq!(a.state, "failed");
+        assert_eq!(a.when, "2h 0m ago");
+        assert_eq!(activity_of(None, now).state, "idle");
+
+        let msg = |kind: &str, tool: &str, content: &str, input: Value| TaskMessage {
+            kind: kind.into(),
+            tool: tool.into(),
+            content: content.into(),
+            input: input.as_object().cloned(),
+            ..Default::default()
+        };
+        let s = steps(
+            &[
+                msg("text", "", "old", json!(null)),
+                msg("text", "", "Reading the issue", json!(null)),
+                msg("tool_use", "Bash", "", json!({"command": "cargo test"})),
+                msg("tool_result", "", "", json!(null)),
+                msg("weird", "", "x", json!(null)),
+            ],
+            4,
+        );
+        assert_eq!(s.len(), 2);
+        assert_eq!(
+            (s[1].label.as_str(), s[1].body.as_str()),
+            ("Bash", "cargo test")
+        );
     }
 }

@@ -222,6 +222,73 @@ pub struct Agent {
     pub extra: serde_json::Map<String, Value>,
 }
 
+/// Element of `GET /api/agents/{id}/tasks` (subset of `AgentTaskResponse`): one run of an agent.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct AgentTask {
+    pub id: String,
+    #[serde(default)]
+    pub agent_id: String,
+    #[serde(default)]
+    pub runtime_id: String,
+    #[serde(default)]
+    pub issue_id: String,
+    #[serde(default)]
+    pub workspace_slug: String,
+    #[serde(default)]
+    pub issue_identifier: String,
+    #[serde(default)]
+    pub issue_title: String,
+    /// `queued`, `deferred`, `dispatched`, `waiting_local_directory`, `running`, `completed`,
+    /// `failed`, `cancelled`
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub started_at: Option<String>,
+    #[serde(default)]
+    pub completed_at: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    /// Chat runs etc. carry a thread name instead of an issue.
+    #[serde(default)]
+    pub thread_name: String,
+}
+
+impl AgentTask {
+    /// The task is being worked on or waits for the machine.
+    pub fn is_active(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            "running" | "dispatched" | "waiting_local_directory"
+        )
+    }
+
+    pub fn is_queued(&self) -> bool {
+        matches!(self.status.as_str(), "queued" | "deferred")
+    }
+}
+
+/// Element of `GET /api/tasks/{id}/messages` (`TaskMessagePayload`): what an agent did.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct TaskMessage {
+    #[serde(default)]
+    pub seq: i64,
+    /// `text`, `thinking`, `tool_use`, `tool_result`, `error`
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    #[serde(default)]
+    pub tool: String,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub input: Option<serde_json::Map<String, Value>>,
+    #[serde(default)]
+    pub output: String,
+    #[serde(default)]
+    pub created_at: String,
+}
+
 /// `POST /api/agents` (subset of `CreateAgentRequest`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct NewAgent {
@@ -385,6 +452,31 @@ impl Client {
 
     pub async fn agents(&self, workspace: &str) -> Result<Vec<Agent>> {
         Self::json(self.req(Method::GET, "/api/agents", Some(workspace))).await
+    }
+
+    /// Latest runs of an agent, newest first (`GET /api/agents/{id}/tasks?limit=`).
+    pub async fn agent_tasks(
+        &self,
+        workspace: &str,
+        agent_id: &str,
+        limit: u32,
+    ) -> Result<Vec<AgentTask>> {
+        Self::json(self.req(
+            Method::GET,
+            &format!("/api/agents/{agent_id}/tasks?limit={limit}"),
+            Some(workspace),
+        ))
+        .await
+    }
+
+    /// Transcript of a run (`GET /api/tasks/{id}/messages`), oldest first.
+    pub async fn task_messages(&self, workspace: &str, task_id: &str) -> Result<Vec<TaskMessage>> {
+        Self::json(self.req(
+            Method::GET,
+            &format!("/api/tasks/{task_id}/messages"),
+            Some(workspace),
+        ))
+        .await
     }
 
     pub async fn create_agent(&self, workspace: &str, agent: &NewAgent) -> Result<Agent> {
@@ -628,6 +720,41 @@ mod tests {
             .await;
         let e = client.delete_runtime("ws1", "r1").await.unwrap_err();
         assert_eq!(e.status(), Some(StatusCode::CONFLICT));
+    }
+
+    #[tokio::test]
+    async fn tasks_and_messages() {
+        let (server, client) = setup().await;
+        Mock::given(method("GET"))
+            .and(path("/api/agents/a1/tasks"))
+            .and(wiremock::matchers::query_param("limit", "5"))
+            .and(header("X-Workspace-ID", "ws1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"id": "t2", "agent_id": "a1", "status": "running", "issue_identifier": "HOME-22",
+                 "issue_title": "Features", "started_at": "2026-12-14T18:00:00Z", "result": null,
+                 "error": null, "created_at": "2026-12-14T17:59:00Z"},
+                {"id": "t1", "status": "completed", "created_at": "2026-12-14T10:00:00Z"}
+            ])))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/tasks/t2/messages"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"task_id": "t2", "seq": 1, "type": "text", "content": "Reading the issue"},
+                {"task_id": "t2", "seq": 2, "type": "tool_use", "tool": "Bash",
+                 "input": {"command": "cargo test"}}
+            ])))
+            .mount(&server)
+            .await;
+        let tasks = client.agent_tasks("ws1", "a1", 5).await.unwrap();
+        assert!(tasks[0].is_active() && !tasks[1].is_active());
+        assert_eq!(tasks[0].issue_identifier, "HOME-22");
+        let msgs = client.task_messages("ws1", "t2").await.unwrap();
+        assert_eq!(msgs[1].kind, "tool_use");
+        assert_eq!(
+            msgs[1].input.as_ref().unwrap()["command"],
+            json!("cargo test")
+        );
     }
 
     #[tokio::test]

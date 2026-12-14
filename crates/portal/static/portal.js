@@ -18,10 +18,7 @@
     if (opener) {
       e.preventDefault();
       var d = openDialog(opener.getAttribute('data-open-dialog'));
-      // dialogs that load their content when opened (agent activity)
-      if (d && d.hasAttribute('data-load') && window.htmx) {
-        window.htmx.trigger(d, 'dialog-open');
-      }
+      if (d && d.hasAttribute('data-load')) startLoading(d);
       return;
     }
     var closer = e.target.closest('[data-close-dialog]');
@@ -31,6 +28,27 @@
       if (dialog) dialog.close();
     }
   });
+
+  // Dialogs with data-load="<url>" (agent activity) fetch their content while open, every 5 s.
+  // The answer is server-rendered, escaped HTML of the portal itself.
+  function startLoading(d) {
+    if (d.dataset.loading === '1') return;
+    d.dataset.loading = '1';
+    var target = d.querySelector('[data-load-target]') || d;
+    var tick = function () {
+      if (!d.open) { d.dataset.loading = ''; return; }
+      fetch(d.getAttribute('data-load'), { credentials: 'same-origin', headers: { 'Accept': 'text/html' } })
+        .then(function (r) { return r.ok ? r.text() : Promise.reject(new Error('HTTP ' + r.status)); })
+        .then(function (html) {
+          var atBottom = target.scrollTop + target.clientHeight >= target.scrollHeight - 20;
+          target.innerHTML = html;
+          if (atBottom) target.scrollTop = target.scrollHeight;
+        })
+        .catch(function (err) { target.innerHTML = '<p class="error"></p>'; target.firstChild.textContent = 'Could not load: ' + err.message; })
+        .then(function () { setTimeout(tick, 5000); });
+    };
+    tick();
+  }
 
   document.addEventListener('submit', function (e) {
     var form = e.target.closest('form[data-confirm]');

@@ -89,6 +89,19 @@ pub fn agent_token(key: &[u8], namespace: &str, machine: &str) -> String {
         .collect()
 }
 
+/// Short keyed fingerprint of a secret value (HMAC-SHA256, 16 hex): lets a browser compare two
+/// values (the agent profile collision check) without ever seeing them. The portal keys it per
+/// session, so fingerprints cannot be compared across sessions.
+pub fn fingerprint(key: &[u8], value: &str) -> String {
+    use hmac::{Hmac, Mac};
+    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(key).expect("HMAC takes any key length");
+    mac.update(value.as_bytes());
+    mac.finalize().into_bytes()[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// In-cluster URL of a machine's `fleet-agent` (pod 0 of its StatefulSet, headless Service).
 pub fn agent_url(namespace: &str, machine: &str) -> String {
     format!("http://{machine}-0.{machine}.{namespace}.svc:8443")
@@ -97,6 +110,15 @@ pub fn agent_url(namespace: &str, machine: &str) -> String {
 #[cfg(test)]
 mod agent_token_tests {
     use super::*;
+
+    #[test]
+    fn fingerprints() {
+        let a = fingerprint(b"k1", "secret");
+        assert_eq!(a.len(), 16);
+        assert_eq!(a, fingerprint(b"k1", "secret"));
+        assert_ne!(a, fingerprint(b"k2", "secret"));
+        assert_ne!(a, fingerprint(b"k1", "other"));
+    }
 
     #[test]
     fn derived_per_machine() {
