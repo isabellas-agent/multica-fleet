@@ -2,7 +2,7 @@
 
 This is the living documentation of multica-fleet: what is implemented, how it works and why it works
 that way. The original design plan (Typst sources and PDF) was removed from the repository and lives in
-the git history; `../PLAN-SUMMARY.md` keeps its condensed notes. Where code and the old plan differ, this
+the git history, as do the former plan summary and step log. Where code and the old plan differ, this
 directory and `../README.md` win.
 
 | Document | Contents |
@@ -12,7 +12,6 @@ directory and `../README.md` win.
 | [operations.md](operations.md) | install, upgrade, configuration, backups, troubleshooting, cluster tests |
 | [status.md](status.md) | what is implemented (and why), and the open points of the original plan that are **not** implemented |
 | [../README.md](../README.md) | short project README, requirements, quick install |
-| [../PROGRESS.md](../PROGRESS.md) | the work log: every step, every cluster test finding, resume notes |
 
 ## Reading order
 

@@ -28,7 +28,7 @@ x spike-a-0 runtime-doctor
 x spike-a-0 docker info --format '{{.Driver}} {{.DockerRootDir}}'   # expect overlay2 /data/docker/...
 ```
 
-## Acceptance (record results in PROGRESS.md → "Spike results")
+## Acceptance (record results in the issue that tracks the run)
 
 | # | Check | How | Result |
 |---|---|---|---|

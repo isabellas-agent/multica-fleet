@@ -20,9 +20,8 @@ design and a few copied rootfs scripts is
 - Documentation: `docs/` — [architecture](docs/architecture.md), [portal](docs/portal.md),
   [operations](docs/operations.md) and [implementation status + open points](docs/status.md). This is the
   source of truth for what is implemented and why.
-- Plan summary: `PLAN-SUMMARY.md` — condensed notes from the original design plan (whose Typst sources
-  and PDF were removed from the repository and live in the git history).
-- Progress / step log: `PROGRESS.md`
+- The original design plan, its summary and the step log were removed from the repository; they live in
+  the git history.
 - Repository rules for agents: `AGENTS.md`
 
 ## How it works
@@ -224,7 +223,7 @@ The first real cluster run is a human step (no cluster access from agent runtime
   keeps the volumes (`storage.reclaimPolicy=Retain`).
 - **P0 spike** (`spike/CHECKLIST.md`) — two machines of one user in a Kata VM with today's image, no
   CRDs; useful to validate Kata, block storage, drain behaviour and node loss on a new cluster. Record
-  results in `PROGRESS.md` → "Spike results".
+  results in the issue that tracks the run.
 
 ## Local development
 

@@ -1,7 +1,7 @@
 # Implementation status
 
 What the code does today, why it does it that way, and what is still missing from the original
-design plan. The step-by-step history is in `../PROGRESS.md`.
+design plan. The step-by-step history is in the git log.
 
 ## Implemented
 
@@ -56,6 +56,6 @@ design plan. The step-by-step history is in `../PROGRESS.md`.
 | **Cluster-side installation (nixos-k3s/nixos-ai)** | P4 | Lives in the cluster repository, not here: storage classes, registry mirror, secrets encryption, NetworkPolicies, Entra ID on the other cluster. Documented in `operations.md`, applied by hand. |
 | **Migration of the current runner (P5)** | P5 | Not started: deploy next to the current runner, create machines for current users, move agents/logins, remove `templates/multica-agent`, archive `multica-agent-runtime`. |
 | **Per-task pods (`worker mode`)** | Later | An upstream Multica change; would need a daemon mode that claims exactly one task. Not scheduled. |
-| **Automated e2e / kind test** | P4 | Cluster behaviour is verified by hand (findings recorded in `PROGRESS.md`); unit and mock-API tests are broad but do not start a real pod. |
+| **Automated e2e / kind test** | P4 | Cluster behaviour is verified by hand (findings recorded in the issues and in the table above); unit and mock-API tests are broad but do not start a real pod. |
 | **Kept volumes: "reuse for a new machine"** | new (R4, optional) | Volumes with the same machine name are reused implicitly when the machine is recreated, and the controller skips kept volumes of existing machines. There is no explicit "reuse these volumes for a different machine name" action. |
 | **Audit log rotation/shipping** | P4 | Daily JSONL on a PVC with retention pruning; no forwarding to a log system and no tamper protection. |

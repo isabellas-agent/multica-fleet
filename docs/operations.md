@@ -87,9 +87,9 @@ where:
 ## Cluster tests
 
 There is no automated e2e test: the controller and portal are tested against mock Kubernetes and
-Multica APIs (wiremock), and cluster behaviour is verified by hand and recorded in `PROGRESS.md`
-(round 1 and round 2 findings F1–F7, R1–R4, G1, C1/C2). `spike/CHECKLIST.md` is the manifest-level
+Multica APIs (wiremock), and cluster behaviour is verified by hand; the fixed findings are listed in
+`status.md`. `spike/CHECKLIST.md` is the manifest-level
 checklist; `README.md` has the "Cluster test" section.
 
 When running a round: bump the GitRepository/image tags, apply the current `MachineProfile`s, then
-walk the checklist and write findings (severity, cause, workaround) into the issue and `PROGRESS.md`.
+walk the checklist and write findings (severity, cause, workaround) into the issue.
