@@ -13,10 +13,9 @@
     <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="ws" value="{{ ws }}">
     <div class="form-grid">
       <label>Name <input name="name" value="{{ ag.name }}" required maxlength="100"></label>
-      <label>Runtime <select name="runtime_id">{% for r in runtimes %}<option value="{{ r.id }}"{% if r.id == ag.runtime_id %} selected{% endif %}>{{ r.name }} · {{ r.machine }}{% if !r.online %} (offline){% endif %}</option>{% endfor %}</select></label>
-      <label class="full">Model <small>empty = the CLI's default; pick from the list or type one</small>
-        <input name="model" value="{{ ag.model }}" list="models-{{ form_id }}" placeholder="default of the CLI">
-        <span data-load-once="/agents/models?ws={{ ws }}&runtime={{ ag.runtime_id }}&list={{ form_id }}"><datalist id="models-{{ form_id }}"></datalist><small class="hint">Loading the CLI's models…</small></span>
+      <label>CLI <small>runtime · machine</small> <select name="runtime_id">{% for r in runtimes %}<option value="{{ r.id }}"{% if r.id == ag.runtime_id %} selected{% endif %}>{{ r.provider }} — {{ r.name }} · {{ r.machine }}{% if !r.online %} (offline){% endif %}</option>{% endfor %}</select></label>
+      <label class="full">Model <small>the models the chosen CLI offers</small>
+        <span class="model-picker" data-models="/agents/models?ws={{ ws }}" data-runtime="{{ ag.runtime_id }}" data-current="{{ ag.model }}"><select name="model"><option value="">Default of the CLI</option>{% if !ag.model.is_empty() %}<option value="{{ ag.model }}" selected>{{ ag.model }}</option>{% endif %}</select><small class="hint">Loading the CLI's models…</small></span>
       </label>
       <label class="full">Description <input name="description" value="{{ ag.description }}"></label>
       {% if !editing %}<label class="full">Instructions <textarea name="instructions" rows="3"></textarea></label>{% endif %}

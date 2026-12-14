@@ -1,2 +1,2 @@
-<datalist id="models-{{ list }}">{% for m in models %}<option value="{{ m.id }}" label="{{ m.label }}{% if m.default %} (default){% endif %}"></option>{% endfor %}</datalist>
-{% if !hint.is_empty() %}<small class="hint error">{{ hint }}</small>{% else %}<small class="hint">{{ models.len() }} model(s) offered by the CLI</small>{% endif %}
+<select name="model"><option value="">Default of the CLI{% if let Some(d) = default %} ({{ d }}){% endif %}</option>{% for m in models %}<option value="{{ m.id }}"{% if m.id == current %} selected{% endif %}>{% if m.label.is_empty() %}{{ m.id }}{% else %}{{ m.label }}{% endif %}</option>{% endfor %}{% if keep_current %}<option value="{{ current }}" selected>{{ current }} (not offered by this CLI)</option>{% endif %}</select>
+{% if !hint.is_empty() %}<small class="hint error">{{ hint }}</small>{% endif %}

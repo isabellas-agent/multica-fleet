@@ -364,3 +364,5 @@ progress.meter.meter-full::-moz-progress-bar { background: var(--bad); }
   .item .actions.end { width: 100%; justify-content: flex-start; }
   .step { grid-template-columns: 1fr; gap: .2rem; }
 }
+.model-picker { display: block; }
+.model-picker select { width: 100%; }

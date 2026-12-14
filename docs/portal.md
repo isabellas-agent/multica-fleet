@@ -72,15 +72,18 @@ heartbeat; the daemon runs the CLI's own discovery (Claude Code's `list_models`,
 `pi --list-models`, Codex, …) and reports the catalog back. Nothing is hardcoded and no
 configuration is needed; the server caches the catalog per runtime.
 
-The discovery is a round trip through the machine's daemon (up to a few seconds), so the agents
-page never waits for it: each form's `<datalist>` is fetched from `GET /agents/models` the first time
-its dialog opens (one list per agent's runtime, a union over all runtimes for the "new agent" form,
-where the runtime is picked in the same form). The page itself only runs the cheap lookups, in
-parallel: key + workspaces, machines and profiles, then runtimes and agents, then each agent's env
-and latest task. It stays a free-text
-field on purpose: empty = the CLI's default, and an id that is not listed can still be typed. A
-runtime that is offline, has no model selection (`supported: false`) or whose discovery failed
-shows the reason next to the field instead of a picker; the rest of the page still works.
+The model field is a dropdown that depends on the chosen CLI: the form's first field picks the
+runtime (shown as `<cli> — <runtime> · <machine>`), and the dropdown lists exactly the models that
+runtime's CLI reported, with "Default of the CLI" (empty model) first. The discovery is a round trip
+through the machine's daemon (up to a few seconds), so the agents page never waits for it: the
+dropdown is fetched from `GET /agents/models?ws=…&runtime=…&current=…` when the dialog opens and
+again whenever the CLI is changed. An agent's current model stays selected while its own CLI is
+picked, also when the CLI does not list it ("not offered by this CLI"), so saving never drops it
+silently. A runtime that is offline, has no model selection (`supported: false`) or whose
+discovery failed shows the reason under the dropdown (only "Default of the CLI" is offered).
+
+The page itself only runs the cheap lookups, in parallel: key + workspaces, machines and profiles,
+then runtimes and agents, then each agent's env and latest task.
 
 ## Usage page
 

@@ -7,7 +7,9 @@
     var d = document.getElementById(id);
     if (d && typeof d.showModal === 'function' && !d.open) {
       d.showModal();
-      loadOnce(d);
+      d.querySelectorAll('[data-models]').forEach(function (box) {
+        if (box.dataset.loaded !== '1') loadModels(box);
+      });
       var first = d.querySelector('input:not([type=hidden]), select, textarea');
       if (first) first.focus();
     }
@@ -51,23 +53,41 @@
     tick();
   }
 
-  // Parts of a dialog with data-load-once="<url>" (the model list of an agent form) are fetched
-  // the first time the dialog opens, so the page itself never waits for them.
-  function loadOnce(d) {
-    d.querySelectorAll('[data-load-once]').forEach(function (el) {
-      if (el.dataset.loaded === '1') return;
-      el.dataset.loaded = '1';
-      fetch(el.getAttribute('data-load-once'), { credentials: 'same-origin', headers: { 'Accept': 'text/html' } })
-        .then(function (r) { return r.ok ? r.text() : Promise.reject(new Error('HTTP ' + r.status)); })
-        .then(function (html) { el.innerHTML = html; })
-        .catch(function (err) {
-          el.dataset.loaded = '';
-          var hint = el.querySelector('small') || el.appendChild(document.createElement('small'));
-          hint.className = 'hint error';
-          hint.textContent = 'Model list unavailable: ' + err.message;
-        });
-    });
+  // Agent forms: the model dropdown lists what the chosen CLI (runtime) offers. It is fetched when
+  // the dialog opens and again whenever the CLI changes; the agent's current model stays selected
+  // while its own CLI is picked.
+  function loadModels(box) {
+    var form = box.closest('form');
+    var rt = form && form.querySelector('select[name=runtime_id]');
+    var runtime = rt ? rt.value : box.dataset.runtime;
+    var picked = box.querySelector('select[name=model]');
+    var current = runtime === box.dataset.runtime ? box.dataset.current : '';
+    if (picked && picked.value && runtime === box.dataset.runtime) current = picked.value;
+    var seq = String(Number(box.dataset.seq || 0) + 1);
+    box.dataset.seq = seq;
+    box.dataset.loaded = '1';
+    var hint = box.querySelector('small');
+    if (hint) { hint.className = 'hint'; hint.textContent = "Loading the CLI's models…"; }
+    if (!runtime) { if (hint) hint.textContent = 'Pick a CLI first.'; return; }
+    var url = box.dataset.models + '&runtime=' + encodeURIComponent(runtime) + '&current=' + encodeURIComponent(current || '');
+    fetch(url, { credentials: 'same-origin', headers: { 'Accept': 'text/html' } })
+      .then(function (r) { return r.ok ? r.text() : Promise.reject(new Error('HTTP ' + r.status)); })
+      .then(function (html) { if (box.dataset.seq === seq) box.innerHTML = html; })
+      .catch(function (err) {
+        if (box.dataset.seq !== seq) return;
+        box.dataset.loaded = '';
+        var h = box.querySelector('small') || box.appendChild(document.createElement('small'));
+        h.className = 'hint error';
+        h.textContent = 'Model list unavailable: ' + err.message;
+      });
   }
+
+  document.addEventListener('change', function (e) {
+    if (!e.target.matches || !e.target.matches('select[name=runtime_id]')) return;
+    var form = e.target.closest('form');
+    var box = form && form.querySelector('[data-models]');
+    if (box) loadModels(box);
+  });
 
   document.addEventListener('submit', function (e) {
     var form = e.target.closest('form[data-confirm]');

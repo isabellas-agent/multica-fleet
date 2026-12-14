@@ -9,7 +9,8 @@
 //! - Each agent shows what it is doing (its latest run from Multica); "Activity" opens the live
 //!   transcript of that run.
 //! - The page renders without waiting for model discovery (a round trip through every machine's
-//!   daemon); a form's model list is loaded when its dialog opens (`/agents/models`).
+//!   daemon); a form's model dropdown is loaded when its dialog opens and again whenever the
+//!   CLI (runtime) changes (`/agents/models`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
@@ -873,36 +874,32 @@ async fn activity(
 #[derive(Deserialize)]
 struct ModelsQuery {
     ws: String,
-    /// The agent's runtime; empty = every runtime (the "new agent" form).
-    #[serde(default)]
+    /// The CLI (runtime) picked in the form.
     runtime: String,
-    /// Form id the `<datalist id="models-…">` belongs to.
-    list: String,
+    /// The agent's current model; kept selectable even when the CLI does not list it.
+    #[serde(default)]
+    current: String,
 }
 
 #[derive(Template)]
 #[template(path = "_agent_models.html")]
 struct ModelsPartial {
-    list: String,
     models: Vec<ModelEntry>,
+    /// Label of the CLI's default model, if it names one.
+    default: Option<String>,
+    current: String,
+    keep_current: bool,
     hint: String,
 }
 
-/// The model list of a form, loaded when its dialog opens: asks the runtime's CLI (through
-/// Multica and the machine's daemon) which models it offers. Never blocks the page itself.
+/// The model dropdown of a form, loaded when its dialog opens and whenever its CLI changes: asks
+/// the runtime's CLI (through Multica and the machine's daemon) which models it offers. Never
+/// blocks the page itself.
 async fn models(
     State(st): State<AppState>,
     User(user): User,
     Query(q): Query<ModelsQuery>,
 ) -> Result<Response, AppError> {
-    if q.list.is_empty()
-        || !q
-            .list
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
-    {
-        return Err(AppError(StatusCode::BAD_REQUEST, "bad list id".into()));
-    }
     let a = match account(&st, &user).await? {
         Ok(a) => a,
         Err(r) => return Ok(r),
@@ -910,7 +907,7 @@ async fn models(
     let server = st.0.config.multica_server_url.clone();
     let (c, fleet) = tokio::join!(client(&st, &a), fleet_runtimes(&st, &a));
     let (c, fleet) = (c?, fleet?);
-    if !q.runtime.is_empty() && !fleet.contains_key(&q.runtime) {
+    if !fleet.contains_key(&q.runtime) {
         return Err(AppError(
             StatusCode::NOT_FOUND,
             "No such runtime on your machines.".into(),
@@ -921,7 +918,7 @@ async fn models(
         .await
         .map_err(|e| multica_err(&server, e))?
         .into_iter()
-        .filter(|r| fleet.contains_key(&r.id) && (q.runtime.is_empty() || r.id == q.runtime))
+        .filter(|r| r.id == q.runtime)
         .collect();
     let found = join_all(
         runtimes
@@ -940,14 +937,24 @@ async fn models(
     } else if let Some(d) = found.iter().find(|d| !d.error.is_empty()) {
         format!("Model list unavailable: {}", d.error)
     } else if runtimes.is_empty() {
-        "Model list unavailable: no runtime".into()
+        "Model list unavailable: the runtime is not registered".into()
     } else {
-        "This CLI has no model selection; leave it empty.".into()
+        "This CLI has no model selection; it uses its default.".into()
     };
+    let default = models.iter().find(|m| m.default).map(|m| {
+        if m.label.is_empty() {
+            m.id.clone()
+        } else {
+            m.label.clone()
+        }
+    });
+    let keep_current = !q.current.is_empty() && !models.iter().any(|m| m.id == q.current);
     Ok(Html(
         ModelsPartial {
-            list: q.list,
             models,
+            default,
+            current: q.current,
+            keep_current,
             hint,
         }
         .render()?,
