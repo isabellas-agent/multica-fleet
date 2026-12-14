@@ -105,6 +105,10 @@ pub fn router(portal: Portal) -> Router {
             get(|| async { asset(XTERM_CSS, "text/css") }),
         )
         .route(
+            "/static/portal.js",
+            get(|| async { asset(PORTAL_JS, "text/javascript") }),
+        )
+        .route(
             "/static/terminal.js",
             get(|| async { asset(TERMINAL_JS, "text/javascript") }),
         )
@@ -549,6 +553,7 @@ const XTERM_JS: &[u8] = include_bytes!("../static/xterm.js");
 const XTERM_FIT: &[u8] = include_bytes!("../static/xterm-addon-fit.js");
 const XTERM_CSS: &[u8] = include_bytes!("../static/xterm.css");
 const TERMINAL_JS: &[u8] = include_bytes!("../static/terminal.js");
+const PORTAL_JS: &[u8] = include_bytes!("../static/portal.js");
 
 fn asset(body: &'static [u8], ty: &'static str) -> Response {
     (

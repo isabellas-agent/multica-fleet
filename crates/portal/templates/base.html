@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/static/portal.css">
   <script src="/static/htmx.min.js" defer></script>
   <script src="/static/htmx-sse.min.js" defer></script>
+  <script src="/static/portal.js" defer></script>
 </head>
 <body data-page="{% block page %}{% endblock %}"{% if let Some(csrf) = csrf %} hx-headers='{"X-CSRF-Token": "{{ csrf }}"}'{% endif %}>
 {% block body %}

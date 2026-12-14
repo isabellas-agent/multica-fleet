@@ -149,6 +149,38 @@ pub async fn kube_with(items: Vec<Value>, machines: Vec<Value>) -> MockServer {
         .mount(&s)
         .await;
     Mock::given(method("GET"))
+        .and(path(
+            "/api/v1/namespaces/fleet-system/secrets/tok-alice-1-github",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "apiVersion": "v1", "kind": "Secret",
+            "metadata": {"name": "tok-alice-1-github", "namespace": "fleet-system"},
+            "data": {"GH_TOKEN": "dA=="}
+        })))
+        .mount(&s)
+        .await;
+    // MCP servers: "docs" for everyone, "gitea" for group "dev"
+    Mock::given(method("GET"))
+        .and(path(format!("{NS_API}/fleet-system/mcpservers")))
+        .respond_with(list(
+            "McpServerList",
+            vec![
+                json!({
+                    "apiVersion": "fleet.niki-on-github.github.io/v1alpha1", "kind": "McpServer",
+                    "metadata": {"name": "docs", "namespace": "fleet-system"},
+                    "spec": {"url": "https://docs.example/mcp", "description": "Docs search"}
+                }),
+                json!({
+                    "apiVersion": "fleet.niki-on-github.github.io/v1alpha1", "kind": "McpServer",
+                    "metadata": {"name": "gitea", "namespace": "fleet-system"},
+                    "spec": {"command": "gitea-mcp", "groups": ["dev"],
+                             "env": {"GITEA_TOKEN": "${GITEA_TOKEN}"}}
+                }),
+            ],
+        ))
+        .mount(&s)
+        .await;
+    Mock::given(method("GET"))
         .and(path_regex(
             "^/api/v1/namespaces/fleet-system/secrets/[a-z0-9-]+$",
         ))

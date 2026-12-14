@@ -1,0 +1,83 @@
+// multica-fleet portal: dialogs, confirmations and the agent profile collision check.
+// Loaded as a file: the CSP allows no inline scripts.
+(function () {
+  'use strict';
+
+  function openDialog(id) {
+    var d = document.getElementById(id);
+    if (d && typeof d.showModal === 'function' && !d.open) {
+      d.showModal();
+      var first = d.querySelector('input:not([type=hidden]), select, textarea');
+      if (first) first.focus();
+    }
+    return d;
+  }
+
+  document.addEventListener('click', function (e) {
+    var opener = e.target.closest('[data-open-dialog]');
+    if (opener) {
+      e.preventDefault();
+      var d = openDialog(opener.getAttribute('data-open-dialog'));
+      // dialogs that load their content when opened (agent activity)
+      if (d && d.hasAttribute('data-load') && window.htmx) {
+        window.htmx.trigger(d, 'dialog-open');
+      }
+      return;
+    }
+    var closer = e.target.closest('[data-close-dialog]');
+    if (closer) {
+      e.preventDefault();
+      var dialog = closer.closest('dialog');
+      if (dialog) dialog.close();
+    }
+  });
+
+  document.addEventListener('submit', function (e) {
+    var form = e.target.closest('form[data-confirm]');
+    if (form && !window.confirm(form.getAttribute('data-confirm'))) e.preventDefault();
+  });
+
+  // --- agent profiles: two picked profiles must not set one variable to different values -----
+  // Each profile checkbox carries data-vars='{"VAR": "<fingerprint>"}' (an HMAC of the value,
+  // never the value itself). A collision is shown at once and blocks the submit button.
+  function checkCollisions(form) {
+    var seen = {};
+    var clashes = [];
+    form.querySelectorAll('input[data-vars]').forEach(function (box) {
+      if (!box.checked) return;
+      var vars = {};
+      try { vars = JSON.parse(box.getAttribute('data-vars') || '{}'); } catch (err) { vars = {}; }
+      var profile = box.getAttribute('data-profile') || box.value;
+      Object.keys(vars).forEach(function (name) {
+        var prev = seen[name];
+        if (prev && prev.fp !== vars[name]) {
+          clashes.push(name + ' (' + prev.profile + ' ≠ ' + profile + ')');
+        } else if (!prev) {
+          seen[name] = { fp: vars[name], profile: profile };
+        }
+      });
+    });
+    var out = form.querySelector('[data-collisions]');
+    var submit = form.querySelector('button[type=submit]');
+    if (out) {
+      out.hidden = clashes.length === 0;
+      out.textContent = clashes.length
+        ? 'These profiles set the same variable to different values: ' + clashes.join(', ') + '. Pick only one of them.'
+        : '';
+    }
+    if (submit) submit.disabled = clashes.length > 0;
+  }
+
+  document.addEventListener('change', function (e) {
+    if (e.target.matches('input[data-vars]')) checkCollisions(e.target.form);
+  });
+
+  function init() {
+    document.querySelectorAll('form').forEach(function (f) {
+      if (f.querySelector('input[data-vars]')) checkCollisions(f);
+    });
+    document.querySelectorAll('dialog[data-open-on-load]').forEach(function (d) { openDialog(d.id); });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();

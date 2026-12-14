@@ -327,86 +327,124 @@ async fn machine_page_and_upload_use_the_derived_token() {
     assert!(body.contains("machine is not running"));
 }
 
+fn decode(b64: &serde_json::Value) -> serde_json::Value {
+    use base64::Engine;
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(b64.as_str().unwrap())
+        .unwrap();
+    serde_json::from_slice(&raw).unwrap()
+}
+
 #[tokio::test]
-async fn tokens_and_env_profiles() {
+async fn agent_profiles() {
     let k = kube(vec![common::machine("web", "Online", false, &[])]).await;
-    let s = alice();
-    let (st, _, body) = call(app(&k.uri()), get("/tokens", &s)).await;
-    assert_eq!(st, StatusCode::OK);
-    assert!(body.contains("<code>github</code>") && body.contains("GH_TOKEN"));
+    let s = alice(); // no groups: sees "docs" but not "gitea"
+    let (st, _, body) = call(app(&k.uri()), get("/agent-profiles", &s)).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(body.contains(r#"name="mcp:docs""#), "{body}");
+    assert!(!body.contains(r#"name="mcp:gitea""#));
+    // the old token set is offered for moving; its value is never shown
+    assert!(body.contains("/agent-profiles/import/github") && body.contains("GH_TOKEN"));
     assert!(!body.contains("dA=="));
+    // the old pages redirect
+    let (st, loc, _) = call(app(&k.uri()), get("/tokens", &s)).await;
+    assert_eq!(
+        (st, loc.as_deref()),
+        (StatusCode::SEE_OTHER, Some("/agent-profiles"))
+    );
+
+    // reserved variables and MCP servers of other groups are refused
     let (st, _, body) = call(
         app(&k.uri()),
-        post("/tokens", &s, "name=ai&vars=MULTICA_TOKEN%3Dx"),
+        post("/agent-profiles", &s, "name=ai&vars=MULTICA_TOKEN%3Dx"),
     )
     .await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(body.contains("set by the machine itself"));
+    assert!(body.contains("set by the machine itself") && body.contains("data-open-on-load"));
+    let (st, _, body) = call(
+        app(&k.uri()),
+        post("/agent-profiles", &s, "name=ai&vars=A%3D1&mcp%3Agitea=on"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.contains("not available to you"));
+    assert!(common::applied(&k).await.is_empty());
+
     let (st, loc, _) = call(
         app(&k.uri()),
-        post("/tokens", &s, "name=ai&vars=OPENAI_API_KEY%3Dsk-1"),
+        post(
+            "/agent-profiles",
+            &s,
+            "name=ai&description=AI&vars=OPENAI_API_KEY%3Dsk-1&mcp%3Adocs=on",
+        ),
     )
     .await;
     assert_eq!(
         (st, loc.as_deref()),
-        (StatusCode::SEE_OTHER, Some("/tokens"))
+        (StatusCode::SEE_OTHER, Some("/agent-profiles"))
     );
-    call(app(&k.uri()), post("/tokens/github/delete", &s, "")).await;
+    let applied = common::applied(&k).await;
+    let (p, secret) = &applied[0];
+    assert!(p.ends_with("/secrets/envp-alice-1"), "{p}");
+    let ai = decode(&secret["data"]["ai.json"]);
+    assert_eq!(ai["vars"]["OPENAI_API_KEY"], json!("sk-1"));
+    assert_eq!(ai["mcpServers"], json!(["docs"]));
+    assert!(ai.get("mcp").is_none());
+    assert_eq!(
+        secret["metadata"]["annotations"]["fleet.niki-on-github.github.io/copy-as"],
+        json!("env-profiles")
+    );
 
-    let (st, _, _) = call(app(&k.uri()), get("/agent-envs", &s)).await;
-    assert_eq!(st, StatusCode::OK);
-    let (st, _, body) = call(
-        app(&k.uri()),
-        post(
-            "/agent-envs",
-            &s,
-            "name=gitea&description=G&vars=GITEA_HOST%3Dgit.example&mcp=%5B%5D",
-        ),
-    )
-    .await;
-    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(body.contains("MCP servers"));
+    // a member of "dev" may pick gitea
+    let mut dev = alice();
+    dev.groups = vec!["dev".into()];
     let (st, _, _) = call(
         app(&k.uri()),
         post(
-            "/agent-envs",
-            &s,
-            "name=gitea&description=G&vars=GITEA_HOST%3Dgit.example&mcp=",
+            "/agent-profiles",
+            &dev,
+            "name=git&vars=GITEA_TOKEN%3Dg&mcp%3Agitea=on",
         ),
     )
     .await;
     assert_eq!(st, StatusCode::SEE_OTHER);
 
+    // Claude token: checked, saved into profile "claude"
+    let (st, _, body) = call(
+        app(&k.uri()),
+        post("/agent-profiles/claude-token", &s, "token=ghp_nope"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.contains("not a Claude token"));
+    let (st, _, body) = call(
+        app(&k.uri()),
+        post(
+            "/agent-profiles/claude-token",
+            &s,
+            "token=sk-ant-oat01-abcdef0123456789%0Aabc",
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(body.contains("saved in agent profile"));
     let applied = common::applied(&k).await;
-    let find = |p: &str| {
-        applied
-            .iter()
-            .find(|(path, _)| path.ends_with(p))
-            .map(|(_, b)| b.clone())
-    };
-    let tok = find("/secrets/tok-alice-1-ai").unwrap();
-    assert_eq!(tok["data"]["OPENAI_API_KEY"], json!("c2stMQ=="));
+    let claude = decode(&applied.last().unwrap().1["data"]["claude.json"]);
     assert_eq!(
-        tok["metadata"]["annotations"]["fleet.niki-on-github.github.io/copy-as"],
-        json!("token-ai")
+        claude["vars"]["CLAUDE_CODE_OAUTH_TOKEN"],
+        json!("sk-ant-oat01-abcdef0123456789abc")
     );
-    assert!(
-        applied
-            .iter()
-            .any(|(p, _)| p == "DELETE /api/v1/namespaces/fleet-system/secrets/tok-alice-1-github")
-    );
-    let envp = find("/secrets/envp-alice-1").unwrap();
-    let gitea: serde_json::Value = {
-        use base64::Engine;
-        let raw = base64::engine::general_purpose::STANDARD
-            .decode(envp["data"]["gitea.json"].as_str().unwrap())
-            .unwrap();
-        serde_json::from_slice(&raw).unwrap()
-    };
-    assert_eq!(gitea["vars"]["GITEA_HOST"], json!("git.example"));
+
+    // moving the old token set: profile written, token set deleted
+    let (st, _, _) = call(app(&k.uri()), post("/agent-profiles/import/github", &s, "")).await;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    let applied = common::applied(&k).await;
+    let n = applied.len();
+    let github = decode(&applied[n - 2].1["data"]["github.json"]);
+    assert_eq!(github["vars"]["GH_TOKEN"], json!("t"));
     assert_eq!(
-        envp["metadata"]["annotations"]["fleet.niki-on-github.github.io/copy-as"],
-        json!("env-profiles")
+        applied[n - 1].0,
+        "DELETE /api/v1/namespaces/fleet-system/secrets/tok-alice-1-github"
     );
 }
 
