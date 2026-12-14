@@ -6,115 +6,12 @@
 <div class="page-header">
   <div>
     <h1>Usage</h1>
-    <p>How much of your plans is used, collected on each machine from the CLIs' own logs and
-      usage endpoints.</p>
+    <p>How much of your plans is used: each <a href="/subscriptions">subscription</a> once, then each machine's own
+      CLI logins and token usage, collected on the machines from the CLIs' own logs and usage endpoints.</p>
   </div>
 </div>
 
-{% if machines.is_empty() %}
-<section class="card"><div class="card-body"><p class="hint">No machines yet; create one to see usage.</p></div></section>
-{% endif %}
-
-{% for m in machines %}
-<section class="card">
-  <div class="card-header">
-    <div>
-      <h2><a href="/machines/{{ m.machine }}">{{ m.display_name }}</a></h2>
-      <p class="hint"><code>{{ m.machine }}</code></p>
-    </div>
-  </div>
-  <div class="card-body">
-  {% if let Some(note) = m.note %}
-    <p class="hint">{{ note }}</p>
-  {% else %}
-  {% if let Some(error) = m.error %}
-    <div class="alert alert-error" role="alert"><p>Usage unavailable: {{ error }}</p></div>
-  {% else %}
-
-    {% if let Some(c) = m.claude %}
-    <div class="usage-section">
-      <div class="usage-head">
-        <h3>Claude Code</h3>
-        <span class="badge {% if c.logged_in %}ok{% else %}idle{% endif %}">{{ c.login_line }}</span>
-      </div>
-      {% if !c.sources.is_empty() %}<p class="hint">Transcripts: <span class="mono">{{ c.sources }}</span></p>{% endif %}
-      {% if let Some(e) = c.error %}<div class="alert alert-error" role="alert"><p>{{ e }}</p></div>{% endif %}
-
-      {% if let Some(e) = c.limits_error %}<p class="hint error">{{ e }}</p>{% endif %}
-      {% if !c.limits.is_empty() %}
-      <div class="limit-groups">
-        {% for g in c.limits %}
-        <div class="limit-group">
-          <div class="limit-head"><span class="mono">{{ g.via }}</span>{% if g.is_error %}<span class="error">{{ g.note }}</span>{% else %}<span class="hint">{{ g.note }}</span>{% endif %}</div>
-          {% for w in g.windows %}
-          <div class="limit-row">
-            <span class="label">{{ w.label }}</span>
-            <progress class="meter{% if !w.level.is_empty() %} {{ w.level }}{% endif %}" value="{{ w.percent }}" max="100"></progress>
-            <strong>{{ w.percent_text }}</strong>
-            <small class="hint">{{ w.hint }}</small>
-          </div>
-          {% endfor %}
-        </div>
-        {% endfor %}
-      </div>
-      {% endif %}
-
-      <div class="stats usage-tiles">
-        {% for t in c.tiles %}
-        <div class="card stat" title="{{ t.title }}"><div class="label">{{ t.label }}</div><div class="value">{{ t.value }}</div><div class="hint">{{ t.hint }}</div></div>
-        {% endfor %}
-      </div>
-      {% if !c.models.is_empty() %}<p class="hint">Models (7 days): {{ c.models.join(" · ") }}</p>{% endif %}
-
-      {% if !c.daily.is_empty() %}
-      <div class="table-wrap">
-      <table class="machines usage-daily">
-        <thead><tr><th>Day (UTC)</th><th>Tokens</th><th>Activity</th><th></th></tr></thead>
-        <tbody>
-        {% for d in c.daily %}
-        <tr>
-          <td><small>{{ d.label }}</small></td>
-          <td>{{ d.value }}</td>
-          <td><progress class="meter" value="{{ d.total }}" max="{{ d.max }}"></progress></td>
-          <td><small class="hint">{{ d.hint }}</small></td>
-        </tr>
-        {% endfor %}
-        </tbody>
-      </table>
-      </div>
-      {% endif %}
-    </div>
-    {% endif %}
-
-    {% if let Some(e) = m.go_error %}
-    <div class="usage-section">
-      <div class="usage-head"><h3>OpenCode Go</h3><span class="badge idle">no data</span></div>
-      <p class="hint error">{{ e }}</p>
-    </div>
-    {% else %}{% if !m.go.is_empty() %}
-    <div class="usage-section">
-      <div class="usage-head"><h3>OpenCode Go</h3></div>
-      <div class="limit-groups">
-        {% for g in m.go %}
-        <div class="limit-group">
-          <div class="limit-head"><span class="mono">{{ g.via }}</span>{% if g.is_error %}<span class="error">{{ g.note }}</span>{% else %}<span class="hint">{{ g.note }}</span>{% endif %}</div>
-          {% for w in g.windows %}
-          <div class="limit-row">
-            <span class="label">{{ w.label }}</span>
-            <progress class="meter{% if !w.level.is_empty() %} {{ w.level }}{% endif %}" value="{{ w.percent }}" max="100"></progress>
-            <strong>{{ w.percent_text }}</strong>
-            <small class="hint">{{ w.hint }}</small>
-          </div>
-          {% endfor %}
-        </div>
-        {% endfor %}
-      </div>
-    </div>
-    {% endif %}{% endif %}
-
-  {% endif %}
-  {% endif %}
-  </div>
-</section>
-{% endfor %}
+<div class="usage-data" hx-get="/usage/data" hx-trigger="load" hx-swap="innerHTML" data-timeout-message="Asking the machines for usage took too long.">
+  <section class="card"><div class="card-body"><p class="loading"><span class="spinner" aria-hidden="true"></span> Asking your machines for usage… this can take a few seconds.</p></div></section>
+</div>
 {% endblock %}

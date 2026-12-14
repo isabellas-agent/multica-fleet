@@ -139,7 +139,11 @@ async fn usage_page_renders_machine_collectors() {
         .respond_with(ResponseTemplate::new(200).set_body_json(payload()))
         .mount(&fleet)
         .await;
+    // the page renders at once and loads its content with a spinner
     let (st, body) = get_page(app(&k.uri(), Some(&fleet.uri())), "/usage").await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(body.contains(r#"hx-get="/usage/data""#) && body.contains("spinner"));
+    let (st, body) = get_page(app(&k.uri(), Some(&fleet.uri())), "/usage/data").await;
     assert_eq!(st, StatusCode::OK, "{body}");
     // Claude Code section: login, plan limits, tiles, models, daily bars
     assert!(body.contains("Claude Code"), "{body}");
@@ -168,7 +172,7 @@ async fn usage_page_renders_machine_collectors() {
 #[tokio::test]
 async fn usage_page_survives_an_unreachable_machine() {
     let k = kube().await;
-    let (st, body) = get_page(app(&k.uri(), Some("http://127.0.0.1:9")), "/usage").await;
+    let (st, body) = get_page(app(&k.uri(), Some("http://127.0.0.1:9")), "/usage/data").await;
     assert_eq!(st, StatusCode::OK, "{body}");
     assert!(body.contains("Usage unavailable"), "{body}");
 }

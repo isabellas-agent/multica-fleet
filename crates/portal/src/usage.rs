@@ -8,11 +8,22 @@
 //! renders it. No token is configured in the portal: the collectors read the CLIs' own logins on
 //! the machine, exactly as the web UI did.
 //!
+//! Subscriptions (`crate::subscriptions`) come first: the plan limits of each configured
+//! subscription are shown once — the machines all see the same subscriptions (they mount the same
+//! profiles Secret, `usage_cli.py` labels their tokens `agent profile sub_<name>`), so the first
+//! machine that reports a subscription answers for it, however many agents use it. The machine
+//! sections below show what is not a subscription: the machine's own CLI logins and the token
+//! usage from its transcripts.
+//!
+//! The page itself renders at once; its content (`/usage/data`) is loaded with a spinner, since
+//! asking every machine can take seconds.
+//!
 //! Adding another provider is a collector in `agents_info.py` + `usage_cli.py` and a section here.
 
 use askama::Template;
 use axum::Router;
 use axum::extract::State;
+use axum::response::Html;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use futures_util::future::join_all;
@@ -28,7 +39,9 @@ use crate::session::{Session, User};
 use crate::{AppError, AppState, page};
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/usage", get(page_handler))
+    Router::new()
+        .route("/usage", get(shell))
+        .route("/usage/data", get(data))
 }
 
 // ------------------------------------------------------------------ wire shapes
@@ -351,36 +364,111 @@ fn window_views(windows: &[Window], now: f64) -> Vec<WindowView> {
 fn group_views(groups: &[LimitGroup], prefix: &str, now: f64) -> Vec<GroupView> {
     groups
         .iter()
-        .map(|g| {
-            let mut via = format!("{prefix} {}", g.sources.join(", "));
-            if let Some(sub) = g.subscription.as_deref().filter(|s| !s.is_empty()) {
-                via.push_str(&format!(" · {sub}"));
-            }
-            if !g.key_hint.is_empty() {
-                via.push_str(&format!(" · key {}", g.key_hint));
-            }
-            let (note, is_error) = match &g.error {
-                Some(e) if g.stale => {
-                    let since = g
-                        .windows_checked_at
-                        .map(|t| duration(now - t))
-                        .unwrap_or_default();
-                    (format!("{e} · showing data from {since} ago"), true)
+        .map(|g| group_view(g, &format!("{prefix} {}", g.sources.join(", ")), now))
+        .collect()
+}
+
+fn group_view(g: &LimitGroup, via: &str, now: f64) -> GroupView {
+    let mut via = via.trim().to_string();
+    if let Some(sub) = g.subscription.as_deref().filter(|s| !s.is_empty()) {
+        via.push_str(&format!(" · {sub} plan"));
+    }
+    if !g.key_hint.is_empty() {
+        via.push_str(&format!(" · key {}", g.key_hint));
+    }
+    let (note, is_error) = match &g.error {
+        Some(e) if g.stale => {
+            let since = g
+                .windows_checked_at
+                .map(|t| duration(now - t))
+                .unwrap_or_default();
+            (format!("{e} · showing data from {since} ago"), true)
+        }
+        Some(e) => (e.clone(), true),
+        None => (
+            format!(
+                "checked {} ago",
+                duration(now - g.checked_at.unwrap_or(now))
+            ),
+            false,
+        ),
+    };
+    GroupView {
+        via: via.trim_start_matches(" · ").to_string(),
+        note,
+        is_error,
+        windows: window_views(&g.windows, now),
+    }
+}
+
+/// Subscription names a collector group came from: `usage_cli.py` labels values found in agent
+/// profiles `agent profile <entry>, <entry>`, subscriptions are the `sub_<name>` entries.
+pub fn subscription_sources(sources: &[String]) -> Vec<String> {
+    sources
+        .iter()
+        .filter_map(|s| s.strip_prefix("agent profile "))
+        .flat_map(|rest| rest.split(','))
+        .filter_map(|n| n.trim().strip_prefix(crate::secrets::SUBSCRIPTION_PREFIX))
+        .map(String::from)
+        .collect()
+}
+
+/// The usage of one configured subscription, shown once.
+pub struct SubscriptionUsage {
+    pub name: String,
+    pub harness: String,
+    pub cli: String,
+    pub description: String,
+    /// `(collector, limits)`: "Plan limits" (Claude), "OpenCode Go".
+    pub groups: Vec<(&'static str, GroupView)>,
+    pub note: Option<String>,
+}
+
+/// One entry per subscription: its limit windows from the first machine that reports them (a
+/// fresh answer preferred over a stale or failed one).
+pub fn subscription_usage(
+    subs: &[crate::subscriptions::Subscription],
+    payloads: &[&Value],
+    now: f64,
+) -> Vec<SubscriptionUsage> {
+    let collectors: [(&str, &'static str); 2] = [
+        ("claude_limits", "Plan limits"),
+        ("opencode_go", "OpenCode Go"),
+    ];
+    subs.iter()
+        .map(|sub| {
+            let mut groups = vec![];
+            for (key, label) in collectors {
+                let found: Vec<LimitGroup> = payloads
+                    .iter()
+                    .flat_map(|p| parse_list::<LimitGroup>(p.get(key)).0)
+                    .filter(|g| subscription_sources(&g.sources).contains(&sub.name))
+                    .collect();
+                let best = found
+                    .iter()
+                    .find(|g| g.error.is_none())
+                    .or_else(|| found.iter().find(|g| !g.windows.is_empty()))
+                    .or(found.first());
+                if let Some(g) = best {
+                    groups.push((label, group_view(g, "", now)));
                 }
-                Some(e) => (e.clone(), true),
-                None => (
-                    format!(
-                        "checked {} ago",
-                        duration(now - g.checked_at.unwrap_or(now))
-                    ),
-                    false,
-                ),
+            }
+            let note = if !groups.is_empty() {
+                None
+            } else if payloads.is_empty() {
+                Some("No running machine to ask; start one to see usage.".to_string())
+            } else if matches!(sub.harness.as_str(), "claude" | "opencode" | "pi" | "omp") {
+                Some("No usage reported for it yet (only Claude Code tokens and OpenCode Go keys have plan limits to show).".to_string())
+            } else {
+                Some(format!("No usage collector for {} yet.", sub.harness_label()))
             };
-            GroupView {
-                via,
+            SubscriptionUsage {
+                name: sub.name.clone(),
+                harness: sub.harness.clone(),
+                cli: sub.harness_label(),
+                description: sub.description.clone(),
+                groups,
                 note,
-                is_error,
-                windows: window_views(&g.windows, now),
             }
         })
         .collect()
@@ -391,8 +479,14 @@ pub fn machine_usage(machine: &str, display_name: &str, payload: &Value, now: f6
     let claude: Claude =
         serde_json::from_value(payload.get("claude").cloned().unwrap_or(Value::Null))
             .unwrap_or_default();
+    // subscriptions are shown once at the top, not per machine
+    let own = |mut groups: Vec<LimitGroup>| {
+        groups.retain(|g| subscription_sources(&g.sources).is_empty());
+        groups
+    };
     let (limit_groups, limits_error) = parse_list::<LimitGroup>(payload.get("claude_limits"));
     let (go_groups, go_error) = parse_list::<LimitGroup>(payload.get("opencode_go"));
+    let (limit_groups, go_groups) = (own(limit_groups), own(go_groups));
 
     let limits = group_views(&limit_groups, "plan limits ·", now);
 
@@ -544,11 +638,28 @@ async fn machines_of(st: &AppState, account: &Account) -> Result<Vec<Machine>, A
     Ok(items)
 }
 
-async fn page_handler(State(st): State<AppState>, User(user): User) -> Result<Response, AppError> {
+/// The page; its content comes from [`data`] (loaded with a spinner).
+async fn shell(State(st): State<AppState>, User(user): User) -> Result<Response, AppError> {
+    if st.0.account_of(&user).await?.is_none() {
+        return Ok(Redirect::to("/account").into_response());
+    }
+    Ok(page(UsagePage {
+        csrf: Some(user.csrf.clone()),
+        user,
+    })?
+    .into_response())
+}
+
+async fn data(State(st): State<AppState>, User(user): User) -> Result<Response, AppError> {
     let Some(a) = st.0.account_of(&user).await? else {
         return Ok(Redirect::to("/account").into_response());
     };
-    let machines = machines_of(&st, &a).await?;
+    let acc = a.name_any();
+    let (machines, stored) = tokio::join!(
+        machines_of(&st, &a),
+        crate::secrets::load_profiles(&st, &acc)
+    );
+    let (machines, stored) = (machines?, stored?);
     let ns = api::account_namespace(&a.name_any());
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -564,37 +675,51 @@ async fn page_handler(State(st): State<AppState>, User(user): User) -> Result<Re
         let portal = portal.clone();
         async move {
             if paused {
-                return MachineUsage {
-                    machine: name.clone(),
-                    display_name: display,
-                    note: Some("Machine is paused; start it to see usage.".into()),
-                    error: None,
-                    claude: None,
-                    go: vec![],
-                    go_error: None,
-                };
+                return (
+                    MachineUsage {
+                        machine: name.clone(),
+                        display_name: display,
+                        note: Some("Machine is paused; start it to see usage.".into()),
+                        error: None,
+                        claude: None,
+                        go: vec![],
+                        go_error: None,
+                    },
+                    None,
+                );
             }
             match portal.agent_usage(&ns, &name).await {
-                Ok(payload) => machine_usage(&name, &display, &payload, now),
-                Err(e) => MachineUsage {
-                    machine: name.clone(),
-                    display_name: display,
-                    note: None,
-                    error: Some(e),
-                    claude: None,
-                    go: vec![],
-                    go_error: None,
-                },
+                Ok(payload) => (machine_usage(&name, &display, &payload, now), Some(payload)),
+                Err(e) => (
+                    MachineUsage {
+                        machine: name.clone(),
+                        display_name: display,
+                        note: None,
+                        error: Some(e),
+                        claude: None,
+                        go: vec![],
+                        go_error: None,
+                    },
+                    None,
+                ),
             }
         }
     });
-    let machines: Vec<MachineUsage> = join_all(futures).await;
-
-    Ok(page(UsagePage {
-        csrf: Some(user.csrf.clone()),
-        user,
-        machines,
-    })?
+    let (machines, payloads): (Vec<MachineUsage>, Vec<Option<Value>>) =
+        join_all(futures).await.into_iter().unzip();
+    let payloads: Vec<&Value> = payloads.iter().flatten().collect();
+    let subscriptions = subscription_usage(
+        &crate::subscriptions::subscriptions_of(&stored),
+        &payloads,
+        now,
+    );
+    Ok(Html(
+        UsageData {
+            subscriptions,
+            machines,
+        }
+        .render()?,
+    )
     .into_response())
 }
 
@@ -603,6 +728,12 @@ async fn page_handler(State(st): State<AppState>, User(user): User) -> Result<Re
 struct UsagePage {
     csrf: Option<String>,
     user: Session,
+}
+
+#[derive(Template)]
+#[template(path = "_usage.html")]
+struct UsageData {
+    subscriptions: Vec<SubscriptionUsage>,
     machines: Vec<MachineUsage>,
 }
 
@@ -679,6 +810,56 @@ mod tests {
         assert!(m.go[0].note.contains("showing data from"));
         assert!(m.go[0].via.contains("key …abcd"));
         assert_eq!(m.go[0].windows[0].percent_text, "10%");
+    }
+
+    #[test]
+    fn subscriptions_are_shown_once() {
+        let now = 1797268800.0;
+        let group = |sources: Value, pct: f64, err: Value| {
+            json!({"id": "x", "sources": sources, "subscription": "max", "checked_at": now,
+                   "error": err, "windows": [{"id": "five_hour", "label": "5 hours", "percent": pct}]})
+        };
+        // two machines see the same subscription token; the first one has a failed check
+        let a = json!({"claude_limits": [
+            group(json!(["agent profile sub_max"]), 10.0, json!("unreachable")),
+            group(json!(["claude"]), 50.0, Value::Null),
+        ]});
+        let b = json!({"claude_limits": [group(json!(["agent profile gh, sub_max"]), 20.0, Value::Null)],
+                       "opencode_go": {"error": "boom"}});
+        let sub = |name: &str, harness: &str| crate::subscriptions::Subscription {
+            name: name.into(),
+            harness: harness.into(),
+            ..Default::default()
+        };
+        let subs = [
+            sub("max", "claude"),
+            sub("team", "codex"),
+            sub("idle", "claude"),
+        ];
+        let u = subscription_usage(&subs, &[&a, &b], now);
+        assert_eq!(u.len(), 3);
+        assert_eq!(u[0].groups.len(), 1);
+        assert_eq!(u[0].groups[0].0, "Plan limits");
+        assert_eq!(u[0].groups[0].1.windows[0].percent_text, "20%"); // the fresh answer
+        assert_eq!(u[0].groups[0].1.via, "max plan");
+        assert!(u[1].note.as_deref().unwrap().contains("Codex"));
+        assert!(u[2].note.as_deref().unwrap().contains("No usage reported"));
+        assert!(
+            subscription_usage(&subs, &[], now)[0]
+                .note
+                .as_deref()
+                .unwrap()
+                .contains("start one")
+        );
+        // the machine section keeps only its own logins
+        let m = machine_usage("web", "web", &a, now);
+        let c = m.claude.unwrap();
+        assert_eq!(c.limits.len(), 1);
+        assert_eq!(c.limits[0].windows[0].percent_text, "50%");
+        assert_eq!(
+            subscription_sources(&["agent profile gh, sub_a".into(), "claude".into()]),
+            ["a"]
+        );
     }
 
     #[test]

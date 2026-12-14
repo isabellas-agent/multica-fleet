@@ -12,7 +12,7 @@ the browser never talks to Kubernetes, and no page needs inline JavaScript or st
 | Machine detail | `/machines/{name}` | user | state, "Running now" (the machine's active tasks), Multica runtimes, disk meters, machine profile facts, file upload, "Open shell" (only if shells are enabled for the user; CLI logins are on Subscriptions) |
 | Terminal | `/machines/{name}/terminal` | user (shell: per account/admin setting; login: allow-list, opened from Subscriptions) | xterm.js over a WebSocket proxied to `fleet-agent` |
 | Agents | `/agents` | user | list of agents with what each is doing right now; create/edit in a dialog (CLI/runtime only at creation, subscription of that CLI, model, agent profiles with live collision check); activity dialog (current task + its latest steps) |
-| Usage | `/usage` | user | usage windows of the configured provider plugins (see below) |
+| Usage | `/usage` | user | each subscription's plan limits once, then per machine its own logins and token usage (see below); loaded with a spinner |
 | Machine profiles | `/profiles` | user | read-only list of the admin-managed `MachineProfile`s, validity, "used by", example YAML |
 | Agent profiles | `/agent-profiles` | user | named sets of environment variables (values shown and editable: key/value rows or one `KEY=value` text box, switchable) and MCP servers visible to the user's groups |
 | Subscriptions | `/subscriptions` | user | CLI logins: one subscription = one CLI (harness) + its credential variables, e.g. `CLAUDE_CODE_OAUTH_TOKEN`; "Open login terminal" runs a CLI's login command on a running machine |
@@ -135,8 +135,14 @@ web UI** usage feature (MIT) to the new architecture:
   one section per machine: login line, plan-limit meters (with "resets in …"), tiles for the
   current 5-hour block/today/7 days/30 days, models of the 7 days, 14 daily bars, and the OpenCode
   Go windows. Stale answers (provider unreachable) keep the last good numbers and say so.
-- No token is configured in the portal: the collectors use the CLIs' logins on the machine, as
-  the web UI did. The web UI's `WEBUI_*` variables still apply via the machine profile env
+- **Subscriptions first**: the collectors also read the tokens of the mounted agent profiles Secret
+  and label them `agent profile sub_<name>`. The portal shows every configured subscription once
+  — its plan-limit windows (Claude Code) or OpenCode Go windows from the first machine that reports
+  it, a fresh answer preferred — however many agents or machines use it. Those groups are left out of
+  the machine sections, which keep the machine's own CLI logins and the transcript token usage. A
+  subscription without a collector (e.g. Codex) or without a running machine says so.
+- The page renders at once; its content comes from `GET /usage/data`, loaded with a spinner (asking
+  every machine can take seconds). The web UI's `WEBUI_*` variables still apply via the machine profile env
   (`WEBUI_CLAUDE_LIMITS=0`, `WEBUI_OPENCODE_GO_USAGE=0`, `WEBUI_CLAUDE_LIMITS_URL`,
   `WEBUI_OPENCODE_GO_URL`, `WEBUI_CLAUDE_DIRS`).
 
