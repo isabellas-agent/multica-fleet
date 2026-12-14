@@ -280,6 +280,15 @@ async fn machine_page_and_upload_use_the_derived_token() {
         ])))
         .mount(&agent)
         .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/tasks"))
+        .and(hdr("authorization", auth.as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"tasks": [
+            {"cli": "claude", "model": "opus", "running_seconds": 750.0, "cpu": 42.4,
+             "rss": 536870912u64, "children": ["cargo", "rustc"]}
+        ]})))
+        .mount(&agent)
+        .await;
     Mock::given(method("PUT"))
         .and(path("/v1/files"))
         .and(query_param("path", ".codex/auth.json"))
@@ -293,9 +302,24 @@ async fn machine_page_and_upload_use_the_derived_token() {
     let a = || app_a(&k.uri(), Some(agent.uri()));
     let (st, _, body) = call(a(), get("/machines/web", &s)).await;
     assert_eq!(st, StatusCode::OK, "{body}");
-    assert!(body.contains("3 active task(s)"), "{body}");
-    assert!(body.contains("0.15.0"));
-    assert!(body.contains("256.0 MiB (25%)"));
+    assert!(body.contains(r#"<div class="value">3</div>"#), "{body}");
+    // no raw daemon health document any more
+    assert!(!body.contains("0.15.0") && !body.contains("Daemon health"));
+    assert!(
+        body.contains("256.0 MiB of 1.0 GiB") && body.contains("25% used"),
+        "{body}"
+    );
+    assert!(body.contains(r#"hx-get="/machines/web/running""#));
+    let (st, _, body) = call(a(), get("/machines/web/running", &s)).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(
+        body.contains("claude · opus") && body.contains("for 12m") && body.contains("CPU 42%"),
+        "{body}"
+    );
+    assert!(
+        body.contains("memory 512.0 MiB") && body.contains("runs cargo, rustc"),
+        "{body}"
+    );
 
     let boundary = "XyZ";
     let multipart = format!(

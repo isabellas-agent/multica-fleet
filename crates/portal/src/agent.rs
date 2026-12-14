@@ -19,6 +19,43 @@ pub struct AgentStatus {
     pub error: Option<String>,
 }
 
+/// One running agent CLI on a machine (`GET /v1/tasks`, the web UI's process view).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct RunningTask {
+    #[serde(default)]
+    pub cli: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub issue_id: String,
+    #[serde(default)]
+    pub agent_id: String,
+    #[serde(default)]
+    pub task_id: String,
+    #[serde(default)]
+    pub workspace_id: String,
+    #[serde(default)]
+    pub running_seconds: f64,
+    /// Percent of one core, summed over the process tree.
+    #[serde(default)]
+    pub cpu: f64,
+    #[serde(default)]
+    pub rss: u64,
+    #[serde(default)]
+    pub process_count: u64,
+    /// Commands running below the CLI (`cargo`, `node`, …).
+    #[serde(default)]
+    pub children: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct RunningTasks {
+    #[serde(default)]
+    pub tasks: Vec<RunningTask>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct DiskUsage {
     pub path: String,
@@ -67,12 +104,23 @@ impl Portal {
         machine: &str,
         path: &str,
     ) -> Result<T, String> {
+        self.agent_get_within(namespace, machine, path, Duration::from_secs(5))
+            .await
+    }
+
+    async fn agent_get_within<T: serde::de::DeserializeOwned>(
+        &self,
+        namespace: &str,
+        machine: &str,
+        path: &str,
+        timeout: Duration,
+    ) -> Result<T, String> {
         let (url, token) = self.agent(namespace, machine);
         let r = self
             .http
             .get(format!("{url}{path}"))
             .bearer_auth(token)
-            .timeout(Duration::from_secs(5))
+            .timeout(timeout)
             .send()
             .await
             .map_err(|e| format!("machine not reachable: {e}"))?;
@@ -88,6 +136,16 @@ impl Portal {
         machine: &str,
     ) -> Result<AgentStatus, String> {
         self.agent_get(namespace, machine, "/v1/status").await
+    }
+
+    /// Agent CLIs running on the machine (takes about a second: CPU needs two samples).
+    pub async fn agent_tasks(
+        &self,
+        namespace: &str,
+        machine: &str,
+    ) -> Result<RunningTasks, String> {
+        self.agent_get_within(namespace, machine, "/v1/tasks", Duration::from_secs(15))
+            .await
     }
 
     pub async fn agent_disk(

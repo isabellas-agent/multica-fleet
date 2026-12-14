@@ -263,7 +263,7 @@ async fn account(st: &AppState, user: &Session) -> Result<Result<Account, Respon
 }
 
 /// Multica client with the account's own key (from its key Secret in fleet-system).
-async fn client(st: &AppState, a: &Account) -> Result<Client, AppError> {
+pub(crate) async fn client(st: &AppState, a: &Account) -> Result<Client, AppError> {
     let r = &a.spec.multica.key_secret_ref;
     if r.namespace != SYSTEM_NAMESPACE {
         return Err(AppError(

@@ -8,6 +8,7 @@
 //! | `POST /v1/drain` | token | daemon `/shutdown`: stop claiming, finish running tasks |
 //! | `GET /v1/disk` | token | size/used/available of the machine's volumes |
 //! | `GET /v1/usage` | token | usage statistics of the agent CLIs (Claude Code, OpenCode Go) |
+//! | `GET /v1/tasks` | token | running agent CLI processes: task, issue, model, CPU, memory |
 //! | `GET /v1/terminal` | token | WebSocket terminal: shell or allowed login command ([`terminal`]) |
 //! | `PUT /v1/files?path=` | token | upload a file into the home volume ([`files`]) |
 
@@ -50,6 +51,9 @@ pub struct AgentState {
     /// Cached collection result: (collected at, JSON), so reloads do not rescan transcripts.
     pub usage_cache: tokio::sync::Mutex<Option<(std::time::Instant, Value)>>,
     pub usage_cache_ttl: Duration,
+    /// Python script behind `GET /v1/tasks` (`tasks_cli.py`: the web UI's process view).
+    pub tasks_script: Option<PathBuf>,
+    pub tasks_cache: tokio::sync::Mutex<Option<(std::time::Instant, Value)>>,
 }
 
 impl AgentState {
@@ -71,6 +75,8 @@ impl AgentState {
             usage_timeout: Duration::from_secs(25),
             usage_cache: tokio::sync::Mutex::new(None),
             usage_cache_ttl: Duration::from_secs(60),
+            tasks_script: Some("/usr/local/lib/multica-agent-runtime/webui/tasks_cli.py".into()),
+            tasks_cache: tokio::sync::Mutex::new(None),
         }
     }
 }
@@ -81,6 +87,7 @@ pub fn router(state: Arc<AgentState>) -> Router {
         .route("/v1/drain", post(drain))
         .route("/v1/disk", get(disk))
         .route("/v1/usage", get(usage))
+        .route("/v1/tasks", get(tasks))
         .route("/v1/terminal", get(terminal::terminal))
         .route(
             "/v1/files",
@@ -241,59 +248,78 @@ async fn usage(State(st): State<Arc<AgentState>>) -> Response {
     {
         return Json(v).into_response();
     }
-    let Some(script) = st.usage_script.as_ref() else {
-        return (
+    match run_script("usage", st.usage_script.as_ref(), st.usage_timeout).await {
+        Ok(v) => {
+            *st.usage_cache.lock().await = Some((std::time::Instant::now(), v.clone()));
+            Json(v).into_response()
+        }
+        Err((code, msg)) => (code, Json(json!({"error": msg}))).into_response(),
+    }
+}
+
+/// Agent CLIs running on the machine (the web UI's process view, `system_stats.agent_tasks`):
+/// per task its CLI, model, issue/task ids, run time, CPU and memory of its process tree.
+async fn tasks(State(st): State<Arc<AgentState>>) -> Response {
+    if let Some((at, v)) = st.tasks_cache.lock().await.clone()
+        && at.elapsed() < Duration::from_secs(4)
+    {
+        return Json(v).into_response();
+    }
+    match run_script("tasks", st.tasks_script.as_ref(), Duration::from_secs(10)).await {
+        Ok(v) => {
+            *st.tasks_cache.lock().await = Some((std::time::Instant::now(), v.clone()));
+            Json(v).into_response()
+        }
+        Err((code, msg)) => (code, Json(json!({"error": msg}))).into_response(),
+    }
+}
+
+/// Runs a collector script (`python3 <script>`) that prints one JSON document.
+async fn run_script(
+    what: &str,
+    script: Option<&PathBuf>,
+    timeout: Duration,
+) -> Result<Value, (StatusCode, String)> {
+    let Some(script) = script else {
+        return Err((
             StatusCode::NOT_FOUND,
-            Json(json!({"error": "usage collection is disabled"})),
-        )
-            .into_response();
+            format!("{what} collection is disabled"),
+        ));
     };
     if !script.exists() {
-        return (
+        return Err((
             StatusCode::NOT_FOUND,
-            Json(json!({"error": format!("usage script missing: {}", script.display())})),
-        )
-            .into_response();
+            format!("{what} script missing: {}", script.display()),
+        ));
     }
-    let run = tokio::process::Command::new("python3").arg(script).output();
-    match tokio::time::timeout(st.usage_timeout, run).await {
+    let run = tokio::process::Command::new("python3")
+        .arg(script)
+        .kill_on_drop(true)
+        .output();
+    match tokio::time::timeout(timeout, run).await {
         Ok(Ok(o)) if o.status.success() => {
             let stdout = String::from_utf8_lossy(&o.stdout);
-            match serde_json::from_str::<Value>(&stdout) {
-                Ok(v) => {
-                    *st.usage_cache.lock().await = Some((std::time::Instant::now(), v.clone()));
-                    Json(v).into_response()
-                }
-                Err(e) => (
+            serde_json::from_str::<Value>(&stdout).map_err(|e| {
+                (
                     StatusCode::BAD_GATEWAY,
-                    Json(json!({"error": format!("usage output is not JSON: {e}")})),
+                    format!("{what} output is not JSON: {e}"),
                 )
-                    .into_response(),
-            }
+            })
         }
         Ok(Ok(o)) => {
             let stderr = String::from_utf8_lossy(&o.stderr);
             let tail: Vec<&str> = stderr.lines().rev().take(5).collect();
             let tail: String = tail.into_iter().rev().collect::<Vec<_>>().join(" | ");
-            (
+            Err((
                 StatusCode::BAD_GATEWAY,
-                Json(json!({"error": format!("usage collection failed ({}): {tail}", o.status)})),
-            )
-                .into_response()
+                format!("{what} collection failed ({}): {tail}", o.status),
+            ))
         }
-        Ok(Err(e)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": e.to_string()})),
-        )
-            .into_response(),
-        Err(_) => (
+        Ok(Err(e)) => Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
+        Err(_) => Err((
             StatusCode::GATEWAY_TIMEOUT,
-            Json(json!({"error": format!(
-                "usage collection timed out after {}s",
-                st.usage_timeout.as_secs()
-            )})),
-        )
-            .into_response(),
+            format!("{what} collection timed out after {}s", timeout.as_secs()),
+        )),
     }
 }
 
@@ -445,6 +471,22 @@ mod tests {
         let (status, v) = call(app, "GET", "/v1/usage", Some("secret")).await;
         assert_eq!(status, StatusCode::OK, "{v}");
         assert_eq!(v["claude"]["login"]["logged_in"], true);
+    }
+
+    #[tokio::test]
+    async fn tasks_run_their_script() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("tasks.py");
+        std::fs::write(
+            &script,
+            "import json; print(json.dumps({'tasks': [{'cli': 'claude', 'issue_id': 'i1'}]}))\n",
+        )
+        .unwrap();
+        let mut s = AgentState::new("secret".into(), "http://127.0.0.1:9".into(), vec![]);
+        s.tasks_script = Some(script);
+        let (status, v) = call(router(Arc::new(s)), "GET", "/v1/tasks", Some("secret")).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(v["tasks"][0]["cli"], "claude");
     }
 
     #[tokio::test]

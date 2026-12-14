@@ -3,6 +3,7 @@
 //! is a name, a display name and a machine profile: CLIs, parallel tasks, CPU/memory and volume
 //! sizes come from the profile, and changes that need a restart wait until no task runs.
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::time::Duration;
 
@@ -35,6 +36,7 @@ pub fn routes() -> Router<AppState> {
         .route("/machines/new", get(new_form).post(create))
         .route("/machines/{name}/edit", get(edit_form).post(update))
         .route("/machines/{name}", get(detail))
+        .route("/machines/{name}/running", get(running))
         .route(
             "/machines/{name}/files",
             post(upload).layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024)),
@@ -847,6 +849,14 @@ mod tests {
 
 // ------------------------------------------------------------------ machine page
 
+/// A runtime of the machine as Multica reports it.
+pub struct RuntimeView {
+    pub name: String,
+    pub provider: String,
+    pub online: bool,
+    pub status: String,
+}
+
 #[derive(Template)]
 #[template(path = "machine.html")]
 struct DetailPage {
@@ -854,14 +864,79 @@ struct DetailPage {
     user: Session,
     row: Row,
     image: String,
-    runtimes: Vec<String>,
+    profile: Option<ProfileChoice>,
+    runtimes: Vec<RuntimeView>,
+    runtimes_note: Option<String>,
     status: Result<crate::agent::AgentStatus, String>,
-    daemon_json: String,
     disk: Result<Vec<crate::agent::DiskUsage>, String>,
     notice: Option<String>,
     error: Option<String>,
     shell: bool,
     logins: Vec<String>,
+    online: bool,
+}
+
+fn machine_online(m: &Machine) -> bool {
+    m.status
+        .as_ref()
+        .is_some_and(|s| s.phase != api::MachinePhase::Paused)
+        && m.metadata.deletion_timestamp.is_none()
+}
+
+/// The machine's runtimes with name, CLI and status from Multica (one call per workspace).
+async fn runtime_views(
+    st: &AppState,
+    a: &Account,
+    m: &Machine,
+) -> (Vec<RuntimeView>, Option<String>) {
+    let refs = m.status.clone().unwrap_or_default().runtimes;
+    if refs.is_empty() {
+        return (vec![], None);
+    }
+    let fallback = || -> Vec<RuntimeView> {
+        refs.iter()
+            .map(|r| RuntimeView {
+                name: if r.provider.is_empty() {
+                    "runtime".into()
+                } else {
+                    r.provider.clone()
+                },
+                provider: r.provider.clone(),
+                online: false,
+                status: "unknown".into(),
+            })
+            .collect()
+    };
+    let c = match crate::agents::client(st, a).await {
+        Ok(c) => c,
+        Err(e) => return (fallback(), Some(e.1)),
+    };
+    let mut workspaces: Vec<&str> = refs.iter().map(|r| r.workspace_id.as_str()).collect();
+    workspaces.sort();
+    workspaces.dedup();
+    let mut out = vec![];
+    for ws in workspaces {
+        match c.my_runtimes(ws).await {
+            Ok(list) => out.extend(
+                list.into_iter()
+                    .filter(|r| refs.iter().any(|x| x.id == r.id))
+                    .map(|r| RuntimeView {
+                        name: r.custom_name.unwrap_or(r.name),
+                        provider: r.provider,
+                        online: r.status == "online",
+                        status: r.status,
+                    }),
+            ),
+            Err(e) => {
+                return (
+                    fallback(),
+                    Some(format!("Multica did not answer ({})", e.reason())),
+                );
+            }
+        }
+    }
+    out.sort_by(|a, b| a.provider.cmp(&b.provider));
+    (out, None)
 }
 
 async fn detail_page(
@@ -874,47 +949,141 @@ async fn detail_page(
 ) -> Result<Html<String>, AppError> {
     let namespace = ns(a);
     let name = m.name_any();
-    let online = m
-        .status
-        .as_ref()
-        .is_some_and(|s| s.phase != api::MachinePhase::Paused)
-        && m.metadata.deletion_timestamp.is_none();
-    let (status, disk) = if online {
-        tokio::join!(
-            st.0.agent_status(&namespace, &name),
-            st.0.agent_disk(&namespace, &name)
-        )
-    } else {
-        (
-            Err("machine is not running".into()),
-            Err("machine is not running".into()),
-        )
-    };
-    let daemon_json = status
-        .as_ref()
-        .ok()
-        .and_then(|s| s.daemon.as_ref())
-        .and_then(|d| serde_json::to_string_pretty(d).ok())
-        .unwrap_or_default();
+    let online = machine_online(m);
+    let ((status, disk), (runtimes, runtimes_note), profiles) = tokio::join!(
+        async {
+            if online {
+                tokio::join!(
+                    st.0.agent_status(&namespace, &name),
+                    st.0.agent_disk(&namespace, &name)
+                )
+            } else {
+                (
+                    Err("machine is not running".into()),
+                    Err("machine is not running".into()),
+                )
+            }
+        },
+        runtime_views(st, a, m),
+        crate::profiles::shared(st),
+    );
+    let profiles = profiles?;
     let ms = m.status.clone().unwrap_or_default();
     page(DetailPage {
         csrf: Some(user.csrf.clone()),
         shell: crate::terminal::shell_allowed(a, &user, &st.0.config),
         logins: crate::terminal::login_names(&st.0.config),
         user,
-        row: row(m, &crate::profiles::shared(st).await?, &st.0.config),
-        image: ms.image.unwrap_or_default(),
-        runtimes: ms
-            .runtimes
+        row: row(m, &profiles, &st.0.config),
+        profile: profiles
             .iter()
-            .map(|r| format!("{} (workspace {})", r.id, r.workspace_id))
-            .collect(),
+            .find(|p| p.name_any() == m.spec.profile)
+            .map(|p| choice(p, &st.0.config)),
+        image: ms.image.unwrap_or_default(),
+        runtimes,
+        runtimes_note,
         status,
-        daemon_json,
         disk,
         notice,
         error,
+        online,
     })
+}
+
+/// One running task as the machine page shows it.
+pub struct RunningView {
+    pub cli: String,
+    pub model: String,
+    pub agent: String,
+    /// `HOME-22 · Title`, or the issue id when Multica does not know it.
+    pub issue: String,
+    pub running: String,
+    pub cpu: String,
+    pub memory: String,
+    pub children: String,
+}
+
+#[derive(Template)]
+#[template(path = "_machine_running.html")]
+struct RunningPartial {
+    tasks: Vec<RunningView>,
+    error: Option<String>,
+}
+
+/// What runs on the machine right now (reloaded by the page every few seconds): agent CLIs from
+/// fleet-agent, named with the agent and issue from Multica.
+async fn running(
+    State(st): State<AppState>,
+    User(user): User,
+    Path(name): Path<String>,
+) -> Result<Response, AppError> {
+    let a = match account(&st, &user).await? {
+        Ok(a) => a,
+        Err(r) => return Ok(r),
+    };
+    let m = get_machine(&st, &a, &name).await?.ok_or_else(not_found)?;
+    if !machine_online(&m) {
+        return Ok(Html(
+            RunningPartial {
+                tasks: vec![],
+                error: Some("The machine is not running.".into()),
+            }
+            .render()?,
+        )
+        .into_response());
+    }
+    let found = st.0.agent_tasks(&ns(&a), &name).await;
+    let (raw, error) = match found {
+        Ok(t) => (t.tasks, t.error),
+        Err(e) => (vec![], Some(e)),
+    };
+    // agent names and issues from Multica (best effort)
+    let mut agents: HashMap<String, String> = HashMap::new();
+    let mut issues: HashMap<String, String> = HashMap::new();
+    if !raw.is_empty()
+        && let Ok(c) = crate::agents::client(&st, &a).await
+    {
+        let mut workspaces: Vec<&str> = raw
+            .iter()
+            .map(|t| t.workspace_id.as_str())
+            .filter(|w| !w.is_empty())
+            .collect();
+        workspaces.sort();
+        workspaces.dedup();
+        for ws in workspaces {
+            if let Ok(list) = c.agents(ws).await {
+                agents.extend(list.into_iter().map(|ag| (ag.id, ag.name)));
+            }
+        }
+        for t in raw.iter().filter(|t| !t.agent_id.is_empty()) {
+            if let Ok(runs) = c.agent_tasks(&t.workspace_id, &t.agent_id, 5).await
+                && let Some(run) = runs.iter().find(|r| r.id == t.task_id)
+                && !run.issue_identifier.is_empty()
+            {
+                issues.insert(
+                    t.task_id.clone(),
+                    format!("{} · {}", run.issue_identifier, run.issue_title),
+                );
+            }
+        }
+    }
+    let tasks = raw
+        .iter()
+        .map(|t| RunningView {
+            cli: t.cli.clone(),
+            model: t.model.clone(),
+            agent: agents.get(&t.agent_id).cloned().unwrap_or_default(),
+            issue: issues
+                .get(&t.task_id)
+                .cloned()
+                .unwrap_or_else(|| t.issue_id.chars().take(8).collect()),
+            running: crate::usage::duration(t.running_seconds),
+            cpu: format!("{:.0}%", t.cpu),
+            memory: crate::agent::human(&t.rss),
+            children: t.children.join(", "),
+        })
+        .collect();
+    Ok(Html(RunningPartial { tasks, error }.render()?).into_response())
 }
 
 async fn detail(

@@ -6,67 +6,84 @@
 <div class="page-header">
   <div>
     <div class="crumbs"><a href="/">Machines</a> / {{ row.name }}</div>
-    <h1>{{ row.display_name }} <code>{{ row.name }}</code></h1>
+    <h1>{{ row.display_name }} <span class="phase phase-{{ row.phase }}">{{ row.phase }}</span></h1>
+    <p class="subtitle"><code>{{ row.name }}</code> · profile <a href="/profiles">{{ row.profile }}</a>{% if !row.node.is_empty() %} · node <code>{{ row.node }}</code>{% endif %}</p>
   </div>
   <div class="actions">
     <a class="button secondary" href="/machines/{{ row.name }}/edit">Edit</a>
+    <form method="post" action="/machines/{{ row.name }}/{% if row.paused %}resume{% else %}pause{% endif %}"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button type="submit" class="secondary">{% if row.paused %}Resume{% else %}Pause{% endif %}</button></form>
     <a class="button secondary danger" href="/machines/{{ row.name }}/delete">Delete</a>
   </div>
 </div>
 {% if let Some(n) = notice %}<div class="alert alert-ok" role="status"><p>{{ n }}</p></div>{% endif %}
 {% if let Some(e) = error %}<div class="alert alert-error" role="alert"><p>{{ e }}</p></div>{% endif %}
+{% if let Some(p) = row.problem %}<div class="alert alert-error" role="alert"><p>{{ p }}</p></div>{% endif %}
+{% if !row.pending.is_empty() %}<div class="alert alert-info" role="status"><p>Pending changes ({{ row.pending.join(", ") }}) are applied as soon as no task runs.</p></div>{% endif %}
 
 <div class="stats">
-  <div class="card stat"><div class="label">Phase</div><div class="value"><span class="phase phase-{{ row.phase }}">{{ row.phase }}</span></div></div>
   <div class="card stat"><div class="label">Daemon</div><div class="value">
-    {% match status %}{% when Ok with (s) %}{% if s.daemon_reachable %}<span class="badge ok">online</span>{% else %}<span class="badge bad">not reachable</span>{% endif %}{% when Err with (_e) %}<span class="badge idle">–</span>{% endmatch %}
+    {% match status %}{% when Ok with (s) %}{% if s.daemon_reachable %}<span class="state state-ok">online</span>{% else %}<span class="state state-failed">not reachable</span>{% endif %}{% when Err with (_e) %}<span class="state state-idle">{% if online %}unknown{% else %}stopped{% endif %}</span>{% endmatch %}
   </div></div>
-  <div class="card stat"><div class="label">Active tasks</div><div class="value">{% match status %}{% when Ok with (s) %}{% if let Some(n) = s.active_task_count %}{{ n }} active task(s){% else %}–{% endif %}{% when Err with (_e) %}–{% endmatch %}</div></div>
-  <div class="card stat"><div class="label">Resources</div><div class="value">{{ row.resources }}</div></div>
+  <div class="card stat"><div class="label">Tasks running</div><div class="value">{% match status %}{% when Ok with (s) %}{% if let Some(n) = s.active_task_count %}{{ n }}{% else %}–{% endif %}{% when Err with (_e) %}–{% endmatch %}</div></div>
+  <div class="card stat"><div class="label">CPU · memory</div><div class="value">{{ row.resources }}</div></div>
+  <div class="card stat"><div class="label">Runtimes</div><div class="value">{{ runtimes.len() }}</div></div>
 </div>
-{% if let Some(p) = row.problem %}<div class="alert alert-error" role="alert"><p>{{ p }}</p></div>{% endif %}
+
+<section class="card">
+  <div class="card-header"><div><h2>Running now</h2><p class="hint">Agent CLIs on this machine, refreshed every 5 seconds. Follow a run in detail on the <a href="/agents">Agents</a> page.</p></div></div>
+  <div class="card-body" hx-get="/machines/{{ row.name }}/running" hx-trigger="load, every 5s" hx-swap="innerHTML"><p class="hint">Loading…</p></div>
+</section>
 
 <div class="grid-2">
   <section class="card">
-    <div class="card-header"><h2>Details</h2></div>
-    <div class="card-body">
-      <dl class="kv">
-        <dt>Node</dt><dd>{% if row.node.is_empty() %}–{% else %}<code>{{ row.node }}</code>{% endif %}</dd>
-        <dt>Image</dt><dd><code>{{ image }}</code></dd>
-        <dt>Runtimes</dt><dd>{% for r in runtimes %}<code>{{ r }}</code><br>{% else %}–{% endfor %}</dd>
-        {% if !row.pending.is_empty() %}<dt>Pending changes</dt><dd>{% for c in row.pending %}<span class="tag">{{ c }}</span> {% endfor %}</dd>{% endif %}
-      </dl>
-      {% match status %}
-      {% when Ok with (s) %}
-        {% if let Some(e) = s.error %}<p class="error">{{ e }}</p>{% endif %}
-        {% if !daemon_json.is_empty() %}<details><summary class="hint">Daemon health document</summary><pre>{{ daemon_json }}</pre></details>{% endif %}
-      {% when Err with (e) %}<p class="hint">{{ e }}</p>
-      {% endmatch %}
-    </div>
+    <div class="card-header"><h2>Runtimes</h2><span class="hint">registered in Multica</span></div>
+    {% if runtimes.is_empty() %}<div class="card-body"><p class="hint">None yet; they appear once the daemon is online.</p></div>{% else %}
+    <ul class="item-list compact">
+    {% for r in runtimes %}
+      <li class="item"><div class="agent-avatar provider-{{ r.provider }}" aria-hidden="true">{{ r.provider.chars().next().unwrap_or('?') }}</div>
+        <div class="item-main"><div class="item-title"><strong>{{ r.provider }}</strong> <span class="hint">{{ r.name }}</span></div></div>
+        {% if r.online %}<span class="state state-ok">online</span>{% else %}<span class="state state-idle">{{ r.status }}</span>{% endif %}</li>
+    {% endfor %}
+    </ul>
+    {% endif %}
+    {% if let Some(n) = runtimes_note %}<div class="card-body"><p class="hint">{{ n }}</p></div>{% endif %}
   </section>
 
   <section class="card">
     <div class="card-header"><h2>Disk</h2></div>
     {% match disk %}
     {% when Ok with (d) %}
-    <div class="table-wrap">
-    <table class="machines">
-      <thead><tr><th>Mount</th><th>Used</th><th>Free</th><th>Size</th></tr></thead>
-      <tbody>{% for v in d %}<tr><td><code>{{ v.path }}</code></td><td>{{ crate::agent::human(v.used_bytes) }} ({{ v.percent() }}%)<progress class="meter" value="{{ v.percent() }}" max="100"></progress></td><td>{{ crate::agent::human(v.avail_bytes) }}</td><td>{{ crate::agent::human(v.size_bytes) }}</td></tr>{% endfor %}</tbody>
-    </table>
+    <div class="card-body stack">
+    {% for v in d %}
+      <div class="disk"><div class="disk-head"><code>{{ v.path }}</code><span>{{ crate::agent::human(v.used_bytes) }} of {{ crate::agent::human(v.size_bytes) }}</span></div>
+        <progress class="meter{% if v.percent() >= 90 %} meter-full{% else %}{% if v.percent() >= 75 %} meter-high{% endif %}{% endif %}" value="{{ v.percent() }}" max="100"></progress>
+        <small class="hint">{{ crate::agent::human(v.avail_bytes) }} free · {{ v.percent() }}% used</small></div>
+    {% endfor %}
     </div>
     {% when Err with (e) %}<div class="card-body"><p class="hint">{{ e }}</p></div>
     {% endmatch %}
   </section>
 
   <section class="card">
-    <div class="card-header"><div><h2>Terminal</h2><p class="hint">Sessions close after inactivity and are recorded in the audit log.</p></div></div>
+    <div class="card-header"><h2>Machine</h2></div>
+    <div class="card-body">
+      <dl class="kv">
+        {% if let Some(p) = profile %}<dt>Profile</dt><dd><strong>{{ p.name }}</strong>{% if !p.description.is_empty() %} <span class="hint">{{ p.description }}</span>{% endif %}<small class="cell-sub">{{ p.summary }}</small></dd>{% else %}<dt>Profile</dt><dd class="error">{{ row.profile }} (missing)</dd>{% endif %}
+        <dt>Image</dt><dd>{% if image.is_empty() %}–{% else %}<code class="wrap">{{ image }}</code>{% endif %}</dd>
+        <dt>Node</dt><dd>{% if row.node.is_empty() %}–{% else %}<code>{{ row.node }}</code>{% endif %}</dd>
+      </dl>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-header"><div><h2>Terminal &amp; logins</h2><p class="hint">Sessions close after inactivity and are recorded in the audit log.</p></div></div>
     <div class="card-body stack">
       <div class="actions">
         {% if shell %}<a class="button" href="/machines/{{ row.name }}/terminal?mode=shell">Open shell</a>{% endif %}
         {% for l in logins %}<a class="button secondary" href="/machines/{{ row.name }}/terminal?mode=login&amp;login={{ l }}">{% if l == "claude" %}Claude: create token{% else %}Log in: {{ l }}{% endif %}</a>{% endfor %}
       </div>
-      <p class="hint">Login terminals run only the CLI's login command{% if !shell %}; shells are not enabled for your account{% endif %}.</p>
+      <p class="hint">Login terminals run only the CLI's login command{% if !shell %}; shells are not enabled for your account{% endif %}.
+      <strong>Claude: create token</strong> prints a long-lived token; save it on <a href="/agent-profiles">Agent profiles</a>.</p>
     </div>
   </section>
 
@@ -75,10 +92,10 @@
     <div class="card-body">
       <form method="post" action="/machines/{{ row.name }}/files" enctype="multipart/form-data" class="stack">
         <input type="hidden" name="csrf" value="{{ user.csrf }}">
-        <label>File <input type="file" name="file" required></label>
-        <label>Path below home <small>empty = file name; e.g. .codex/auth.json</small>
-          <input name="path" placeholder=".config/tool/credentials.json">
-        </label>
+        <div class="form-grid">
+          <label>File <input type="file" name="file" required></label>
+          <label>Path below home <small>empty = file name</small><input name="path" placeholder=".codex/auth.json"></label>
+        </div>
         <div class="form-actions"><button type="submit">Upload</button></div>
       </form>
     </div>
