@@ -149,7 +149,20 @@ web UI** usage feature (MIT) to the new architecture:
 Adding another provider = a collector in `agents_info.py` (returning the same `{id, label, percent,
 status, resets_at}` windows) and a section in the portal's `usage.rs` / `usage.html`.
 
-## Audit log
+## Loading and timeouts
+
+Everything that waits for the server shows a spinner and ends in a visible error instead of
+hanging:
+
+| What | Timeout | On timeout / error |
+|---|---|---|
+| page loads after a click or form submit | — (server-side limits below) | progress bar at the top, the submit button spins and a second submit is ignored; after 20 s a note says the server may be timing out |
+| htmx loads (`htmx-config` `timeout`) | 20 s; usage data 60 s | one-shot loads (usage) are replaced by the error with **Retry**; polls (machine "Running now") keep their content, show the error and retry |
+| model dropdown (`/agents/models`) | 25 s | "Model list unavailable: timed out …" with **Retry** |
+| activity dialog | 15 s per refresh | error above the last transcript, retried every 5 s |
+| server side | Multica client 10 s, Kubernetes API 10 s connect / 20 s read, fleet-agent 5–30 s | error page / message naming the unreachable service |
+
+
 
 Every security-relevant action is an `audit::Event` (time, actor identity, email, action, target,
 detail). Events go to the log (target `audit`) and, if `FLEET_PORTAL_AUDIT_DIR` is set (chart

@@ -54,9 +54,16 @@ async fn main() {
         .await
         .unwrap_or_else(|e| fail(format!("OIDC client secrets: {e}")));
     let oidc = Oidc::new(&url, secrets);
-    let kube = kube::Client::try_default()
+    // bounded waits: a slow API server shows up as an error page, not as a page that never loads
+    // (the portal makes no watch requests)
+    let mut kube_cfg = kube::Config::infer()
         .await
-        .unwrap_or_else(|e| fail(format!("kube client: {e}")));
+        .unwrap_or_else(|e| fail(format!("kube config: {e}")));
+    kube_cfg.connect_timeout = Some(std::time::Duration::from_secs(10));
+    kube_cfg.read_timeout = Some(std::time::Duration::from_secs(20));
+    kube_cfg.write_timeout = Some(std::time::Duration::from_secs(20));
+    let kube =
+        kube::Client::try_from(kube_cfg).unwrap_or_else(|e| fail(format!("kube client: {e}")));
     let agent_key = config.read_agent_key().unwrap_or_else(|e| fail(e));
     let audit = portal::audit::Audit::new(
         config.portal_audit_dir.clone().map(Into::into),

@@ -11,7 +11,7 @@
   </div>
 </div>
 
-<div class="usage-data" hx-get="/usage/data" hx-trigger="load" hx-swap="innerHTML" data-timeout-message="Asking the machines for usage took too long.">
+<div class="usage-data" hx-get="/usage/data" hx-trigger="load" hx-swap="innerHTML" hx-request='{"timeout": 60000}' data-timeout-message="Asking the machines for usage took too long.">
   <section class="card"><div class="card-body"><p class="loading"><span class="spinner" aria-hidden="true"></span> Asking your machines for usage… this can take a few seconds.</p></div></section>
 </div>
 {% endblock %}

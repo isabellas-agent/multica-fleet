@@ -25,7 +25,7 @@
           {% if ag.subscription_missing %}<option value="" selected>{{ ag.subscription }} (deleted — pick another)</option>{% endif %}
         </select></label>
       <label class="full">Model <small>the models the chosen CLI offers</small>
-        <span class="model-picker" data-models="/agents/models?ws={{ ws }}" data-runtime="{{ ag.runtime_id }}" data-current="{{ ag.model }}"><select name="model"><option value="">Default of the CLI</option>{% if !ag.model.is_empty() %}<option value="{{ ag.model }}" selected>{{ ag.model }}</option>{% endif %}</select><small class="hint">Loading the CLI's models…</small></span>
+        <span class="model-picker" data-models="/agents/models?ws={{ ws }}" data-runtime="{{ ag.runtime_id }}" data-current="{{ ag.model }}"><select name="model"><option value="">Default of the CLI</option>{% if !ag.model.is_empty() %}<option value="{{ ag.model }}" selected>{{ ag.model }}</option>{% endif %}</select><small class="hint loading"><span class="spinner" aria-hidden="true"></span> Loading the CLI's models…</small></span>
       </label>
       <label class="full">Description <input name="description" value="{{ ag.description }}"></label>
       {% if !editing %}<label class="full">Instructions <textarea name="instructions" rows="3"></textarea></label>{% endif %}
@@ -99,7 +99,7 @@
       <dialog id="agent-activity-{{ ag.id }}" class="modal modal-wide" data-load="/agents/{{ ag.id }}/activity?ws={{ ws }}">
         <div class="modal-card">
           <header class="modal-head"><h2>{{ ag.name }} <span class="hint">activity</span></h2><button type="button" class="icon-button" data-close-dialog aria-label="Close">×</button></header>
-          <div class="modal-body activity" data-load-target><p class="hint">Loading…</p></div>
+          <div class="modal-body activity" data-load-target><p class="loading"><span class="spinner" aria-hidden="true"></span> Loading…</p></div>
           <footer class="modal-foot"><span class="hint">Updates every 5 seconds while open.</span><button type="button" class="secondary" data-close-dialog>Close</button></footer>
         </div>
       </dialog>

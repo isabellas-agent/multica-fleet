@@ -3,6 +3,100 @@
 (function () {
   'use strict';
 
+  // --- loading states and timeouts ---------------------------------------------------------------
+  // Everything that waits for the server shows a spinner and gives up with a visible error after a
+  // timeout: fetch() calls (fetchHtml), htmx requests (htmx-config timeout + the events below),
+  // and page loads after a click or a form submit (progress bar, busy button, "still waiting").
+  var SPINNER = '<span class="spinner" aria-hidden="true"></span>';
+
+  function fetchHtml(url, ms) {
+    var ctl = typeof AbortController === 'function' ? new AbortController() : null;
+    var timer = ctl ? setTimeout(function () { ctl.abort(); }, ms) : null;
+    return fetch(url, { credentials: 'same-origin', headers: { 'Accept': 'text/html' }, signal: ctl ? ctl.signal : undefined })
+      .then(function (r) {
+        clearTimeout(timer);
+        return r.ok ? r.text() : Promise.reject(new Error('the server answered ' + r.status));
+      }, function (err) {
+        clearTimeout(timer);
+        throw new Error(err && err.name === 'AbortError'
+          ? 'timed out after ' + Math.round(ms / 1000) + ' s' : 'the portal is not reachable');
+      });
+  }
+
+  function errorBox(message, retry) {
+    var box = document.createElement('div');
+    box.className = 'alert alert-error load-error';
+    box.setAttribute('role', 'alert');
+    var p = document.createElement('p');
+    p.textContent = message;
+    box.appendChild(p);
+    if (retry) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'secondary';
+      b.textContent = 'Retry';
+      b.addEventListener('click', retry);
+      box.appendChild(b);
+    }
+    return box;
+  }
+
+  // htmx: a one-shot load is replaced by the error (with Retry); a poll keeps its last content and
+  // shows the error above it until the next answer replaces both.
+  function htmxFailed(e) {
+    var elt = e.detail.elt;
+    var target = e.detail.target || elt;
+    var msg;
+    if (e.type === 'htmx:timeout') msg = (elt.getAttribute('data-timeout-message') || 'The server did not answer in time.') + ' (timed out)';
+    else if (e.type === 'htmx:sendError') msg = 'The portal is not reachable.';
+    else msg = 'Loading failed: the server answered ' + (e.detail.xhr ? e.detail.xhr.status : '?') + '.';
+    var old = target.querySelector('.load-error');
+    if (old) old.remove();
+    target.querySelectorAll('.loading').forEach(function (l) { l.remove(); });
+    if (elt.hasAttribute('data-poll')) {
+      target.insertBefore(errorBox(msg + ' Retrying…'), target.firstChild);
+    } else {
+      target.innerHTML = '';
+      target.appendChild(errorBox(msg, function () { window.location.reload(); }));
+    }
+  }
+  ['htmx:timeout', 'htmx:sendError', 'htmx:responseError'].forEach(function (n) { document.addEventListener(n, htmxFailed); });
+
+  // page loads: a progress bar while the next page loads, a note if the server takes long
+  var SLOW_MS = 20000;
+  function startProgress() {
+    if (document.querySelector('.page-progress')) return;
+    var bar = document.createElement('div');
+    bar.className = 'page-progress';
+    bar.setAttribute('role', 'progressbar');
+    bar.setAttribute('aria-label', 'Loading');
+    document.body.appendChild(bar);
+    bar.dataset.timer = String(setTimeout(function () {
+      var note = document.createElement('div');
+      note.className = 'slow-note alert alert-error';
+      note.setAttribute('role', 'alert');
+      note.textContent = 'The server has not answered for ' + SLOW_MS / 1000 + ' s. It may be timing out; you can wait or reload.';
+      document.body.appendChild(note);
+    }, SLOW_MS));
+  }
+  function stopProgress() {
+    document.querySelectorAll('.page-progress').forEach(function (b) { clearTimeout(Number(b.dataset.timer)); b.remove(); });
+    document.querySelectorAll('.slow-note').forEach(function (n) { n.remove(); });
+    document.querySelectorAll('button.busy').forEach(function (b) { b.classList.remove('busy'); b.removeAttribute('aria-busy'); });
+    document.querySelectorAll('form[data-submitting]').forEach(function (f) { delete f.dataset.submitting; });
+  }
+  // back/forward cache: the page comes back as it was left
+  window.addEventListener('pageshow', stopProgress);
+
+  document.addEventListener('click', function (e) {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    var a = e.target.closest && e.target.closest('a[href]');
+    if (!a || a.target || a.hasAttribute('download')) return;
+    var href = a.getAttribute('href');
+    if (href.charAt(0) !== '/' || href.indexOf('/static/') === 0) return;
+    startProgress();
+  });
+
   function openDialog(id) {
     var d = document.getElementById(id);
     if (d && typeof d.showModal === 'function' && !d.open) {
@@ -40,14 +134,18 @@
     var target = d.querySelector('[data-load-target]') || d;
     var tick = function () {
       if (!d.open) { d.dataset.loading = ''; return; }
-      fetch(d.getAttribute('data-load'), { credentials: 'same-origin', headers: { 'Accept': 'text/html' } })
-        .then(function (r) { return r.ok ? r.text() : Promise.reject(new Error('HTTP ' + r.status)); })
+      fetchHtml(d.getAttribute('data-load'), 15000)
         .then(function (html) {
           var atBottom = target.scrollTop + target.clientHeight >= target.scrollHeight - 20;
           target.innerHTML = html;
           if (atBottom) target.scrollTop = target.scrollHeight;
         })
-        .catch(function (err) { target.innerHTML = '<p class="error"></p>'; target.firstChild.textContent = 'Could not load: ' + err.message; })
+        .catch(function (err) {
+          var old = target.querySelector('.load-error');
+          if (old) old.remove();
+          target.querySelectorAll('.loading').forEach(function (l) { l.remove(); });
+          target.insertBefore(errorBox('Could not load the activity: ' + err.message + '. Retrying…'), target.firstChild);
+        })
         .then(function () { setTimeout(tick, 5000); });
     };
     tick();
@@ -67,18 +165,23 @@
     box.dataset.seq = seq;
     box.dataset.loaded = '1';
     var hint = box.querySelector('small');
-    if (hint) { hint.className = 'hint'; hint.textContent = "Loading the CLI's models…"; }
-    if (!runtime) { if (hint) hint.textContent = 'Pick a CLI first.'; return; }
+    if (hint) { hint.className = 'hint loading'; hint.innerHTML = SPINNER + " Loading the CLI's models…"; }
+    if (!runtime) { if (hint) { hint.className = 'hint'; hint.textContent = 'Pick a CLI first.'; } return; }
     var url = box.dataset.models + '&runtime=' + encodeURIComponent(runtime) + '&current=' + encodeURIComponent(current || '');
-    fetch(url, { credentials: 'same-origin', headers: { 'Accept': 'text/html' } })
-      .then(function (r) { return r.ok ? r.text() : Promise.reject(new Error('HTTP ' + r.status)); })
+    fetchHtml(url, 25000)
       .then(function (html) { if (box.dataset.seq === seq) box.innerHTML = html; })
       .catch(function (err) {
         if (box.dataset.seq !== seq) return;
         box.dataset.loaded = '';
         var h = box.querySelector('small') || box.appendChild(document.createElement('small'));
         h.className = 'hint error';
-        h.textContent = 'Model list unavailable: ' + err.message;
+        h.textContent = 'Model list unavailable: ' + err.message + '. ';
+        var retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'link-button';
+        retry.textContent = 'Retry';
+        retry.addEventListener('click', function () { loadModels(box); });
+        h.appendChild(retry);
       });
   }
 
@@ -127,6 +230,17 @@
   document.addEventListener('submit', function (e) {
     var form = e.target.closest('form[data-confirm]');
     if (form && !window.confirm(form.getAttribute('data-confirm'))) e.preventDefault();
+  });
+
+  // a submitted form: its button spins, a second submit is ignored, the progress bar runs
+  document.addEventListener('submit', function (e) {
+    if (e.defaultPrevented) return;
+    var form = e.target;
+    if (form.dataset.submitting === '1') { e.preventDefault(); return; }
+    form.dataset.submitting = '1';
+    var b = e.submitter || form.querySelector('button[type=submit], button:not([type])');
+    if (b) { b.classList.add('busy'); b.setAttribute('aria-busy', 'true'); }
+    startProgress();
   });
 
   // --- agent profiles: two picked profiles must not set one variable to different values -----
