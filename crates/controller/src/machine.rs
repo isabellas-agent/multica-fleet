@@ -37,9 +37,6 @@ pub const DOCKER_DEVICE: &str = "/dev/docker-disk";
 pub const HASH_ANNOTATION: &str = "fleet.niki-on-github.github.io/applied-hash";
 pub use api::machine::{RELEASED_ANNOTATION, RELEASED_LABEL, VOLUMES, machine_of_pvc};
 
-/// Variable read by `agent-sandbox`: variables that look secret but are passed into the task sandbox.
-pub const SANDBOX_PASS_ENV: &str = "AGENT_SANDBOX_PASS_ENV";
-
 /// Directory of the fleet-agent token (`token`) in the machine; see `fleet.sh`.
 pub const FLEET_AGENT_TOKEN_DIR: &str = "/etc/fleet-agent";
 
@@ -123,6 +120,7 @@ pub fn desired(
     let ns = machine.namespace().unwrap_or_default();
     let acc = account.name_any();
     let spec = &machine.spec;
+    let eff = api::profile::effective(profile, cfg);
 
     let labels = BTreeMap::from([
         (ACCOUNT_LABEL.to_string(), acc.clone()),
@@ -162,9 +160,7 @@ pub fn desired(
         env("MULTICA_AGENT_RUNTIME_NAME", &spec.display_name),
         env(
             "MULTICA_DAEMON_MAX_CONCURRENT_TASKS",
-            spec.max_concurrent_tasks
-                .unwrap_or(cfg.default_max_concurrent_tasks)
-                .to_string(),
+            eff.max_concurrent_tasks.to_string(),
         ),
         env("MULTICA_DAEMON_PORT", DAEMON_PORT.to_string()),
         // fleet-agent terminal (P2c): login allow-list and idle timeout
@@ -189,9 +185,9 @@ pub fn desired(
     if let Some(app) = &cfg.multica_app_url {
         envs.push(env("MULTICA_APP_URL", app));
     }
-    if !spec.clis.is_empty() {
+    if !eff.clis.is_empty() {
         // read by the machine image's entrypoint (P2): only these CLIs are offered to the daemon
-        envs.push(env("FLEET_MACHINE_CLIS", spec.clis.join(",")));
+        envs.push(env("FLEET_MACHINE_CLIS", eff.clis.join(",")));
     }
     if profile.docker.enabled {
         envs.push(env("FLEET_DOCKER_DEVICE", DOCKER_DEVICE));
@@ -209,32 +205,18 @@ pub fn desired(
         }),
         ..Default::default()
     };
-    let mut env_from = vec![secret_env(KEY_SECRET)];
-    env_from.extend(spec.env_from.iter().map(|e| secret_env(&e.secret_ref.name)));
+    // only the Multica key: agent profiles (variables, MCP servers) are applied per task
+    let env_from = vec![secret_env(KEY_SECRET)];
 
     // ---- resources
-    let r = spec.resources.clone().unwrap_or_default();
-    let pick = |v: &Option<String>, d: &String| q(v.as_deref().unwrap_or(d));
     let resources = ResourceRequirements {
         requests: Some(BTreeMap::from([
-            (
-                "cpu".into(),
-                pick(&r.cpu_request, &cfg.default_machine_cpu_request),
-            ),
-            (
-                "memory".into(),
-                pick(&r.memory_request, &cfg.default_machine_memory_request),
-            ),
+            ("cpu".into(), q(&eff.cpu_request)),
+            ("memory".into(), q(&eff.memory_request)),
         ])),
         limits: Some(BTreeMap::from([
-            (
-                "cpu".into(),
-                pick(&r.cpu_limit, &cfg.default_machine_cpu_limit),
-            ),
-            (
-                "memory".into(),
-                pick(&r.memory_limit, &cfg.default_machine_memory_limit),
-            ),
+            ("cpu".into(), q(&eff.cpu_limit)),
+            ("memory".into(), q(&eff.memory_limit)),
         ])),
         ..Default::default()
     };
@@ -322,7 +304,6 @@ pub fn desired(
         ..Default::default()
     });
 
-    let storage = spec.storage.clone().unwrap_or_default();
     // Retain: the PVCs outlive the Machine. Delete: garbage-collected with the Machine (after the
     // finalizer has stopped the pod).
     let pvc_owner = match cfg.storage_reclaim_policy {
@@ -350,27 +331,14 @@ pub fn desired(
         ..Default::default()
     };
     let mut claims = vec![
-        pvc(
-            "home",
-            storage.home.as_deref().unwrap_or(&cfg.storage_home_size),
-            &cfg.storage_class,
-            false,
-        ),
-        pvc(
-            "data",
-            storage.data.as_deref().unwrap_or(&cfg.storage_data_size),
-            &cfg.storage_class,
-            false,
-        ),
+        pvc("home", &eff.home_size, &cfg.storage_class, false),
+        pvc("data", &eff.data_size, &cfg.storage_class, false),
     ];
     let mut devices = None;
     if profile.docker.enabled {
         claims.push(pvc(
             "docker",
-            storage
-                .docker
-                .as_deref()
-                .unwrap_or(&cfg.storage_docker_size),
+            &eff.docker_size,
             &cfg.docker_storage_class,
             true,
         ));
@@ -521,72 +489,6 @@ pub fn desired(
     }
 }
 
-/// Adds the names of the variables of the machine's attached token sets to
-/// `AGENT_SANDBOX_PASS_ENV`, so they reach the task sandbox: `agent-sandbox` drops every variable
-/// whose name looks secret unless it is listed there (cluster test R2). The values stay in the
-/// Secrets; the controller reads them from the copied token Secrets only to learn their keys.
-/// The pod-template hash is recomputed, so attaching a token set restarts the machine per the
-/// update policy.
-pub fn set_sandbox_pass_env(objs: &mut MachineObjects, keys: &[String]) {
-    let mut names: Vec<String> = keys
-        .iter()
-        .map(|k| k.trim())
-        .filter(|k| !k.is_empty() && !k.starts_with("MULTICA_"))
-        .map(String::from)
-        .collect();
-    names.sort();
-    names.dedup();
-    if names.is_empty() {
-        return;
-    }
-    let Some(sts) = objs.statefulset.spec.as_mut() else {
-        return;
-    };
-    let Some(spec) = sts.template.spec.as_mut() else {
-        return;
-    };
-    let Some(container) = spec.containers.first_mut() else {
-        return;
-    };
-    let envs = container.env.get_or_insert_with(Vec::new);
-    // a profile may already list names (comma or space separated): keep them
-    let existing: Vec<String> = envs
-        .iter()
-        .find(|e| e.name == SANDBOX_PASS_ENV)
-        .and_then(|e| e.value.clone())
-        .unwrap_or_default()
-        .split([',', ' '])
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .collect();
-    names.extend(existing);
-    names.sort();
-    names.dedup();
-    let value = names.join(",");
-    match envs.iter_mut().find(|e| e.name == SANDBOX_PASS_ENV) {
-        Some(e) => e.value = Some(value),
-        None => envs.push(env(SANDBOX_PASS_ENV, value)),
-    }
-    objs.hash = recompute_hash(&mut sts.template);
-}
-
-/// Hash of a pod template without its own [`HASH_ANNOTATION`] (same input as [`desired`]).
-fn recompute_hash(template: &mut PodTemplateSpec) -> String {
-    let mut bare = template.clone();
-    if let Some(meta) = bare.metadata.as_mut() {
-        meta.annotations = None;
-    }
-    let hash = fnv_hash(&serde_json::to_string(&bare).expect("pod template serializes"));
-    template
-        .metadata
-        .get_or_insert_with(Default::default)
-        .annotations
-        .get_or_insert_with(BTreeMap::new)
-        .insert(HASH_ANNOTATION.to_string(), hash.clone());
-    hash
-}
-
 /// FNV-1a 64: stable across Rust versions (unlike `DefaultHasher`).
 fn fnv_hash(s: &str) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -632,7 +534,6 @@ kind: Machine
 metadata: {{name: web, namespace: fleet-alice, uid: "m"}}
 spec:
   displayName: "alice · web"
-  envFrom: [{{secretRef: {{name: tokens}}}}]
   {extra}
 "#
         ))
@@ -703,7 +604,7 @@ spec:
             .iter()
             .map(|e| e.secret_ref.as_ref().unwrap().name.clone())
             .collect();
-        assert_eq!(from, ["multica-key", "tokens"]);
+        assert_eq!(from, ["multica-key"]);
         assert_eq!(env_of(&o, "DIND_MODE"), Some("rootful"));
         assert_eq!(
             env_of(&o, "MULTICA_AGENT_RUNTIME_NAME"),
@@ -806,11 +707,9 @@ spec:
 
     #[test]
     fn paused_no_docker_and_overrides() {
-        let m = machine(
-            "paused: true\n  clis: [claude, pi]\n  maxConcurrentTasks: 2\n  resources: {memoryLimit: 32Gi}\n  storage: {data: 200Gi}",
-        );
+        let m = machine("paused: true");
         let p = profile(
-            "image: img:1\ndocker: {enabled: false}\nsandbox: off\nenv: {A: b, DIND_MODE: x}",
+            "image: img:1\ndocker: {enabled: false}\nsandbox: off\nenv: {A: b, DIND_MODE: x}\nclis: [claude, pi]\nmaxConcurrentTasks: 2\nresources: {memoryLimit: 32Gi}\nstorage: {data: 200Gi}",
         );
         let o = desired(
             &m,
@@ -869,7 +768,13 @@ spec:
         );
         assert_ne!(
             h1,
-            desired(&machine("maxConcurrentTasks: 8"), &p, &a, &cfg()).hash
+            desired(
+                &machine(""),
+                &profile("image: img:1\nmaxConcurrentTasks: 8"),
+                &a,
+                &cfg()
+            )
+            .hash
         );
     }
 
@@ -918,77 +823,6 @@ spec:
         let s = agent_token_secret(&m, &t);
         assert_eq!(s.metadata.namespace.as_deref(), Some("fleet-alice"));
         assert_eq!(s.data.unwrap()["token"].0, t.as_bytes());
-    }
-
-    #[test]
-    fn token_set_keys_reach_the_sandbox() {
-        let mut o = desired(
-            &machine(""),
-            &profile("image: img:1"),
-            &account("{}"),
-            &cfg(),
-        );
-        let before = o.hash.clone();
-        set_sandbox_pass_env(
-            &mut o,
-            &[
-                "CLAUDE_CODE_OAUTH_TOKEN".into(),
-                "GH_TOKEN".into(),
-                "MULTICA_TOKEN".into(),
-                "  ".into(),
-            ],
-        );
-        let envs = o
-            .statefulset
-            .spec
-            .as_ref()
-            .unwrap()
-            .template
-            .spec
-            .as_ref()
-            .unwrap()
-            .containers[0]
-            .env
-            .as_ref()
-            .unwrap();
-        let pass = envs
-            .iter()
-            .find(|e| e.name == SANDBOX_PASS_ENV)
-            .and_then(|e| e.value.clone())
-            .unwrap();
-        assert_eq!(pass, "CLAUDE_CODE_OAUTH_TOKEN,GH_TOKEN");
-        // the hash covers the new env var, so the machine restarts per the update policy
-        assert_ne!(o.hash, before);
-        let annotated = o
-            .statefulset
-            .spec
-            .clone()
-            .unwrap()
-            .template
-            .metadata
-            .unwrap()
-            .annotations;
-        assert_eq!(annotated.unwrap()[HASH_ANNOTATION], o.hash);
-        // applying it again is stable and keeps a value a profile may have set
-        set_sandbox_pass_env(&mut o, &["GH_TOKEN".into()]);
-        let again = o
-            .statefulset
-            .spec
-            .as_ref()
-            .unwrap()
-            .template
-            .spec
-            .as_ref()
-            .unwrap()
-            .containers[0]
-            .env
-            .as_ref()
-            .unwrap()
-            .iter()
-            .find(|e| e.name == SANDBOX_PASS_ENV)
-            .and_then(|e| e.value.clone())
-            .unwrap();
-        assert_eq!(again, "CLAUDE_CODE_OAUTH_TOKEN,GH_TOKEN");
     }
 
     #[test]

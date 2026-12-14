@@ -30,6 +30,13 @@ pub struct ProfileRow {
     pub docker: bool,
     pub sandbox: String,
     pub env: Vec<String>,
+    /// CLIs offered to the daemon; empty = all of the image.
+    pub clis: Vec<String>,
+    pub max_concurrent_tasks: u32,
+    /// `2 / 8 CPU · 4Gi / 16Gi` (request / limit).
+    pub resources: String,
+    /// `home 5Gi · data 100Gi · docker 50Gi`.
+    pub storage: String,
     /// `key=value` node selector terms and toleration count, for admins.
     pub placement: Vec<String>,
     /// `Err(reason)` when machines cannot use the profile.
@@ -48,7 +55,22 @@ pub fn row(p: &MachineProfile, cfg: &api::Config) -> ProfileRow {
     if !s.tolerations.is_empty() {
         placement.push(format!("{} toleration(s)", s.tolerations.len()));
     }
+    let e = api::profile::effective(s, cfg);
     ProfileRow {
+        clis: e.clis.clone(),
+        max_concurrent_tasks: e.max_concurrent_tasks,
+        resources: format!(
+            "{} / {} CPU · {} / {} memory (request / limit)",
+            e.cpu_request, e.cpu_limit, e.memory_request, e.memory_limit
+        ),
+        storage: if s.docker.enabled {
+            format!(
+                "home {} · data {} · docker {}",
+                e.home_size, e.data_size, e.docker_size
+            )
+        } else {
+            format!("home {} · data {}", e.home_size, e.data_size)
+        },
         name: p.name_any(),
         description: s.description.clone(),
         image: s.image.clone(),
@@ -80,7 +102,10 @@ pub fn example_yaml(cfg: &api::Config) -> String {
          kind: MachineProfile\n\
          metadata:\n  name: default\n  namespace: {SYSTEM_NAMESPACE}\n\
          spec:\n  description: Standard machine with Docker\n  image: {}\n  \
-         docker: {{enabled: true}}\n  sandbox: required\n",
+         docker: {{enabled: true}}\n  sandbox: required\n  \
+         maxConcurrentTasks: 4\n  \
+         resources: {{cpuLimit: \"8\", memoryLimit: 16Gi}}\n  \
+         storage: {{data: 100Gi}}\n",
         cfg.machine_image
     )
 }
@@ -162,6 +187,8 @@ mod tests {
         assert_eq!(r.description, "GPU box");
         assert_eq!(r.runtime_class, "kata-qemu");
         assert_eq!(r.env, ["A"]);
+        assert_eq!(r.max_concurrent_tasks, 4);
+        assert!(r.storage.contains("data 100Gi"), "{}", r.storage);
         assert_eq!(r.placement, ["gpu=true", "1 toleration(s)"]);
         assert!(r.valid.is_ok());
         let bad = row(&profile("image: img:1\nruntimeClassName: runc"), &cfg());

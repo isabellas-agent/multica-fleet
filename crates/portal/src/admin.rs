@@ -123,6 +123,7 @@ async fn overview(State(st): State<AppState>, User(user): User) -> Result<Respon
             }
         })
         .collect();
+    let shared = crate::profiles::shared(&st).await?;
     let machine_rows = machines
         .iter()
         .map(|m| {
@@ -130,17 +131,16 @@ async fn overview(State(st): State<AppState>, User(user): User) -> Result<Respon
             MachineRow {
                 account: ns.strip_prefix("fleet-").unwrap_or(&ns).to_string(),
                 namespace: ns,
-                row: crate::machines::row(m, &st.0.config),
+                row: crate::machines::row(m, &shared, &st.0.config),
             }
         })
         .collect();
-    let shared = crate::profiles::shared(&st).await?;
     let nodes = Api::<Node>::all(kube.clone())
         .list(&ListParams::default())
         .await
         .map_err(AppError::kube)?
         .items;
-    let nodes = capacity(&nodes, &machines, &st.0.config);
+    let nodes = capacity(&nodes, &machines, &shared, &st.0.config);
     Ok(page(AdminPage {
         csrf: Some(user.csrf.clone()),
         user,
@@ -316,7 +316,12 @@ fn gib(b: u64) -> String {
 }
 
 /// Per node: machines on it and their requests vs. the node's allocatable resources.
-pub fn capacity(nodes: &[Node], machines: &[Machine], cfg: &api::Config) -> Vec<NodeRow> {
+pub fn capacity(
+    nodes: &[Node],
+    machines: &[Machine],
+    profiles: &[api::MachineProfile],
+    cfg: &api::Config,
+) -> Vec<NodeRow> {
     let mut rows: Vec<NodeRow> = nodes
         .iter()
         .map(|n| {
@@ -334,19 +339,14 @@ pub fn capacity(nodes: &[Node], machines: &[Machine], cfg: &api::Config) -> Vec<
                 .collect();
             let (mut cpu, mut mem) = (0u64, 0u64);
             for m in &on {
-                let r = m.spec.resources.clone().unwrap_or_default();
-                cpu += cpu_millis(
-                    r.cpu_request
-                        .as_deref()
-                        .unwrap_or(&cfg.default_machine_cpu_request),
-                )
-                .unwrap_or(0);
-                mem += mem_bytes(
-                    r.memory_request
-                        .as_deref()
-                        .unwrap_or(&cfg.default_machine_memory_request),
-                )
-                .unwrap_or(0);
+                let spec = profiles
+                    .iter()
+                    .find(|p| p.metadata.name.as_deref() == Some(m.spec.profile.as_str()))
+                    .map(|p| p.spec.clone())
+                    .unwrap_or_default();
+                let e = api::profile::effective(&spec, cfg);
+                cpu += cpu_millis(&e.cpu_request).unwrap_or(0);
+                mem += mem_bytes(&e.memory_request).unwrap_or(0);
             }
             let a_cpu = alloc.get("cpu").and_then(|q| cpu_millis(&q.0)).unwrap_or(0);
             let a_mem = alloc
@@ -404,18 +404,24 @@ mod tests {
             "status": {"allocatable": {"cpu": "16", "memory": "64Gi"}}
         }))
         .unwrap();
-        let m = |node: &str, cpu: Option<&str>| -> Machine {
+        let m = |node: &str, profile: &str| -> Machine {
             serde_json::from_value(json!({
                 "apiVersion": "fleet.niki-on-github.github.io/v1alpha1", "kind": "Machine",
                 "metadata": {"name": "m"},
-                "spec": {"displayName": "m", "resources": {"cpuRequest": cpu}},
+                "spec": {"displayName": "m", "profile": profile},
                 "status": {"node": node}
             }))
             .unwrap()
         };
+        let big = api::MachineProfile::new(
+            "big",
+            serde_json::from_value(json!({"image": "i", "resources": {"cpuRequest": "2"}}))
+                .unwrap(),
+        );
         let rows = capacity(
             &[node],
-            &[m("n1", Some("2")), m("n1", None), m("n2", None)],
+            &[m("n1", "big"), m("n1", "default"), m("n2", "default")],
+            &[big],
             &cfg,
         );
         assert_eq!(rows[0].machines, 2);

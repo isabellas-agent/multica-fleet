@@ -11,10 +11,13 @@ pub mod profile;
 pub use account::{Account, AccountSpec, AccountStatus};
 pub use common::*;
 pub use config::Config;
-pub use machine::{Machine, MachinePhase, MachineSpec, MachineStatus, UpdatePolicy};
+pub use machine::{Machine, MachinePhase, MachineSpec, MachineStatus};
 pub use profile::{MachineProfile, MachineProfileSpec, SandboxMode};
 
 use kube::CustomResourceExt;
+
+/// Agent CLIs the machine image ships (`MachineProfile.spec.clis`).
+pub const KNOWN_CLIS: [&str; 5] = ["claude", "codex", "opencode", "pi", "omp"];
 
 /// All CRDs as one multi-document YAML (used by `crdgen` and the Helm chart).
 pub fn crds_yaml() -> String {
@@ -94,13 +97,7 @@ metadata: {name: web, namespace: fleet-alice}
 spec:
   displayName: "alice · web"
   profile: default
-  clis: [claude, codex, opencode, pi, omp]
-  maxConcurrentTasks: 4
-  resources: {}
-  storage: {home: 5Gi, data: 100Gi, docker: 50Gi}
-  envFrom: [{secretRef: {name: tokens}}]
   paused: false
-  update: {policy: whenIdle}
 status:
   phase: Online
   node: supermicro-k3s
@@ -110,8 +107,7 @@ status:
 "#,
         )
         .unwrap();
-        assert_eq!(machine.spec.update.unwrap().policy, UpdatePolicy::WhenIdle);
-        assert_eq!(machine.spec.env_from[0].secret_ref.name, "tokens");
+        assert_eq!(machine.spec.profile, "default");
         assert_eq!(machine.status.unwrap().phase, MachinePhase::Online);
 
         let profile: MachineProfile = serde_yaml::from_str(
@@ -124,6 +120,10 @@ spec:
   runtimeClassName: kata-qemu
   docker: {enabled: true}
   sandbox: required
+  clis: [claude, codex, opencode, pi, omp]
+  maxConcurrentTasks: 4
+  resources: {cpuLimit: "8", memoryLimit: 16Gi}
+  storage: {home: 5Gi, data: 100Gi, docker: 50Gi}
   env: {CLAUDE_CODE_AUTO_COMPACT_WINDOW: "460000"}
   files:
     - {configMapRef: {name: pi-models}, path: /home/agent/.pi/agent/models.json}
@@ -135,7 +135,14 @@ spec:
         )
         .unwrap();
         assert_eq!(profile.spec.sandbox, SandboxMode::Required);
-        assert!(profile.spec.sharing.unwrap().all_accounts);
+        assert!(profile.spec.sharing.as_ref().unwrap().all_accounts);
+        assert_eq!(profile.spec.max_concurrent_tasks, Some(4));
+        let cfg = Config::from_vars([("FLEET_MULTICA_SERVER_URL", "http://m")]).unwrap();
+        assert_eq!(profile::validate(&profile.spec, &cfg), Ok(()));
+        let eff = profile::effective(&profile.spec, &cfg);
+        assert_eq!(eff.cpu_limit, "8");
+        assert_eq!(eff.data_size, "100Gi");
+        assert_eq!(eff.cpu_request, cfg.default_machine_cpu_request);
     }
 
     #[test]

@@ -67,18 +67,6 @@
         {% for l in logins %}<a class="button secondary" href="/machines/{{ row.name }}/terminal?mode=login&amp;login={{ l }}">{% if l == "claude" %}Claude: create token{% else %}Log in: {{ l }}{% endif %}</a>{% endfor %}
       </div>
       <p class="hint">Login terminals run only the CLI's login command{% if !shell %}; shells are not enabled for your account{% endif %}.</p>
-      {% if claude_login %}
-      <hr class="divider">
-      <h3>Claude token</h3>
-      <p class="hint"><strong>Claude: create token</strong> runs <code>claude setup-token</code>. It only <em>prints</em> a long-lived token
-      (<code>sk-ant-oat01-…</code>) and stores nothing on the machine. Paste that token here: it is saved as token set
-      <code>claude</code> (<code>CLAUDE_CODE_OAUTH_TOKEN</code>) and attached to this machine, which then restarts per its update policy.</p>
-      <form method="post" action="/machines/{{ row.name }}/claude-token" class="stack">
-        <input type="hidden" name="csrf" value="{{ user.csrf }}">
-        <label>Token <input name="token" type="password" autocomplete="off" placeholder="sk-ant-oat01-…" required></label>
-        <div class="form-actions"><button type="submit">Save token and attach</button></div>
-      </form>
-      {% endif %}
     </div>
   </section>
 

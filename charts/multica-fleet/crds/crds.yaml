@@ -199,86 +199,19 @@ spec:
         properties:
           spec:
             properties:
-              clis:
-                description: 'CLIs the daemon offers; empty: all CLIs of the image.'
-                items:
-                  type: string
-                type: array
               displayName:
                 description: Runtime name in Multica (`MULTICA_AGENT_RUNTIME_NAME`).
                 type: string
-              envFrom:
-                description: Secrets of the account passed as environment (tokens, API keys).
-                items:
-                  properties:
-                    secretRef:
-                      description: Reference to an object in the same namespace.
-                      properties:
-                        name:
-                          type: string
-                      required:
-                      - name
-                      type: object
-                  required:
-                  - secretRef
-                  type: object
-                type: array
-              maxConcurrentTasks:
-                description: 'Empty: `FLEET_DEFAULT_MAX_CONCURRENT_TASKS`.'
-                format: uint32
-                minimum: 0.0
-                nullable: true
-                type: integer
               paused:
                 default: false
                 description: '`true`: 0 replicas, runtimes offline, volumes kept.'
                 type: boolean
               profile:
                 default: default
-                description: '`MachineProfile` name: own (this namespace) or shared (`fleet-system`).'
+                description: |-
+                  `MachineProfile` name in `fleet-system`. The profile decides everything else: image, VM,
+                  CLIs, parallel tasks, CPU/memory and volume sizes.
                 type: string
-              resources:
-                description: 'Empty fields: `FLEET_DEFAULT_MACHINE_{CPU,MEMORY}_{REQUEST,LIMIT}`.'
-                nullable: true
-                properties:
-                  cpuLimit:
-                    nullable: true
-                    type: string
-                  cpuRequest:
-                    nullable: true
-                    type: string
-                  memoryLimit:
-                    nullable: true
-                    type: string
-                  memoryRequest:
-                    nullable: true
-                    type: string
-                type: object
-              storage:
-                description: 'Empty fields: `FLEET_STORAGE_*_SIZE`.'
-                nullable: true
-                properties:
-                  data:
-                    nullable: true
-                    type: string
-                  docker:
-                    nullable: true
-                    type: string
-                  home:
-                    nullable: true
-                    type: string
-                type: object
-              update:
-                nullable: true
-                properties:
-                  policy:
-                    default: whenIdle
-                    description: When a change that needs a new pod is applied.
-                    enum:
-                    - whenIdle
-                    - now
-                    type: string
-                type: object
             required:
             - displayName
             type: object
@@ -406,6 +339,13 @@ spec:
         properties:
           spec:
             properties:
+              clis:
+                description: |-
+                  CLIs the daemon offers (`claude`, `codex`, `opencode`, `pi`, `omp`); empty: all CLIs of the
+                  image.
+                items:
+                  type: string
+                type: array
               description:
                 description: One line shown in the portal's profile list and machine form.
                 type: string
@@ -455,9 +395,32 @@ spec:
               image:
                 description: Machine image.
                 type: string
+              maxConcurrentTasks:
+                description: 'Tasks one machine runs in parallel; empty: `FLEET_DEFAULT_MAX_CONCURRENT_TASKS`.'
+                format: uint32
+                minimum: 0.0
+                nullable: true
+                type: integer
               nodeSelector:
                 additionalProperties:
                   type: string
+                type: object
+              resources:
+                description: 'CPU/memory of the machine pod; empty fields: `FLEET_DEFAULT_MACHINE_{CPU,MEMORY}_*`.'
+                nullable: true
+                properties:
+                  cpuLimit:
+                    nullable: true
+                    type: string
+                  cpuRequest:
+                    nullable: true
+                    type: string
+                  memoryLimit:
+                    nullable: true
+                    type: string
+                  memoryRequest:
+                    nullable: true
+                    type: string
                 type: object
               runtimeClassName:
                 description: 'Empty: `FLEET_MACHINE_RUNTIME_CLASS`.'
@@ -478,6 +441,22 @@ spec:
                   allAccounts:
                     default: false
                     type: boolean
+                type: object
+              storage:
+                description: |-
+                  Volume sizes; empty fields: `FLEET_STORAGE_*_SIZE`. Volumes grow when the size is raised
+                  (if the storage class allows expansion) and are never shrunk.
+                nullable: true
+                properties:
+                  data:
+                    nullable: true
+                    type: string
+                  docker:
+                    nullable: true
+                    type: string
+                  home:
+                    nullable: true
+                    type: string
                 type: object
               tolerations:
                 items:

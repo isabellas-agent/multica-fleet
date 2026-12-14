@@ -4,7 +4,7 @@ use kube::CustomResource;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::common::{Condition, LocalRef};
+use crate::common::Condition;
 
 #[derive(CustomResource, Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[kube(
@@ -35,29 +35,13 @@ use crate::common::{Condition, LocalRef};
 pub struct MachineSpec {
     /// Runtime name in Multica (`MULTICA_AGENT_RUNTIME_NAME`).
     pub display_name: String,
-    /// `MachineProfile` name: own (this namespace) or shared (`fleet-system`).
+    /// `MachineProfile` name in `fleet-system`. The profile decides everything else: image, VM,
+    /// CLIs, parallel tasks, CPU/memory and volume sizes.
     #[serde(default = "default_profile")]
     pub profile: String,
-    /// CLIs the daemon offers; empty: all CLIs of the image.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub clis: Vec<String>,
-    /// Empty: `FLEET_DEFAULT_MAX_CONCURRENT_TASKS`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_concurrent_tasks: Option<u32>,
-    /// Empty fields: `FLEET_DEFAULT_MACHINE_{CPU,MEMORY}_{REQUEST,LIMIT}`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resources: Option<MachineResources>,
-    /// Empty fields: `FLEET_STORAGE_*_SIZE`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub storage: Option<MachineStorage>,
-    /// Secrets of the account passed as environment (tokens, API keys).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub env_from: Vec<EnvFromSecret>,
     /// `true`: 0 replicas, runtimes offline, volumes kept.
     #[serde(default)]
     pub paused: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub update: Option<UpdateSettings>,
 }
 
 fn default_profile() -> String {
@@ -77,7 +61,8 @@ pub struct MachineResources {
     pub memory_limit: Option<String>,
 }
 
-/// Volume sizes (quantities like `100Gi`). Growing works if the storage class allows expansion.
+/// Volume sizes (quantities like `100Gi`). Growing works if the storage class allows expansion;
+/// the controller never shrinks an existing volume.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MachineStorage {
@@ -88,23 +73,6 @@ pub struct MachineStorage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docker: Option<String>,
 }
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct EnvFromSecret {
-    pub secret_ref: LocalRef,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct UpdateSettings {
-    #[serde(default)]
-    pub policy: UpdatePolicy,
-}
-
-/// Annotation set by the portal's "apply now": the pending update is applied like policy `now`
-/// once; the controller removes it after applying (or when nothing is pending).
-pub const APPLY_NOW_ANNOTATION: &str = "fleet.niki-on-github.github.io/apply-now";
 
 /// Set on the volumes of a deleted machine when they are kept (`storage-reclaim-policy: Retain`):
 /// RFC 3339 time of the release, so the retention sweep knows when to delete them and the portal
@@ -123,17 +91,6 @@ pub fn machine_of_pvc(claim: &str) -> Option<&str> {
             .then_some(machine)
             .filter(|m| !m.is_empty())
     })
-}
-
-/// When a change that needs a new pod is applied.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum UpdatePolicy {
-    /// Wait until no task runs (at most `FLEET_MACHINE_UPDATE_WAIT`), then drain and restart.
-    #[default]
-    WhenIdle,
-    /// Drain and restart right away.
-    Now,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

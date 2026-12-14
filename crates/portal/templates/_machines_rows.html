@@ -4,7 +4,7 @@
   <td><span class="phase phase-{{ r.phase }}">{{ r.phase }}</span>{% if let Some(p) = r.problem %}<small class="cell-sub error">{{ p }}</small>{% endif %}</td>
   <td>{% if r.node.is_empty() %}<span class="hint">–</span>{% else %}<code>{{ r.node }}</code>{% endif %}</td>
   <td>{% if r.tasks.is_empty() %}<span class="hint">–</span>{% else %}{{ r.tasks }}{% endif %}</td>
-  <td>{{ r.resources }}</td>
+  <td><span class="tag">{{ r.profile }}</span><small class="cell-sub">{{ r.resources }}</small></td>
   <td>{% for c in r.pending %}<span class="tag">{{ c }}</span> {% endfor %}</td>
   <td>
     <div class="actions end">
@@ -13,12 +13,6 @@
       <input type="hidden" name="csrf" value="{{ token }}">
       <button type="submit" class="secondary">{% if r.paused %}Resume{% else %}Pause{% endif %}</button>
     </form>
-    {% if !r.pending.is_empty() %}
-    <form method="post" action="/machines/{{ r.name }}/apply-now">
-      <input type="hidden" name="csrf" value="{{ token }}">
-      <button type="submit" class="secondary" title="Drain running tasks and restart now">Apply now</button>
-    </form>
-    {% endif %}
     <a href="/machines/{{ r.name }}/delete" class="button secondary danger">Delete</a>
     </div>
   </td>

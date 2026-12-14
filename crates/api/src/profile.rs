@@ -1,6 +1,7 @@
-//! `MachineProfile`: image and pod settings of machines. Declarative only: admins manage them as
-//! Kubernetes resources in `fleet-system` (kubectl / GitOps); every account may use every profile and
-//! the portal shows them read-only. Profiles in other namespaces are ignored.
+//! `MachineProfile`: everything a machine runs with — image, VM, Docker, CLIs, parallel tasks,
+//! CPU/memory and volume sizes. Declarative only: admins manage them as Kubernetes resources in
+//! `fleet-system` (kubectl / GitOps); every account may use every profile and the portal shows them
+//! read-only. Profiles in other namespaces are ignored. A user only picks a profile for a machine.
 
 use std::collections::BTreeMap;
 
@@ -9,6 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::common::LocalRef;
+use crate::machine::{MachineResources, MachineStorage};
 
 #[derive(CustomResource, Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[kube(
@@ -46,6 +48,20 @@ pub struct MachineProfileSpec {
     /// NetworkPolicy egress presets (P4).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub egress: Vec<String>,
+    /// CLIs the daemon offers (`claude`, `codex`, `opencode`, `pi`, `omp`); empty: all CLIs of the
+    /// image.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clis: Vec<String>,
+    /// Tasks one machine runs in parallel; empty: `FLEET_DEFAULT_MAX_CONCURRENT_TASKS`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_concurrent_tasks: Option<u32>,
+    /// CPU/memory of the machine pod; empty fields: `FLEET_DEFAULT_MACHINE_{CPU,MEMORY}_*`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resources: Option<MachineResources>,
+    /// Volume sizes; empty fields: `FLEET_STORAGE_*_SIZE`. Volumes grow when the size is raised
+    /// (if the storage class allows expansion) and are never shrunk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage: Option<MachineStorage>,
     /// One line shown in the portal's profile list and machine form.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
@@ -139,6 +155,44 @@ pub fn validate(profile: &MachineProfileSpec, cfg: &crate::Config) -> Result<(),
     if profile.image.trim().is_empty() {
         return Err("image is empty".into());
     }
+    for c in &profile.clis {
+        if !crate::KNOWN_CLIS.contains(&c.as_str()) {
+            return Err(format!(
+                "clis: unknown CLI {c:?} (known: {})",
+                crate::KNOWN_CLIS.join(", ")
+            ));
+        }
+    }
+    if let Some(n) = profile.max_concurrent_tasks
+        && !(1..=64).contains(&n)
+    {
+        return Err("maxConcurrentTasks: 1 to 64".into());
+    }
+    let r = profile.resources.clone().unwrap_or_default();
+    for (field, value, max) in [
+        ("resources.cpuRequest", &r.cpu_request, None),
+        (
+            "resources.cpuLimit",
+            &r.cpu_limit,
+            Some(&cfg.max_machine_cpu_limit),
+        ),
+        ("resources.memoryRequest", &r.memory_request, None),
+        (
+            "resources.memoryLimit",
+            &r.memory_limit,
+            Some(&cfg.max_machine_memory_limit),
+        ),
+    ] {
+        check_quantity(field, value, max)?;
+    }
+    let st = profile.storage.clone().unwrap_or_default();
+    for (field, value, max) in [
+        ("storage.home", &st.home, None),
+        ("storage.data", &st.data, Some(&cfg.max_storage_data_size)),
+        ("storage.docker", &st.docker, None),
+    ] {
+        check_quantity(field, value, max)?;
+    }
     let class = runtime_class(profile, cfg);
     if profile.docker.enabled && !cfg.machine_kata_runtime_classes.contains(&class) {
         return Err(format!(
@@ -147,6 +201,56 @@ pub fn validate(profile: &MachineProfileSpec, cfg: &crate::Config) -> Result<(),
         ));
     }
     Ok(())
+}
+
+fn check_quantity(field: &str, value: &Option<String>, max: Option<&String>) -> Result<(), String> {
+    let Some(v) = value else { return Ok(()) };
+    let Some(n) = crate::config::parse_quantity(v) else {
+        return Err(format!(
+            "{field}: {v:?} is not a quantity like 4, 500m, 16Gi"
+        ));
+    };
+    if let Some(max) = max
+        && crate::config::parse_quantity(max).is_some_and(|m| n > m)
+    {
+        return Err(format!(
+            "{field}: {v} is above the installation maximum {max}"
+        ));
+    }
+    Ok(())
+}
+
+/// Effective settings of a profile's machines (profile value or installation default).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Effective {
+    pub clis: Vec<String>,
+    pub max_concurrent_tasks: u32,
+    pub cpu_request: String,
+    pub cpu_limit: String,
+    pub memory_request: String,
+    pub memory_limit: String,
+    pub home_size: String,
+    pub data_size: String,
+    pub docker_size: String,
+}
+
+pub fn effective(profile: &MachineProfileSpec, cfg: &crate::Config) -> Effective {
+    let r = profile.resources.clone().unwrap_or_default();
+    let s = profile.storage.clone().unwrap_or_default();
+    let or = |v: Option<String>, d: &String| v.unwrap_or_else(|| d.clone());
+    Effective {
+        clis: profile.clis.clone(),
+        max_concurrent_tasks: profile
+            .max_concurrent_tasks
+            .unwrap_or(cfg.default_max_concurrent_tasks),
+        cpu_request: or(r.cpu_request, &cfg.default_machine_cpu_request),
+        cpu_limit: or(r.cpu_limit, &cfg.default_machine_cpu_limit),
+        memory_request: or(r.memory_request, &cfg.default_machine_memory_request),
+        memory_limit: or(r.memory_limit, &cfg.default_machine_memory_limit),
+        home_size: or(s.home, &cfg.storage_home_size),
+        data_size: or(s.data, &cfg.storage_data_size),
+        docker_size: or(s.docker, &cfg.storage_docker_size),
+    }
 }
 
 /// Runtime class of a profile's machines (profile value or `FLEET_MACHINE_RUNTIME_CLASS`).

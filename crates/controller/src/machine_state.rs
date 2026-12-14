@@ -1,15 +1,15 @@
 //! What the controller does next for a machine (plan: Updates and restarts L393–408, Pausing L410–416).
 //! Pure decision logic; the reconcile loop gathers [`Observed`] and executes the [`Plan`].
 //!
-//! A changed pod template is never applied while tasks run (policy `whenIdle`), except after
-//! `FLEET_MACHINE_UPDATE_WAIT`; then, and with policy `now`, the daemon is drained first
+//! A changed pod template is never applied while tasks run, except after
+//! `FLEET_MACHINE_UPDATE_WAIT`; then the daemon is drained first
 //! (`POST /shutdown` through fleet-agent) and the StatefulSet applied right after: the pod's
 //! termination grace period (`FLEET_MACHINE_DRAIN_TIMEOUT`) lets running tasks finish.
 //! The spike (P0, check 3a) must confirm that the drained daemon keeps running tasks until done.
 
 use std::time::Duration;
 
-use api::{MachinePhase, UpdatePolicy};
+use api::MachinePhase;
 
 /// What the controller saw.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -41,7 +41,6 @@ pub struct Observed {
 pub struct Wanted {
     pub hash: String,
     pub paused: bool,
-    pub policy: UpdatePolicy,
     pub update_wait: Duration,
     pub start_timeout: Duration,
 }
@@ -110,7 +109,7 @@ pub fn decide(o: &Observed, w: &Wanted) -> Plan {
         // A pod that never became ready has nothing to protect: replace it right away.
         let not_serving = o.ready == 0 && !o.daemon_reachable;
         let timed_out = o.waiting_for.is_some_and(|d| d >= w.update_wait);
-        let go = not_serving || idle || w.policy == UpdatePolicy::Now || timed_out;
+        let go = not_serving || idle || timed_out;
         if go && o.update_slot_free {
             let drain = o.daemon_reachable && !idle && !o.drain_requested;
             return Plan {
@@ -154,7 +153,6 @@ mod tests {
         Wanted {
             hash: "new".into(),
             paused: false,
-            policy: UpdatePolicy::WhenIdle,
             update_wait: Duration::from_secs(6 * 3600),
             start_timeout: Duration::from_secs(600),
         }
@@ -240,7 +238,7 @@ mod tests {
     }
 
     #[test]
-    fn update_drains_after_wait_or_with_policy_now() {
+    fn update_drains_after_wait() {
         let timed_out = Observed {
             waiting_for: Some(Duration::from_secs(6 * 3600)),
             ..changed(2)
@@ -248,27 +246,19 @@ mod tests {
         let p = decide(&timed_out, &wanted());
         assert_eq!(p.phase, MachinePhase::Draining);
         assert!(p.apply && p.drain);
-        let p = decide(
-            &changed(2),
-            &Wanted {
-                policy: UpdatePolicy::Now,
-                ..wanted()
-            },
-        );
-        assert!(p.apply && p.drain);
         // drain only once
         let p = decide(
             &Observed {
                 drain_requested: true,
-                ..changed(2)
+                ..timed_out
             },
-            &Wanted {
-                policy: UpdatePolicy::Now,
-                ..wanted()
-            },
+            &wanted(),
         );
         assert!(p.apply && !p.drain);
         assert_eq!(p.phase, MachinePhase::Draining);
+        // while tasks run and the wait is not over, nothing happens
+        let p = decide(&changed(2), &wanted());
+        assert!(!p.apply && p.pending);
     }
 
     #[test]

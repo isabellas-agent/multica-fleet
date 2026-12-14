@@ -31,8 +31,7 @@ use crate::Ctx;
 use crate::account::{KEY_SECRET, MANAGER};
 use crate::machine::{
     HASH_ANNOTATION, RELEASED_ANNOTATION, RELEASED_LABEL, agent_secret_name, agent_token_secret,
-    desired, device_name, egress_name, machine_of_pvc, pvc_name, set_sandbox_pass_env,
-    validate_profile,
+    desired, device_name, egress_name, machine_of_pvc, pvc_name, validate_profile,
 };
 use crate::machine_state::{Observed, Plan, Wanted, decide};
 
@@ -364,11 +363,54 @@ async fn agent_drain(ctx: &Ctx, url: &str, token: &str) -> Result<(), String> {
 
 /// Server-side applies the machine's PVCs; failures become the `StorageApplied` condition instead of
 /// stopping the reconcile (the pod keeps its current volumes).
+/// Requested size of a claim.
+fn requested(
+    pvc: &PersistentVolumeClaim,
+) -> Option<&k8s_openapi::apimachinery::pkg::api::resource::Quantity> {
+    pvc.spec
+        .as_ref()?
+        .resources
+        .as_ref()?
+        .requests
+        .as_ref()?
+        .get("storage")
+}
+
+/// Volumes only grow: when the profile asks for less than an existing claim has, the claim keeps
+/// its size (Kubernetes refuses to shrink a PVC anyway).
+pub fn keep_larger(
+    mut wanted: PersistentVolumeClaim,
+    existing: Option<&PersistentVolumeClaim>,
+) -> PersistentVolumeClaim {
+    let size = |q: &k8s_openapi::apimachinery::pkg::api::resource::Quantity| {
+        api::config::parse_quantity(&q.0)
+    };
+    if let (Some(have), Some(want)) = (existing.and_then(requested), requested(&wanted).cloned())
+        && size(have).zip(size(&want)).is_some_and(|(h, w)| h > w)
+        && let Some(r) = wanted
+            .spec
+            .as_mut()
+            .and_then(|s| s.resources.as_mut())
+            .and_then(|r| r.requests.as_mut())
+    {
+        r.insert("storage".into(), have.clone());
+    }
+    wanted
+}
+
 async fn apply_volumes(ctx: &Ctx, ns: &str, pvcs: &[PersistentVolumeClaim]) -> Condition {
     let api = Api::<PersistentVolumeClaim>::namespaced(ctx.client.clone(), ns);
     let mut errors = vec![];
     for pvc in pvcs {
         let name = pvc.name_any();
+        let existing = match api.get_opt(&name).await {
+            Ok(e) => e,
+            Err(e) => {
+                errors.push(format!("{name}: {e}"));
+                continue;
+            }
+        };
+        let pvc = &keep_larger(pvc.clone(), existing.as_ref());
         if let Err(e) = api.patch(&name, &ssa(), &Patch::Apply(pvc)).await {
             warn!(pvc = %name, %ns, error = %e, "applying volume failed");
             errors.push(format!("{name}: {e}"));
@@ -472,21 +514,7 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
     }
 
     let token = agent_token(ctx, &machine, &ns).await?;
-    let mut objs = desired(&machine, &profile, &account, cfg);
-    // The controller puts token sets into the pod env (`envFrom`), but `agent-sandbox` drops every
-    // variable that looks secret unless it is listed in `AGENT_SANDBOX_PASS_ENV`: add the keys of
-    // the attached Secrets, so token sets reach the tasks (cluster test R2).
-    let mut pass_env = Vec::new();
-    for e in &machine.spec.env_from {
-        if let Some(s) = Api::<Secret>::namespaced(ctx.client.clone(), &ns)
-            .get_opt(&e.secret_ref.name)
-            .await?
-            && let Some(data) = s.data
-        {
-            pass_env.extend(data.keys().cloned());
-        }
-    }
-    set_sandbox_pass_env(&mut objs, &pass_env);
+    let objs = desired(&machine, &profile, &account, cfg);
     let sts_api = Api::<StatefulSet>::namespaced(ctx.client.clone(), &ns);
     let current = sts_api.get_opt(&name).await?;
     let pod = Api::<Pod>::namespaced(ctx.client.clone(), &ns)
@@ -511,17 +539,9 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
         slot_free,
         now,
     );
-    let apply_now = machine
-        .annotations()
-        .contains_key(api::machine::APPLY_NOW_ANNOTATION);
     let wanted = Wanted {
         hash: objs.hash.clone(),
         paused: machine.spec.paused,
-        policy: if apply_now {
-            api::UpdatePolicy::Now
-        } else {
-            machine.spec.update.clone().unwrap_or_default().policy
-        },
         update_wait: cfg.machine_update_wait,
         start_timeout: cfg.machine_start_timeout,
     };
@@ -555,13 +575,6 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
     if applied {
         sts_api
             .patch(&name, &ssa(), &Patch::Apply(&objs.statefulset))
-            .await?;
-    }
-    // "apply now" is one-shot: done, or nothing to apply.
-    if apply_now && (applied || !plan.pending) {
-        let body = json!({"metadata": {"annotations": {api::machine::APPLY_NOW_ANNOTATION: null}}});
-        Api::<Machine>::namespaced(ctx.client.clone(), &ns)
-            .patch(&name, &PatchParams::default(), &Patch::Merge(&body))
             .await?;
     }
 
@@ -923,6 +936,29 @@ async fn cleanup(machine: &Machine, ctx: &Ctx) -> Result<Action, Error> {
 
 #[cfg(test)]
 mod tests {
+
+    fn claim(size: &str) -> PersistentVolumeClaim {
+        serde_json::from_value(serde_json::json!({
+            "metadata": {"name": "web-data"},
+            "spec": {"resources": {"requests": {"storage": size}}}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn volumes_never_shrink() {
+        let size = |p: &PersistentVolumeClaim| requested(p).unwrap().0.clone();
+        assert_eq!(
+            size(&keep_larger(claim("100Gi"), Some(&claim("200Gi")))),
+            "200Gi"
+        );
+        assert_eq!(
+            size(&keep_larger(claim("300Gi"), Some(&claim("200Gi")))),
+            "300Gi"
+        );
+        assert_eq!(size(&keep_larger(claim("100Gi"), None)), "100Gi");
+    }
+
     use super::*;
     use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
 

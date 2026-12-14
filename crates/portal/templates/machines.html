@@ -16,7 +16,7 @@
 <section class="card">
   <div class="table-wrap">
   <table class="machines">
-    <thead><tr><th>Machine</th><th>Phase</th><th>Node</th><th>Tasks</th><th>Resources</th><th>Pending changes</th><th></th></tr></thead>
+    <thead><tr><th>Machine</th><th>Phase</th><th>Node</th><th>Tasks</th><th>Profile</th><th>Pending changes</th><th></th></tr></thead>
     <tbody hx-ext="sse" sse-connect="/machines/stream" sse-swap="machines">
 {% include "_machines_rows.html" %}
     </tbody>

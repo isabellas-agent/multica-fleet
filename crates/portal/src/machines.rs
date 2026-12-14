@@ -1,5 +1,7 @@
 //! Machines page (plan main.typ L376–383, L423–426): list with live phase (SSE), create, edit,
-//! pause, resume, apply now, delete. Writes `Machine` objects only; the controller does the rest.
+//! pause, resume, delete. Writes `Machine` objects only; the controller does the rest. A machine
+//! is a name, a display name and a machine profile: CLIs, parallel tasks, CPU/memory and volume
+//! sizes come from the profile, and changes that need a restart wait until no task runs.
 
 use std::convert::Infallible;
 use std::time::Duration;
@@ -18,11 +20,8 @@ use kube::{Api, ResourceExt};
 use serde::Deserialize;
 use serde_json::json;
 
-use api::machine::{
-    APPLY_NOW_ANNOTATION, MachineResources, MachineStorage, RELEASED_ANNOTATION, RELEASED_LABEL,
-    UpdateSettings, machine_of_pvc,
-};
-use api::{Account, Machine, MachineSpec, UpdatePolicy};
+use api::machine::{RELEASED_ANNOTATION, RELEASED_LABEL, machine_of_pvc};
+use api::{Account, Machine, MachineProfile, MachineSpec};
 
 use crate::account::MANAGER;
 use crate::session::{Session, User};
@@ -40,10 +39,8 @@ pub fn routes() -> Router<AppState> {
             "/machines/{name}/files",
             post(upload).layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024)),
         )
-        .route("/machines/{name}/claude-token", post(claude_token))
         .route("/machines/{name}/pause", post(pause))
         .route("/machines/{name}/resume", post(resume))
-        .route("/machines/{name}/apply-now", post(apply_now))
         .route("/machines/{name}/delete", get(delete_confirm).post(delete))
         .route("/volumes/{claim}/delete", post(volume_delete))
 }
@@ -55,6 +52,7 @@ pub fn routes() -> Router<AppState> {
 pub struct Row {
     pub name: String,
     pub display_name: String,
+    pub profile: String,
     pub phase: String,
     pub node: String,
     pub tasks: String,
@@ -64,29 +62,33 @@ pub struct Row {
     pub problem: Option<String>,
 }
 
-pub fn row(m: &Machine, cfg: &api::Config) -> Row {
+/// `4 CPU · 16Gi` of a machine's profile (or a note when the profile is gone).
+pub fn resources_of(profile: Option<&MachineProfile>, cfg: &api::Config) -> String {
+    match profile {
+        Some(p) => {
+            let e = api::profile::effective(&p.spec, cfg);
+            format!("{} CPU · {}", e.cpu_limit, e.memory_limit)
+        }
+        None => "profile missing".into(),
+    }
+}
+
+pub fn row(m: &Machine, profiles: &[MachineProfile], cfg: &api::Config) -> Row {
     let st = m.status.clone().unwrap_or_default();
-    let r = m.spec.resources.clone().unwrap_or_default();
     let phase = if m.metadata.deletion_timestamp.is_some() {
         "Deleting".to_string()
     } else {
         format!("{:?}", st.phase)
     };
+    let profile = profiles.iter().find(|p| p.name_any() == m.spec.profile);
     Row {
         name: m.name_any(),
         display_name: m.spec.display_name.clone(),
+        profile: m.spec.profile.clone(),
         phase,
         node: st.node.unwrap_or_default(),
         tasks: st.active_tasks.map(|n| n.to_string()).unwrap_or_default(),
-        resources: format!(
-            "{} CPU · {}",
-            r.cpu_limit
-                .as_deref()
-                .unwrap_or(&cfg.default_machine_cpu_limit),
-            r.memory_limit
-                .as_deref()
-                .unwrap_or(&cfg.default_machine_memory_limit)
-        ),
+        resources: resources_of(profile, cfg),
         pending: st.pending_changes,
         paused: m.spec.paused,
         problem: st
@@ -96,7 +98,14 @@ pub fn row(m: &Machine, cfg: &api::Config) -> Row {
                 c.status == "False"
                     && matches!(
                         c.reason.as_deref(),
-                        Some("DrainFailed" | "ApplyFailed" | "StartTimeout" | "AgentsBound")
+                        Some(
+                            "DrainFailed"
+                                | "ApplyFailed"
+                                | "StartTimeout"
+                                | "AgentsBound"
+                                | "ProfileNotFound"
+                                | "ProfileInvalid"
+                        )
                     )
             })
             .and_then(|c| c.message.clone()),
@@ -252,10 +261,11 @@ async fn list(State(st): State<AppState>, User(user): User) -> Result<Response, 
         Err(r) => return Ok(r),
     };
     let ms = machines(&st, &a).await?;
+    let profiles = crate::profiles::shared(&st).await?;
     let max = max_machines(&a, &st.0.config);
     Ok(page(ListPage {
         csrf: Some(user.csrf.clone()),
-        rows: ms.iter().map(|m| row(m, &st.0.config)).collect(),
+        rows: ms.iter().map(|m| row(m, &profiles, &st.0.config)).collect(),
         token: user.csrf.clone(),
         can_create: (ms.len() as u32) < max,
         max_machines: max,
@@ -267,8 +277,9 @@ async fn list(State(st): State<AppState>, User(user): User) -> Result<Response, 
 
 async fn render_rows(st: &AppState, user: &Session, a: &Account) -> Result<String, AppError> {
     let ms = machines(st, a).await?;
+    let profiles = crate::profiles::shared(st).await?;
     Ok(RowsPartial {
-        rows: ms.iter().map(|m| row(m, &st.0.config)).collect(),
+        rows: ms.iter().map(|m| row(m, &profiles, &st.0.config)).collect(),
         token: user.csrf.clone(),
     }
     .render()?)
@@ -319,54 +330,15 @@ pub struct MachineForm {
     pub name: String,
     pub display_name: String,
     pub profile: String,
-    #[serde(default)]
-    pub clis: String,
-    #[serde(default)]
-    pub max_concurrent_tasks: String,
-    #[serde(default)]
-    pub cpu_limit: String,
-    #[serde(default)]
-    pub memory_limit: String,
-    #[serde(default)]
-    pub data_size: String,
-    #[serde(default)]
-    pub policy: String,
-    /// Checkboxes `token:<set>` (token sets passed as env).
-    #[serde(flatten)]
-    pub extra: std::collections::HashMap<String, String>,
 }
 
 impl MachineForm {
     fn from_machine(m: &Machine) -> Self {
-        let s = &m.spec;
-        let r = s.resources.clone().unwrap_or_default();
         Self {
             csrf: String::new(),
             name: m.name_any(),
-            display_name: s.display_name.clone(),
-            profile: s.profile.clone(),
-            clis: s.clis.join(", "),
-            max_concurrent_tasks: s
-                .max_concurrent_tasks
-                .map(|n| n.to_string())
-                .unwrap_or_default(),
-            cpu_limit: r.cpu_limit.unwrap_or_default(),
-            memory_limit: r.memory_limit.unwrap_or_default(),
-            data_size: s
-                .storage
-                .as_ref()
-                .and_then(|x| x.data.clone())
-                .unwrap_or_default(),
-            policy: match s.update.as_ref().map(|u| &u.policy) {
-                Some(UpdatePolicy::Now) => "now".into(),
-                _ => "whenIdle".into(),
-            },
-            extra: s
-                .env_from
-                .iter()
-                .filter_map(|e| e.secret_ref.name.strip_prefix("token-"))
-                .map(|n| (format!("token:{n}"), "on".to_string()))
-                .collect(),
+            display_name: m.spec.display_name.clone(),
+            profile: m.spec.profile.clone(),
         }
     }
 }
@@ -385,19 +357,12 @@ pub fn valid_quantity(q: &str) -> bool {
     api::config::parse_quantity(q).is_some()
 }
 
-fn opt(s: &str) -> Option<String> {
-    let t = s.trim();
-    (!t.is_empty()).then(|| t.to_string())
-}
-
-/// Checks the form and builds the spec. `current` keeps fields this form does not edit
-/// (paused, env, other resources/storage). `profiles` = names the user may pick.
+/// Checks the form and builds the spec. `current` keeps fields this form does not edit (paused).
+/// `profiles` = names the user may pick.
 pub fn spec_from_form(
     f: &MachineForm,
     current: Option<&MachineSpec>,
     profiles: &[String],
-    token_sets: &[String],
-    cfg: &api::Config,
 ) -> Result<MachineSpec, String> {
     let display_name = f.display_name.trim();
     if display_name.is_empty() || display_name.len() > 64 {
@@ -406,78 +371,37 @@ pub fn spec_from_form(
     if !profiles.iter().any(|p| p == f.profile.trim()) {
         return Err("Pick one of the listed machine profiles.".into());
     }
-    let clis: Vec<String> = f
-        .clis
-        .split([',', ' '])
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .collect();
-    if clis.iter().any(|c| {
-        c.len() > 32
-            || !c
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-    }) {
-        return Err("CLIs: names like claude, codex, pi, separated by commas.".into());
-    }
-    let max_tasks = match opt(&f.max_concurrent_tasks) {
-        None => None,
-        Some(v) => match v.parse::<u32>() {
-            Ok(n) if (1..=64).contains(&n) => Some(n),
-            _ => return Err("Parallel tasks: a number from 1 to 64.".into()),
-        },
-    };
-    for (label, v, max) in [
-        ("CPU limit", &f.cpu_limit, &cfg.max_machine_cpu_limit),
-        (
-            "Memory limit",
-            &f.memory_limit,
-            &cfg.max_machine_memory_limit,
-        ),
-        ("Data volume", &f.data_size, &cfg.max_storage_data_size),
-    ] {
-        let Some(q) = opt(v) else { continue };
-        let Some(value) = api::config::parse_quantity(&q) else {
-            return Err(format!("{label}: a size like 4, 500m, 16Gi."));
-        };
-        if api::config::parse_quantity(max).is_some_and(|m| value > m) {
-            return Err(format!("{label}: at most {max}."));
-        }
-    }
-    let policy = match f.policy.as_str() {
-        "now" => UpdatePolicy::Now,
-        "" | "whenIdle" => UpdatePolicy::WhenIdle,
-        _ => return Err("Unknown update policy.".into()),
-    };
-
     let mut spec = current.cloned().unwrap_or_default();
     spec.display_name = display_name.to_string();
     spec.profile = f.profile.trim().to_string();
-    spec.clis = clis;
-    spec.max_concurrent_tasks = max_tasks;
-    let mut r = spec.resources.clone().unwrap_or_default();
-    r.cpu_limit = opt(&f.cpu_limit);
-    r.memory_limit = opt(&f.memory_limit);
-    spec.resources = (r != MachineResources::default()).then_some(r);
-    let mut s = spec.storage.clone().unwrap_or_default();
-    s.data = opt(&f.data_size);
-    spec.storage = (s != MachineStorage::default()).then_some(s);
-    spec.update = (policy != UpdatePolicy::WhenIdle).then_some(UpdateSettings { policy });
-    let mut chosen: Vec<&String> = token_sets
-        .iter()
-        .filter(|t| f.extra.contains_key(&format!("token:{t}")))
-        .collect();
-    chosen.sort();
-    spec.env_from = chosen
-        .into_iter()
-        .map(|t| api::machine::EnvFromSecret {
-            secret_ref: api::LocalRef {
-                name: crate::secrets::token_copy_name(t),
-            },
-        })
-        .collect();
     Ok(spec)
+}
+
+/// A machine profile as the form offers it.
+pub struct ProfileChoice {
+    pub name: String,
+    pub description: String,
+    /// `4 CPU · 16Gi · 100Gi data · Docker`.
+    pub summary: String,
+}
+
+pub fn choice(p: &MachineProfile, cfg: &api::Config) -> ProfileChoice {
+    let e = api::profile::effective(&p.spec, cfg);
+    let mut summary = format!(
+        "{} CPU · {} · {} data · {} parallel tasks",
+        e.cpu_limit, e.memory_limit, e.data_size, e.max_concurrent_tasks
+    );
+    if p.spec.docker.enabled {
+        summary.push_str(" · Docker");
+    }
+    if !e.clis.is_empty() {
+        summary.push_str(&format!(" · {}", e.clis.join(", ")));
+    }
+    ProfileChoice {
+        name: p.name_any(),
+        description: p.spec.description.clone(),
+        summary,
+    }
 }
 
 #[derive(Template)]
@@ -486,79 +410,51 @@ struct FormPage {
     csrf: Option<String>,
     user: Session,
     form: MachineForm,
-    profiles: Vec<String>,
+    profiles: Vec<ProfileChoice>,
     editing: bool,
     error: Option<String>,
-    default_cpu: String,
-    default_memory: String,
-    default_data: String,
-    max_cpu: String,
-    max_memory: String,
-    max_data: String,
-    tokens: Vec<(String, bool)>,
 }
 
 /// Profiles a machine may use: the declarative ones in `fleet-system`.
-async fn profiles(st: &AppState, _a: &Account) -> Result<Vec<String>, AppError> {
-    Ok(crate::profiles::shared(st)
-        .await?
-        .iter()
-        .map(|p| p.name_any())
-        .collect())
+async fn profiles(st: &AppState) -> Result<Vec<MachineProfile>, AppError> {
+    crate::profiles::shared(st).await
+}
+
+fn names(profiles: &[MachineProfile]) -> Vec<String> {
+    profiles.iter().map(|p| p.name_any()).collect()
 }
 
 fn form_page(
     st: &AppState,
     user: Session,
     form: MachineForm,
-    (profiles, tokens): (Vec<String>, Vec<String>),
+    profiles: &[MachineProfile],
     editing: bool,
     error: Option<String>,
 ) -> Result<Html<String>, AppError> {
-    let c = &st.0.config;
     page(FormPage {
         csrf: Some(user.csrf.clone()),
         user,
-        profiles,
+        profiles: profiles.iter().map(|p| choice(p, &st.0.config)).collect(),
         editing,
         error,
-        default_cpu: c.default_machine_cpu_limit.clone(),
-        default_memory: c.default_machine_memory_limit.clone(),
-        default_data: c.storage_data_size.clone(),
-        max_cpu: c.max_machine_cpu_limit.clone(),
-        max_memory: c.max_machine_memory_limit.clone(),
-        max_data: c.max_storage_data_size.clone(),
-        tokens: tokens
-            .into_iter()
-            .map(|t| {
-                let on = form.extra.contains_key(&format!("token:{t}"));
-                (t, on)
-            })
-            .collect(),
         form,
     })
 }
 
 async fn new_form(State(st): State<AppState>, User(user): User) -> Result<Response, AppError> {
-    let a = match account(&st, &user).await? {
-        Ok(a) => a,
-        Err(r) => return Ok(r),
-    };
-    let profiles = profiles(&st, &a).await?;
-    let tokens: Vec<String> = crate::secrets::token_sets(&st, &a.name_any())
-        .await?
-        .into_iter()
-        .map(|(n, _)| n)
-        .collect();
+    if let Err(r) = account(&st, &user).await? {
+        return Ok(r);
+    }
+    let profiles = profiles(&st).await?;
     let form = MachineForm {
         profile: profiles
             .first()
-            .cloned()
+            .map(|p| p.name_any())
             .unwrap_or_else(|| "default".into()),
-        policy: "whenIdle".into(),
         ..Default::default()
     };
-    Ok(form_page(&st, user, form, (profiles, tokens), false, None)?.into_response())
+    Ok(form_page(&st, user, form, &profiles, false, None)?.into_response())
 }
 
 fn csrf_check(user: &Session, token: &str) -> Result<(), AppError> {
@@ -583,12 +479,7 @@ async fn create(
         Ok(a) => a,
         Err(r) => return Ok(r),
     };
-    let profiles = profiles(&st, &a).await?;
-    let tokens: Vec<String> = crate::secrets::token_sets(&st, &a.name_any())
-        .await?
-        .into_iter()
-        .map(|(n, _)| n)
-        .collect();
+    let profiles = profiles(&st).await?;
     let existing = machines(&st, &a).await?;
     let name = f.name.trim().to_string();
     let error = if !valid_name(&name) {
@@ -605,13 +496,13 @@ async fn create(
     };
     let spec = match error
         .map(Err)
-        .unwrap_or_else(|| spec_from_form(&f, None, &profiles, &tokens, &st.0.config))
+        .unwrap_or_else(|| spec_from_form(&f, None, &names(&profiles)))
     {
         Ok(s) => s,
         Err(e) => {
             return Ok((
                 StatusCode::UNPROCESSABLE_ENTITY,
-                form_page(&st, user, f, (profiles, tokens), false, Some(e))?,
+                form_page(&st, user, f, &profiles, false, Some(e))?,
             )
                 .into_response());
         }
@@ -646,17 +537,12 @@ async fn edit_form(
         Err(r) => return Ok(r),
     };
     let m = get_machine(&st, &a, &name).await?.ok_or_else(not_found)?;
-    let profiles = profiles(&st, &a).await?;
-    let tokens: Vec<String> = crate::secrets::token_sets(&st, &a.name_any())
-        .await?
-        .into_iter()
-        .map(|(n, _)| n)
-        .collect();
+    let profiles = profiles(&st).await?;
     Ok(form_page(
         &st,
         user,
         MachineForm::from_machine(&m),
-        (profiles, tokens),
+        &profiles,
         true,
         None,
     )?
@@ -675,19 +561,14 @@ async fn update(
         Err(r) => return Ok(r),
     };
     let m = get_machine(&st, &a, &name).await?.ok_or_else(not_found)?;
-    let profiles = profiles(&st, &a).await?;
-    let tokens: Vec<String> = crate::secrets::token_sets(&st, &a.name_any())
-        .await?
-        .into_iter()
-        .map(|(n, _)| n)
-        .collect();
+    let profiles = profiles(&st).await?;
     f.name = name.clone();
-    let spec = match spec_from_form(&f, Some(&m.spec), &profiles, &tokens, &st.0.config) {
+    let spec = match spec_from_form(&f, Some(&m.spec), &names(&profiles)) {
         Ok(s) => s,
         Err(e) => {
             return Ok((
                 StatusCode::UNPROCESSABLE_ENTITY,
-                form_page(&st, user, f, (profiles, tokens), true, Some(e))?,
+                form_page(&st, user, f, &profiles, true, Some(e))?,
             )
                 .into_response());
         }
@@ -777,23 +658,6 @@ async fn resume(
         &f.csrf,
         "machine.resume",
         json!({"spec": {"paused": false}}),
-    )
-    .await
-}
-
-async fn apply_now(
-    State(st): State<AppState>,
-    User(user): User,
-    Path(name): Path<String>,
-    Form(f): Form<CsrfOnly>,
-) -> Result<Response, AppError> {
-    action(
-        &st,
-        &user,
-        &name,
-        &f.csrf,
-        "machine.apply-now",
-        json!({"metadata": {"annotations": {APPLY_NOW_ANNOTATION: "true"}}}),
     )
     .await
 }
@@ -888,29 +752,6 @@ async fn volume_delete(
 mod tests {
     use super::*;
 
-    #[test]
-    fn claude_tokens() {
-        let t = "sk-ant-oat01-AbC_d-0123456789xyz";
-        assert_eq!(clean_claude_token(t).as_deref(), Some(t));
-        // copied out of a terminal: wrapped, with the export prefix
-        let wrapped = "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-AbC_d-01234\n56789xyz  ";
-        assert_eq!(clean_claude_token(wrapped).as_deref(), Some(t));
-        assert_eq!(clean_claude_token("ghp_123456789012345678901234"), None);
-        assert_eq!(clean_claude_token("sk-ant-oat01-a;rm -rf"), None);
-        assert_eq!(clean_claude_token(""), None);
-    }
-
-    #[test]
-    fn token_set_attached_once() {
-        let spec = MachineSpec::default();
-        let once = with_token_set(&spec, "claude");
-        assert_eq!(once.env_from.len(), 1);
-        assert_eq!(once.env_from[0].secret_ref.name, "token-claude");
-        assert_eq!(with_token_set(&once, "claude"), once);
-        let two = with_token_set(&once, "a-first");
-        assert_eq!(two.env_from[0].secret_ref.name, "token-a-first");
-    }
-
     fn cfg() -> api::Config {
         api::Config::from_vars([("FLEET_MULTICA_SERVER_URL", "http://m")]).unwrap()
     }
@@ -921,13 +762,6 @@ mod tests {
             name: "web".into(),
             display_name: " Web box ".into(),
             profile: "default".into(),
-            clis: "claude, codex pi".into(),
-            max_concurrent_tasks: "2".into(),
-            cpu_limit: "4".into(),
-            memory_limit: "".into(),
-            data_size: "200Gi".into(),
-            policy: "now".into(),
-            extra: [("token:github".to_string(), "on".to_string())].into(),
         }
     }
 
@@ -946,89 +780,17 @@ mod tests {
     }
 
     #[test]
-    fn spec_from_valid_form() {
-        let s = spec_from_form(
-            &form(),
-            None,
-            &["default".into()],
-            &["github".into()],
-            &cfg(),
-        )
-        .unwrap();
-        assert_eq!(s.display_name, "Web box");
-        assert_eq!(s.clis, ["claude", "codex", "pi"]);
-        assert_eq!(s.max_concurrent_tasks, Some(2));
-        let r = s.resources.unwrap();
-        assert_eq!((r.cpu_limit.as_deref(), r.memory_limit), (Some("4"), None));
-        assert_eq!(s.storage.unwrap().data.as_deref(), Some("200Gi"));
-        assert_eq!(s.update.unwrap().policy, UpdatePolicy::Now);
-        assert_eq!(s.env_from[0].secret_ref.name, "token-github");
-    }
-
-    #[test]
-    fn edit_keeps_other_fields() {
-        let mut cur = MachineSpec {
+    fn spec_from_form_checks_and_keeps_pause() {
+        let p = ["default".to_string()];
+        let cur = MachineSpec {
             paused: true,
             ..Default::default()
         };
-        cur.resources = Some(MachineResources {
-            cpu_request: Some("2".into()),
-            ..Default::default()
-        });
-        let mut f = form();
-        f.cpu_limit = String::new();
-        f.data_size = String::new();
-        f.policy = "whenIdle".into();
-        let s = spec_from_form(&f, Some(&cur), &["default".into()], &[], &cfg()).unwrap();
+        let s = spec_from_form(&form(), Some(&cur), &p).unwrap();
+        assert_eq!(s.display_name, "Web box");
+        assert_eq!(s.profile, "default");
         assert!(s.paused);
-        assert_eq!(s.resources.unwrap().cpu_request.as_deref(), Some("2"));
-        assert!(s.storage.is_none() && s.update.is_none());
-    }
-
-    #[test]
-    fn form_errors() {
-        let p = ["default".to_string()];
-        let c = cfg();
-        let err = |f: MachineForm| spec_from_form(&f, None, &p, &[], &c).unwrap_err();
-        // server-side maximums (FLEET_MAX_*): defaults 16 CPU, 64Gi, 1Ti
-        for (f, msg) in [
-            (
-                MachineForm {
-                    cpu_limit: "64".into(),
-                    ..form()
-                },
-                "CPU limit: at most 16.",
-            ),
-            (
-                MachineForm {
-                    memory_limit: "65Gi".into(),
-                    ..form()
-                },
-                "Memory limit: at most 64Gi.",
-            ),
-            (
-                MachineForm {
-                    data_size: "2Ti".into(),
-                    ..form()
-                },
-                "Data volume: at most 1Ti.",
-            ),
-        ] {
-            assert_eq!(err(f), msg);
-        }
-        assert!(
-            spec_from_form(
-                &MachineForm {
-                    cpu_limit: "16".into(),
-                    ..form()
-                },
-                None,
-                &p,
-                &[],
-                &c
-            )
-            .is_ok()
-        );
+        let err = |f: MachineForm| spec_from_form(&f, None, &p).unwrap_err();
         assert!(
             err(MachineForm {
                 profile: "other".into(),
@@ -1043,34 +805,6 @@ mod tests {
             })
             .contains("Display")
         );
-        assert!(
-            err(MachineForm {
-                clis: "Claude".into(),
-                ..form()
-            })
-            .contains("CLIs")
-        );
-        assert!(
-            err(MachineForm {
-                max_concurrent_tasks: "0".into(),
-                ..form()
-            })
-            .contains("Parallel")
-        );
-        assert!(
-            err(MachineForm {
-                memory_limit: "lots".into(),
-                ..form()
-            })
-            .contains("Memory")
-        );
-        assert!(
-            err(MachineForm {
-                policy: "never".into(),
-                ..form()
-            })
-            .contains("policy")
-        );
     }
 
     #[test]
@@ -1079,6 +813,7 @@ mod tests {
             "web",
             MachineSpec {
                 display_name: "Web".into(),
+                profile: "default".into(),
                 ..Default::default()
             },
         );
@@ -1088,10 +823,24 @@ mod tests {
             pending_changes: vec!["image".into()],
             ..Default::default()
         });
-        let r = row(&m, &cfg());
+        let r = row(&m, &[], &cfg());
+        assert_eq!(r.resources, "profile missing");
+        let p = MachineProfile::new(
+            "default",
+            serde_yaml::from_str("image: i\nresources: {cpuLimit: '4'}\nmaxConcurrentTasks: 2")
+                .unwrap(),
+        );
+        let r = row(&m, std::slice::from_ref(&p), &cfg());
         assert_eq!(r.phase, "UpdatePending");
         assert_eq!(r.tasks, "2");
-        assert_eq!(r.resources, "8 CPU · 16Gi");
+        assert_eq!(r.resources, "4 CPU · 16Gi");
+        let c = choice(&p, &cfg());
+        assert!(
+            c.summary
+                .starts_with("4 CPU · 16Gi · 100Gi data · 2 parallel tasks · Docker"),
+            "{}",
+            c.summary
+        );
         assert_eq!(r.pending, ["image"]);
     }
 }
@@ -1113,7 +862,6 @@ struct DetailPage {
     error: Option<String>,
     shell: bool,
     logins: Vec<String>,
-    claude_login: bool,
 }
 
 async fn detail_page(
@@ -1152,12 +900,9 @@ async fn detail_page(
     page(DetailPage {
         csrf: Some(user.csrf.clone()),
         shell: crate::terminal::shell_allowed(a, &user, &st.0.config),
-        claude_login: crate::terminal::login_names(&st.0.config)
-            .iter()
-            .any(|l| l == "claude"),
         logins: crate::terminal::login_names(&st.0.config),
         user,
-        row: row(m, &st.0.config),
+        row: row(m, &crate::profiles::shared(st).await?, &st.0.config),
         image: ms.image.unwrap_or_default(),
         runtimes: ms
             .runtimes
@@ -1183,118 +928,6 @@ async fn detail(
     };
     let m = get_machine(&st, &a, &name).await?.ok_or_else(not_found)?;
     Ok(detail_page(&st, user, &a, &m, None, None)
-        .await?
-        .into_response())
-}
-
-/// Token set the "Claude token" form writes.
-pub const CLAUDE_TOKEN_SET: &str = "claude";
-/// Variable Claude Code reads a `claude setup-token` token from.
-pub const CLAUDE_TOKEN_VAR: &str = "CLAUDE_CODE_OAUTH_TOKEN";
-
-/// A `claude setup-token` token (`sk-ant-oat01-…`); whitespace from copying out of a terminal
-/// (line wraps) is removed.
-pub fn clean_claude_token(raw: &str) -> Option<String> {
-    let t: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
-    let t = t
-        .strip_prefix(&format!("{CLAUDE_TOKEN_VAR}="))
-        .unwrap_or(&t)
-        .to_string();
-    (t.starts_with("sk-ant-")
-        && (20..=512).contains(&t.len())
-        && t.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
-    .then_some(t)
-}
-
-/// Adds a token set to the machine's `envFrom` (kept sorted, no duplicates).
-pub fn with_token_set(spec: &MachineSpec, set: &str) -> MachineSpec {
-    let mut spec = spec.clone();
-    let name = crate::secrets::token_copy_name(set);
-    if !spec.env_from.iter().any(|e| e.secret_ref.name == name) {
-        spec.env_from.push(api::machine::EnvFromSecret {
-            secret_ref: api::LocalRef { name },
-        });
-        spec.env_from
-            .sort_by(|a, b| a.secret_ref.name.cmp(&b.secret_ref.name));
-    }
-    spec
-}
-
-#[derive(Deserialize)]
-struct ClaudeTokenForm {
-    csrf: String,
-    token: String,
-}
-
-/// `claude setup-token` only prints a token: store it as token set `claude`
-/// (`CLAUDE_CODE_OAUTH_TOKEN`) and attach the set to this machine in one step.
-async fn claude_token(
-    State(st): State<AppState>,
-    User(user): User,
-    Path(name): Path<String>,
-    Form(f): Form<ClaudeTokenForm>,
-) -> Result<Response, AppError> {
-    csrf_check(&user, &f.csrf)?;
-    let a = match account(&st, &user).await? {
-        Ok(a) => a,
-        Err(r) => return Ok(r),
-    };
-    let m = get_machine(&st, &a, &name).await?.ok_or_else(not_found)?;
-    let Some(token) = clean_claude_token(&f.token) else {
-        let e = "That is not a Claude token: paste the sk-ant-… value that `claude setup-token` printed.";
-        return Ok((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            detail_page(&st, user, &a, &m, None, Some(e.into())).await?,
-        )
-            .into_response());
-    };
-    let acc = a.name_any();
-    let secret_name = crate::secrets::token_secret_name(&acc, CLAUDE_TOKEN_SET);
-    let mut vars = crate::secrets::api_(&st)
-        .get_opt(&secret_name)
-        .await
-        .map_err(AppError::kube)?
-        .map(|s| crate::secrets::secret_strings(&s))
-        .unwrap_or_default();
-    vars.insert(CLAUDE_TOKEN_VAR.into(), token);
-    let secret = crate::secrets::token_secret(&acc, CLAUDE_TOKEN_SET, &vars);
-    crate::secrets::api_(&st)
-        .patch(&secret_name, &crate::secrets::ssa(), &Patch::Apply(&secret))
-        .await
-        .map_err(AppError::kube)?;
-    st.0.audit
-        .record(crate::audit::Audit::event(
-            &user,
-            "token.save",
-            &format!("{acc}/{CLAUDE_TOKEN_SET}"),
-            CLAUDE_TOKEN_VAR,
-        ))
-        .await;
-    let spec = with_token_set(&m.spec, CLAUDE_TOKEN_SET);
-    let attached = spec != m.spec;
-    if attached {
-        Api::<Machine>::namespaced(st.0.kube.clone(), &ns(&a))
-            .patch(&name, &ssa(), &Patch::Apply(&Machine::new(&name, spec)))
-            .await
-            .map_err(AppError::kube)?;
-        audit(
-            &st,
-            &user,
-            "machine.update",
-            &a,
-            &name,
-            "envFrom token-claude",
-        )
-        .await;
-    }
-    let m = get_machine(&st, &a, &name).await?.ok_or_else(not_found)?;
-    let notice = if attached {
-        "Claude token saved as token set \"claude\" and attached to this machine; it restarts per its update policy (use Apply now to restart at once)."
-    } else {
-        "Claude token updated; the machine uses it after its next restart (pause and resume it to restart now)."
-    };
-    Ok(detail_page(&st, user, &a, &m, Some(notice.into()), None)
         .await?
         .into_response())
 }

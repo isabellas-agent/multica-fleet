@@ -105,7 +105,7 @@ fn post(uri: &str, s: &Session, form: &str) -> Request<Body> {
         .unwrap()
 }
 
-const FORM: &str = "display_name=Web&profile=default&clis=claude%2C+codex&max_concurrent_tasks=2&cpu_limit=4&memory_limit=&data_size=200Gi&policy=whenIdle";
+const FORM: &str = "display_name=Web&profile=default";
 
 #[tokio::test]
 async fn list_shows_rows_and_actions() {
@@ -120,8 +120,8 @@ async fn list_shows_rows_and_actions() {
     assert!(body.contains("web box") && body.contains("phase-Online"));
     assert!(body.contains(r#"action="/machines/gpu/resume""#));
     assert!(body.contains(r#"action="/machines/web/pause""#));
-    assert!(body.contains(r#"action="/machines/gpu/apply-now""#));
-    assert!(!body.contains(r#"action="/machines/web/apply-now""#));
+    // changes wait until no task runs: there is no "apply now"
+    assert!(!body.contains("apply-now"));
     assert!(body.contains(r#"sse-connect="/machines/stream""#));
     // limit 2 reached
     assert!(body.contains("Limit of 2 machines reached"));
@@ -137,10 +137,7 @@ async fn create_validates_and_applies() {
     let s = alice();
     let (st, _, body) = call(app(&k.uri()), get("/machines/new", &s)).await;
     assert_eq!(st, StatusCode::OK);
-    assert!(
-        body.contains(r#"<option value="default" selected>"#),
-        "{body}"
-    );
+    assert!(body.contains(r#"value="default" checked"#), "{body}");
 
     let (st, _, body) = call(
         app(&k.uri()),
@@ -170,10 +167,11 @@ async fn create_validates_and_applies() {
         p,
         &format!("PATCH {}/fleet-alice-1/machines/dev", common::NS_API)
     );
-    assert_eq!(m["spec"]["clis"], json!(["claude", "codex"]));
-    assert_eq!(m["spec"]["storage"], json!({"data": "200Gi"}));
-    assert_eq!(m["spec"]["resources"], json!({"cpuLimit": "4"}));
-    assert!(m["spec"].get("envFrom").is_none());
+    // everything else comes from the profile
+    assert_eq!(
+        m["spec"],
+        json!({"displayName": "Web", "profile": "default", "paused": false})
+    );
 
     // bad CSRF
     let req = Request::post("/machines/new")
@@ -221,7 +219,6 @@ async fn edit_and_actions() {
 
     call(app(&k.uri()), post("/machines/web/edit", &s, FORM)).await;
     call(app(&k.uri()), post("/machines/web/resume", &s, "")).await;
-    call(app(&k.uri()), post("/machines/web/apply-now", &s, "")).await;
     let (st, _, body) = call(app(&k.uri()), get("/machines/web/delete", &s)).await;
     assert_eq!(st, StatusCode::OK);
     assert!(body.contains("Volumes are kept"));
@@ -232,14 +229,10 @@ async fn edit_and_actions() {
         .iter()
         .map(|(p, _)| p.split(' ').next().unwrap())
         .collect();
-    assert_eq!(ops, ["PATCH", "PATCH", "PATCH", "DELETE"]);
+    assert_eq!(ops, ["PATCH", "PATCH", "DELETE"]);
     // edit keeps paused from the current object
     assert_eq!(applied[0].1["spec"]["paused"], json!(true));
     assert_eq!(applied[1].1, json!({"spec": {"paused": false}}));
-    assert_eq!(
-        applied[2].1,
-        json!({"metadata": {"annotations": {"fleet.niki-on-github.github.io/apply-now": "true"}}})
-    );
 }
 
 #[tokio::test]
@@ -338,19 +331,6 @@ async fn machine_page_and_upload_use_the_derived_token() {
 async fn tokens_and_env_profiles() {
     let k = kube(vec![common::machine("web", "Online", false, &[])]).await;
     let s = alice();
-    // the machine form offers the token set
-    let (_, _, body) = call(app(&k.uri()), get("/machines/web/edit", &s)).await;
-    assert!(body.contains(r#"name="token:github""#), "{body}");
-    call(
-        app(&k.uri()),
-        post(
-            "/machines/web/edit",
-            &s,
-            &format!("{FORM}&token%3Agithub=on"),
-        ),
-    )
-    .await;
-
     let (st, _, body) = call(app(&k.uri()), get("/tokens", &s)).await;
     assert_eq!(st, StatusCode::OK);
     assert!(body.contains("<code>github</code>") && body.contains("GH_TOKEN"));
@@ -404,11 +384,6 @@ async fn tokens_and_env_profiles() {
             .find(|(path, _)| path.ends_with(p))
             .map(|(_, b)| b.clone())
     };
-    let m = find("/machines/web").unwrap();
-    assert_eq!(
-        m["spec"]["envFrom"],
-        json!([{"secretRef": {"name": "token-github"}}])
-    );
     let tok = find("/secrets/tok-alice-1-ai").unwrap();
     assert_eq!(tok["data"]["OPENAI_API_KEY"], json!("c2stMQ=="));
     assert_eq!(
@@ -542,50 +517,4 @@ async fn admin_page() {
     );
     assert_eq!(applied[1].1, json!({"spec": {"paused": true}}));
     assert_eq!(applied.len(), 2);
-}
-
-#[tokio::test]
-async fn claude_token_is_saved_and_attached() {
-    let k = kube(vec![common::machine("web", "Paused", true, &[])]).await;
-    let s = alice();
-    // not a Claude token: nothing written
-    let (st, _, body) = call(
-        app(&k.uri()),
-        post("/machines/web/claude-token", &s, "token=ghp_nope"),
-    )
-    .await;
-    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(body.contains("not a Claude token"), "{body}");
-    assert!(common::applied(&k).await.is_empty());
-
-    let (st, _, body) = call(
-        app(&k.uri()),
-        post(
-            "/machines/web/claude-token",
-            &s,
-            "token=sk-ant-oat01-abcdef0123456789%0Aabc",
-        ),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK, "{body}");
-    assert!(body.contains("attached to this machine"), "{body}");
-    let applied = common::applied(&k).await;
-    assert!(
-        applied[0].0.ends_with("/secrets/tok-alice-1-claude"),
-        "{applied:?}"
-    );
-    assert_eq!(
-        applied[0].1["data"]["CLAUDE_CODE_OAUTH_TOKEN"],
-        json!(base64(b"sk-ant-oat01-abcdef0123456789abc"))
-    );
-    assert!(applied[1].0.ends_with("/machines/web"));
-    assert_eq!(
-        applied[1].1["spec"]["envFrom"],
-        json!([{"secretRef": {"name": "token-claude"}}])
-    );
-}
-
-fn base64(b: &[u8]) -> String {
-    use base64::Engine;
-    base64::engine::general_purpose::STANDARD.encode(b)
 }
