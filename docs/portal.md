@@ -46,8 +46,15 @@ the copy. A server the user may not see, or an invalid one, is dropped there. Us
 configuration in the web UI — the page only lists the servers they may use, with the `${VAR}`
 placeholders a profile has to provide.
 
-An agent selects profiles through `AGENT_ENV_PROFILE=a,b` in its custom env (set by the agents
-dialog). The machine-side shim merges the profiles in order per task; the portal refuses to save an
+Which agent uses which subscription and profiles is stored by the portal in the **agents map**: key
+`agents.map` of the same Secret, `{"<Multica agent id>": {"subscription": "max", "profiles": ["a",
+"b"]}}`, copied unchanged by the controller and mounted next to the profiles. Nothing is written into
+the agent's custom env. Per task, the machine-side shim looks up the task's `MULTICA_AGENT_ID` (set by
+the Multica daemon for every task) in the map and applies `sub_<subscription>`, then the profiles, in
+order; an explicit `AGENT_ENV_PROFILE=a,b` in an agent's env still wins (and the portal removes one
+left over from the old scheme when the agent is saved). The agents page therefore needs no per-agent
+env request. The machine reads the mounted Secret, so a change reaches running machines within about
+a minute without a restart. The portal the portal refuses to save an
 agent whose profiles set one variable to different values. The dialog checks this live in the
 browser from per-variable fingerprints (HMAC of name+value with a per-session key — values never
 reach the browser) and the server checks again on save.
@@ -73,10 +80,9 @@ An agent without a subscription uses the CLI's own login on the machine (e.g. `c
 login terminal, stored in that machine's home).
 
 Storage: entries `sub_<name>.json` = `{description, harness, vars}` in the same Secret as the agent
-profiles (`envp-<account>`; profile names cannot contain `_`). Machines read them like profiles: the
-agent's chain is `AGENT_ENV_PROFILE=sub_<name>,<profiles…>`, so the machine image needs nothing
-special, and a subscription and a profile setting one variable differently are refused like two
-profiles.
+profiles (`envp-<account>`; profile names cannot contain `_`). Machines read them like profiles, as
+the first entry of the agent's chain from the agents map (`sub_<name>`, then its profiles), and a
+subscription and a profile setting one variable differently are refused like two profiles.
 
 The page also opens login terminals: pick a running machine and a CLI from `FLEET_LOGIN_COMMANDS`
 (`claude` runs `claude setup-token`); the machine page only offers a shell.

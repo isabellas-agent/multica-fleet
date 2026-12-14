@@ -286,6 +286,12 @@ mod copy_tests {
         let out = resolve_profiles(Some(&data), &servers, &[]);
         let p: serde_json::Value = serde_json::from_slice(&out["p.json"].0).unwrap();
         assert!(p["mcp"].get("gitea").is_none());
+        // the agents map is copied unchanged
+        let map = br#"{"ag-1":{"subscription":"max","profiles":["p"]}}"#.to_vec();
+        let mut data = data;
+        data.insert(api::AGENTS_MAP_KEY.into(), ByteString(map.clone()));
+        let out = resolve_profiles(Some(&data), &servers, &[]);
+        assert_eq!(out[api::AGENTS_MAP_KEY].0, map);
     }
 }
 
@@ -388,6 +394,9 @@ pub fn resolve_profiles(
     data.into_iter()
         .flatten()
         .filter_map(|(k, v)| {
+            if k == api::AGENTS_MAP_KEY {
+                return Some((k.clone(), v.clone())); // copied as is
+            }
             let doc: serde_json::Value = serde_json::from_slice(&v.0).ok()?;
             let out = api::mcp::resolve_profile(&doc, servers, groups);
             Some((k.clone(), ByteString(out.to_string().into_bytes())))

@@ -103,7 +103,8 @@ Values are plain environment variables: the UI shows and edits them.
 
 The machine image's `agent-sandbox` drops every variable whose name looks secret (`*TOKEN*`,
 `*SECRET*`, `*_KEY`, …) unless the variable is listed in `AGENT_SANDBOX_PASS_ENV`. The per-task
-shim `agent-env-profile` applies the agent's profiles (`AGENT_ENV_PROFILE=a,b`) and adds their
+shim `agent-env-profile` applies the agent's subscription and profiles (looked up by the task's
+`MULTICA_AGENT_ID` in the agents map `agents.map`, or an explicit `AGENT_ENV_PROFILE=a,b`) and adds their
 variable names to `AGENT_SANDBOX_PASS_ENV` for that task only, so tokens reach the CLI without a
 machine restart (cluster test R2 was the token-set variant of this).
 

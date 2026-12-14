@@ -155,7 +155,14 @@ pub fn env_profiles_secret(account: &str, profiles: &BTreeMap<String, Value>) ->
         data: Some(
             profiles
                 .iter()
-                .map(|(n, p)| (format!("{n}.json"), ByteString(p.to_string().into_bytes())))
+                .map(|(n, p)| {
+                    let key = if n == AGENTS_ENTRY {
+                        api::AGENTS_MAP_KEY.to_string()
+                    } else {
+                        format!("{n}.json")
+                    };
+                    (key, ByteString(p.to_string().into_bytes()))
+                })
                 .collect(),
         ),
         ..Default::default()
@@ -177,7 +184,11 @@ pub fn profiles_of(s: Option<&Secret>) -> BTreeMap<String, Value> {
         .unwrap_or_default()
         .into_iter()
         .filter_map(|(k, v)| {
-            let name = k.strip_suffix(".json")?.to_string();
+            let name = if k == api::AGENTS_MAP_KEY {
+                AGENTS_ENTRY.to_string()
+            } else {
+                k.strip_suffix(".json")?.to_string()
+            };
             Some((name, serde_json::from_str(&v).ok()?))
         })
         .collect()
@@ -291,8 +302,12 @@ pub const SUBSCRIPTION_PREFIX: &str = "sub_";
 
 /// `true` for a stored agent profile, `false` for a subscription entry.
 pub fn is_profile(name: &str) -> bool {
-    !name.starts_with(SUBSCRIPTION_PREFIX)
+    !name.starts_with(SUBSCRIPTION_PREFIX) && name != AGENTS_ENTRY
 }
+
+/// The entry under which [`load_profiles`] returns the agents map (`api::AGENTS_MAP_KEY`): which
+/// subscription and profiles each agent uses. Not a valid profile or subscription name.
+pub const AGENTS_ENTRY: &str = "@agents";
 
 /// Everything stored in the account's agent profiles Secret: agent profiles and subscriptions
 /// (`sub_<name>`). Save it back whole with [`save_profiles`].
@@ -608,6 +623,16 @@ mod tests {
         );
         let back = profiles_of(Some(&s));
         assert_eq!(vars_of(&back["gitea"])["GH_TOKEN"], "t");
+        // the agents map is its own key, read back under AGENTS_ENTRY, never a profile
+        let mut with_map = all.clone();
+        with_map.insert(
+            AGENTS_ENTRY.into(),
+            json!({"ag-1": {"profiles": ["gitea"]}}),
+        );
+        let s2 = env_profiles_secret("alice-1", &with_map);
+        assert!(s2.data.as_ref().unwrap().contains_key(api::AGENTS_MAP_KEY));
+        assert_eq!(profiles_of(Some(&s2)), with_map);
+        assert!(!is_profile(AGENTS_ENTRY) && !is_profile("sub_x") && is_profile("gitea"));
         let server = McpServer::new(
             "gitea",
             serde_yaml::from_str("command: g\nenv: {T: '${GITEA_TOKEN}', U: '${GH_TOKEN}'}")

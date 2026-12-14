@@ -24,6 +24,11 @@ pub const COPIED_LABEL: &str = "fleet.niki-on-github.github.io/copied";
 /// Secret (in `fleet-<account>`) with env profiles (`<name>.json`), mounted into every machine at
 /// `/etc/multica-agent-runtime/profiles`.
 pub const ENV_PROFILES_SECRET: &str = "env-profiles";
+/// Key in the env profiles Secret that maps Multica agent ids to what their tasks get:
+/// `{"<agent id>": {"subscription": "<name>", "profiles": ["a", "b"]}}`. The machine looks the
+/// task's `MULTICA_AGENT_ID` (set by the daemon) up there; not a `.json` key, so it is never
+/// read as a profile.
+pub const AGENTS_MAP_KEY: &str = "agents.map";
 
 /// Namespace of an account's machines.
 pub fn account_namespace(account: &str) -> String {

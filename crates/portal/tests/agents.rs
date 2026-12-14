@@ -91,7 +91,9 @@ async fn kube() -> MockServer {
                 "other.json": enc(json!({"vars": {"X": "2"}})),
                 "docs.json": enc(json!({"vars": {"Y": "y"}})),
                 "sub_max.json": enc(json!({"harness": "claude", "description": "Max plan", "vars": {"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-secret"}})),
-                "sub_cx.json": enc(json!({"harness": "codex", "vars": {"OPENAI_API_KEY": "k"}}))
+                "sub_cx.json": enc(json!({"harness": "codex", "vars": {"OPENAI_API_KEY": "k"}})),
+                // which agent uses what (the machine looks up MULTICA_AGENT_ID here)
+                "agents.map": enc(json!({"ag-1": {"subscription": "", "profiles": ["gitea", "gone"]}}))
             }
         })))
         .with_priority(1)
@@ -168,15 +170,19 @@ async fn multica() -> MockServer {
         ])))
         .mount(&m)
         .await;
-    Mock::given(method("POST")).and(path("/api/agents"))
-        .and(body_partial_json(json!({"name": "Rev", "runtime_id": "rt-1", "custom_env": {"AGENT_ENV_PROFILE": "docs,gitea"}})))
-        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": "ag-3", "workspace_id": "ws-1", "name": "Rev", "runtime_id": "rt-1"})))
-        .mount(&m).await;
     Mock::given(method("POST"))
         .and(path("/api/agents"))
         .and(body_partial_json(
-            json!({"name": "Sub", "custom_env": {"AGENT_ENV_PROFILE": "sub_max,docs"}}),
+            json!({"name": "Rev", "runtime_id": "rt-1"}),
         ))
+        .respond_with(ResponseTemplate::new(201).set_body_json(
+            json!({"id": "ag-3", "workspace_id": "ws-1", "name": "Rev", "runtime_id": "rt-1"}),
+        ))
+        .mount(&m)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/agents"))
+        .and(body_partial_json(json!({"name": "Sub"})))
         .respond_with(ResponseTemplate::new(201).set_body_json(
             json!({"id": "ag-4", "workspace_id": "ws-1", "name": "Sub", "runtime_id": "rt-1"}),
         ))
@@ -437,4 +443,31 @@ async fn agents_on_own_machines() {
     let put: serde_json::Value = serde_json::from_slice(&put.body).unwrap();
     assert!(put.get("runtime_id").is_none(), "{put}");
     assert_eq!(put["model"], "opus");
+
+    // subscription and profiles are kept in the agents map of the profiles Secret, keyed by the
+    // agent id (the machine looks up MULTICA_AGENT_ID there), not in the agent's custom env
+    use base64::Engine;
+    let maps: Vec<serde_json::Value> = common::applied(&k)
+        .await
+        .into_iter()
+        .filter(|(p, _)| p.ends_with("/secrets/envp-alice-1"))
+        .map(|(_, body)| match body["data"]["agents.map"].as_str() {
+            Some(b) => serde_json::from_slice(
+                &base64::engine::general_purpose::STANDARD.decode(b).unwrap(),
+            )
+            .unwrap(),
+            None => serde_json::Value::Null,
+        })
+        .collect();
+    assert_eq!(maps.len(), 3, "{maps:?}");
+    assert_eq!(
+        maps[0]["ag-3"],
+        json!({"subscription": "", "profiles": ["docs", "gitea"]})
+    );
+    assert_eq!(
+        maps[1]["ag-4"],
+        json!({"subscription": "max", "profiles": ["docs"]})
+    );
+    // ag-1 saved without anything: its entry (the only one) is gone
+    assert!(maps[2].is_null(), "{}", maps[2]);
 }

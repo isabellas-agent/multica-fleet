@@ -144,6 +144,13 @@ out=$(cd "$pdir/task/workdir" && env AGENT_ENV_PROFILES_FILE="$pdir/p.json" AGEN
   /usr/local/lib/multica-agent-runtime/profile-bin/claude -p 2>/dev/null)
 [ "$out" = "--mcp-config=$pdir/task/.agent-env-profile/claude-mcp.json -p" ] || fail "profile MCP not passed to claude: $out"
 [ "$(jq -r .mcpServers.smoke.env.T "$pdir/task/.agent-env-profile/claude-mcp.json")" = t ] || fail "MCP placeholder not filled in"
+# the portal's agents map: the task's MULTICA_AGENT_ID selects its subscription and profiles
+echo '{"vars":{"CLAUDE_CODE_OAUTH_TOKEN":"sub-token"},"mcp":{}}' > "$pdir/decl/sub_max.json"
+echo '{"ag-1":{"subscription":"max","profiles":[]}}' > "$pdir/decl/agents.map"
+out=$(env -u AGENT_ENV_PROFILE AGENT_ENV_PROFILES_FILE="$pdir/p.json" AGENT_ENV_PROFILE_EVENTS="$pdir/e.jsonl" \
+  AGENT_PROFILES_DIR="$pdir/decl" MULTICA_AGENT_ID=ag-1 ENV_PROFILE_NEXT_CLAUDE=/usr/bin/printenv MULTICA_TASK_ID=t \
+  /usr/local/lib/multica-agent-runtime/profile-bin/claude CLAUDE_CODE_OAUTH_TOKEN 2>/dev/null)
+[ "$out" = sub-token ] || fail "agents map not applied: $out"
 rm -rf "$pdir"
 
 step "doctor"

@@ -2,6 +2,10 @@
 # shellcheck shell=python
 """agent-env-profile <cli> [args...]: applies env profiles to an agent CLI the daemon starts.
 
+Which profiles: AGENT_ENV_PROFILE if set (comma separated), else the entry of the task's agent
+(MULTICA_AGENT_ID, set by the daemon) in the agents map `$AGENT_PROFILES_DIR/agents.map` that the
+multica-fleet portal writes: its subscription (profile `sub_<name>`) first, then its profiles.
+
 The entrypoint points MULTICA_{CLAUDE,CODEX,OPENCODE,PI,OMP}_PATH at the shims in
 /usr/local/lib/multica-agent-runtime/profile-bin (see env-profile.sh); they exec this script when
 AGENT_ENV_PROFILE is set (an agent's custom env in Multica, or the pod env). It loads the named
@@ -389,6 +393,11 @@ def apply_mcp(ap, env: dict[str, str], cli: str, args: list[str], servers: dict,
 
 def apply(ap, env: dict[str, str], cli: str, args: list[str]) -> list[str]:
     requested = [name.strip() for name in env.get("AGENT_ENV_PROFILE", "").split(",") if name.strip()]
+    source = "AGENT_ENV_PROFILE"
+    if not requested and env.get("MULTICA_AGENT_ID"):
+        # the portal's agents map: subscription and profiles of this agent
+        requested = ap.agent_chain(env["MULTICA_AGENT_ID"])
+        source = "agents map"
     if not requested:
         return args
     base = {
@@ -434,7 +443,7 @@ def apply(ap, env: dict[str, str], cli: str, args: list[str]) -> list[str]:
                 record({**base, "kind": "override", "profile": profile, "names": sorted(changed)})
     for profile in missing:
         if task:
-            warn(f"env profile '{profile}' not found (AGENT_ENV_PROFILE={env.get('AGENT_ENV_PROFILE')}): running without it")
+            warn(f"env profile '{profile}' not found ({source}: {','.join(requested)}): running without it")
             record({**base, "kind": "missing", "profile": profile})
     env["AGENT_ENV_PROFILE_APPLIED"] = ",".join(applied)
     if missing:

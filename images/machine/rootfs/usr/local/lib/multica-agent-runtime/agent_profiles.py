@@ -194,6 +194,40 @@ def declarative_dir(env: Any = None) -> str:
     return (env if env is not None else os.environ).get("AGENT_PROFILES_DIR") or DEFAULT_DIR
 
 
+AGENTS_MAP = "agents.map"
+AGENT_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+def agent_chain(agent_id: str, directory: str | None = None) -> list[str]:
+    """The profiles a Multica agent's tasks get, from the agents map next to the declarative
+    profiles (`agents.map`, written by the multica-fleet portal):
+
+        {"<agent id>": {"subscription": "<name>", "profiles": ["a", "b"]}}
+
+    -> ["sub_<name>", "a", "b"] (the subscription is the profile `sub_<name>`). Unknown agent or no
+    map -> []. Raises OSError/ValueError for an unreadable map.
+    """
+    if not agent_id or not AGENT_ID.match(agent_id):
+        return []
+    path = os.path.join(directory or declarative_dir(), AGENTS_MAP)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        return []
+    entry = data.get(agent_id) if isinstance(data, dict) else None
+    if not isinstance(entry, dict):
+        return []
+    out: list[str] = []
+    sub = entry.get("subscription")
+    if isinstance(sub, str) and sub.strip():
+        out.append(f"sub_{sub.strip()}")
+    profiles = entry.get("profiles")
+    if isinstance(profiles, list):
+        out += [p.strip() for p in profiles if isinstance(p, str) and p.strip()]
+    return list(dict.fromkeys(out))
+
+
 def load_ui(path: str) -> dict[str, Any]:
     """The web UI's file -> {"profiles": {...}, ...}; missing -> empty. Raises OSError/ValueError."""
     try:

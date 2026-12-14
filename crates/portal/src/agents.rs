@@ -3,10 +3,12 @@
 //!
 //! - The page is a list; creating and editing happen in dialogs.
 //! - An agent uses at most one subscription of its CLI (`crate::subscriptions`) and none, one or
-//!   several agent profiles: `AGENT_ENV_PROFILE=sub_<subscription>,a,b` in its custom env (the
-//!   machine image applies them in order). Two of them must not set one variable to different
-//!   values: the browser shows such a collision at once (keyed fingerprints of the values) and
-//!   the server refuses to save it.
+//!   several agent profiles. The portal keeps that in the agents map of the profiles Secret
+//!   (`api::AGENTS_MAP_KEY`, keyed by the Multica agent id); the machine looks up the task's
+//!   `MULTICA_AGENT_ID` (set by the daemon) there and applies `sub_<subscription>, a, b` in order.
+//!   Nothing is written into the agent's custom env. Two of them must not set one variable to
+//!   different values: the browser shows such a collision at once (keyed fingerprints of the
+//!   values) and the server refuses to save it.
 //! - The CLI (runtime) is picked when the agent is created and never changes; subscription,
 //!   model, profiles, name and description can be edited.
 //! - Each agent shows what it is doing (its latest run from Multica); "Activity" opens the live
@@ -45,18 +47,54 @@ pub fn routes() -> Router<AppState> {
         .route("/agents/models", get(models))
 }
 
-/// Env var that selects the agent profiles of an agent's tasks (comma separated, in order).
+/// Env var that selects agent profiles explicitly (comma separated, in order). The portal no
+/// longer sets it (the agents map does); it is removed from an agent's custom env when the agent
+/// is saved, because on the machine it would take precedence over the map.
 pub const PROFILE_VAR: &str = "AGENT_ENV_PROFILE";
 
-/// Profile names of an `AGENT_ENV_PROFILE` value.
-pub fn split_profiles(v: &str) -> Vec<String> {
-    let mut out: Vec<String> = vec![];
-    for p in v.split(',').map(str::trim).filter(|p| !p.is_empty()) {
-        if !out.iter().any(|o| o == p) {
-            out.push(p.to_string());
-        }
+/// What the agents map says about an agent: (subscription, profiles).
+pub fn assignment_of(stored: &BTreeMap<String, Value>, agent: &str) -> (String, Vec<String>) {
+    let e = &stored
+        .get(crate::secrets::AGENTS_ENTRY)
+        .unwrap_or(&Value::Null)[agent];
+    (
+        e["subscription"].as_str().unwrap_or_default().to_string(),
+        e["profiles"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default(),
+    )
+}
+
+/// Sets an agent's entry in the agents map (an agent with neither is removed from it).
+pub fn set_assignment(
+    stored: &mut BTreeMap<String, Value>,
+    agent: &str,
+    subscription: &str,
+    profiles: &[String],
+) {
+    let map = stored
+        .entry(crate::secrets::AGENTS_ENTRY.to_string())
+        .or_insert_with(|| json!({}));
+    if !map.is_object() {
+        *map = json!({});
     }
-    out
+    let obj = map.as_object_mut().expect("object");
+    if subscription.is_empty() && profiles.is_empty() {
+        obj.remove(agent);
+    } else {
+        obj.insert(
+            agent.to_string(),
+            json!({"subscription": subscription, "profiles": profiles}),
+        );
+    }
+    if obj.is_empty() {
+        stored.remove(crate::secrets::AGENTS_ENTRY);
+    }
 }
 
 /// How an entry of the chain is shown: `subscription max` or the profile name.
@@ -67,7 +105,7 @@ pub fn entry_label(name: &str) -> String {
     }
 }
 
-/// The `AGENT_ENV_PROFILE` chain of an agent: its subscription first, then its profiles.
+/// The order the machine applies an agent's entries in: its subscription first, then its profiles.
 pub fn chain(subscription: &str, profiles: &[String]) -> Vec<String> {
     let mut out = vec![];
     if !subscription.is_empty() {
@@ -75,20 +113,6 @@ pub fn chain(subscription: &str, profiles: &[String]) -> Vec<String> {
     }
     out.extend(profiles.iter().cloned());
     out
-}
-
-/// Splits a chain into (subscription, profiles).
-pub fn split_chain(entries: Vec<String>) -> (String, Vec<String>) {
-    let mut sub = String::new();
-    let mut profiles = vec![];
-    for e in entries {
-        match e.strip_prefix(crate::secrets::SUBSCRIPTION_PREFIX) {
-            Some(s) if sub.is_empty() => sub = s.to_string(),
-            Some(_) => {}
-            None => profiles.push(e),
-        }
-    }
-    (sub, profiles)
 }
 
 /// Variables two or more of the picked entries set to different values: `VAR (a ≠ b)`.
@@ -521,25 +545,12 @@ async fn list(
         .into_iter()
         .filter(|ag| machines.contains_key(&ag.runtime_id)) // only agents on this account's machines
         .collect();
-    // custom env (picked profiles) and the latest run of every agent, in parallel
-    let details = join_all(own.iter().map(|ag| {
-        let c = &c;
-        let ws = &ws;
-        async move {
-            let (env, tasks) = tokio::join!(c.agent_env(ws, &ag.id), c.agent_tasks(ws, &ag.id, 1));
-            (env.ok(), tasks)
-        }
-    }))
-    .await;
+    // the latest run of every agent, in parallel (subscription and profiles come from the map)
+    let details = join_all(own.iter().map(|ag| c.agent_tasks(&ws, &ag.id, 1))).await;
     let now = time::OffsetDateTime::now_utc();
     let mut agents: Vec<AgentRow> = vec![];
-    for (ag, (env, tasks)) in own.into_iter().zip(details) {
-        let (subscription, profiles) = split_chain(
-            env.as_ref()
-                .and_then(|e| e.get(PROFILE_VAR))
-                .map(|v| split_profiles(v))
-                .unwrap_or_default(),
-        );
+    for (ag, tasks) in own.into_iter().zip(details) {
+        let (subscription, profiles) = assignment_of(&stored, &ag.id);
         let activity = match &tasks {
             Ok(t) => activity_of(t.first(), now),
             Err(e) => Activity {
@@ -730,15 +741,12 @@ async fn create(
     }
     let server = st.0.config.multica_server_url.clone();
     let c = client(&st, &a).await?;
-    let stored = crate::secrets::load_profiles(&st, &a.name_any()).await?;
+    let acc = a.name_any();
+    let mut stored = crate::secrets::load_profiles(&st, &acc).await?;
     let provider = provider_of(&c, &server, &f.ws, &f.runtime_id).await?;
-    let chain = match checked_chain(&stored, &f.subscription, &f.picked(&stored), &provider) {
-        Ok(p) => p,
-        Err(e) => return Ok(back(&f.ws, Some(&e))),
-    };
-    let mut env = BTreeMap::new();
-    if !chain.is_empty() {
-        env.insert(PROFILE_VAR.to_string(), chain.join(","));
+    let picked = f.picked(&stored);
+    if let Err(e) = checked_chain(&stored, &f.subscription, &picked, &provider) {
+        return Ok(back(&f.ws, Some(&e)));
     }
     let new = NewAgent {
         name: f.name.trim().into(),
@@ -746,11 +754,12 @@ async fn create(
         description: f.description.trim().into(),
         instructions: f.instructions.trim().into(),
         model: f.model.trim().into(),
-        custom_env: env,
         ..Default::default()
     };
     match c.create_agent(&f.ws, &new).await {
         Ok(ag) => {
+            set_assignment(&mut stored, &ag.id, f.subscription.trim(), &picked);
+            crate::secrets::save_profiles(&st, &acc, &stored).await?;
             st.0.audit
                 .record(crate::audit::Audit::event(
                     &user,
@@ -793,9 +802,11 @@ async fn update(
         return Ok(back(&f.ws, Some("Name the agent.")));
     }
     // the CLI (runtime) is fixed at creation; subscription, model and profiles may change
-    let stored = crate::secrets::load_profiles(&st, &a.name_any()).await?;
+    let acc = a.name_any();
+    let mut stored = crate::secrets::load_profiles(&st, &acc).await?;
     let provider = provider_of(&c, &server, &f.ws, &current.runtime_id).await?;
-    let picked = match checked_chain(&stored, &f.subscription, &f.picked(&stored), &provider) {
+    let profiles = f.picked(&stored);
+    let picked = match checked_chain(&stored, &f.subscription, &profiles, &provider) {
         Ok(p) => p,
         Err(e) => return Ok(back(&f.ws, Some(&e))),
     };
@@ -807,19 +818,19 @@ async fn update(
     if let Err(e) = c.update_agent(&f.ws, &id, &patch).await {
         return Ok(back(&f.ws, Some(&multica_err(&server, e).1)));
     }
+    set_assignment(&mut stored, &id, f.subscription.trim(), &profiles);
+    crate::secrets::save_profiles(&st, &acc, &stored).await?;
+    // an AGENT_ENV_PROFILE of the old scheme would win over the map on the machine
     let mut env = c
         .agent_env(&f.ws, &id)
         .await
         .map_err(|e| multica_err(&server, e))?;
-    let value = picked.join(",");
-    let changed = if value.is_empty() {
-        env.remove(PROFILE_VAR).is_some()
-    } else {
-        env.insert(PROFILE_VAR.into(), value.clone()).as_deref() != Some(value.as_str())
-    };
-    if changed && let Err(e) = c.set_agent_env(&f.ws, &id, &env).await {
+    if env.remove(PROFILE_VAR).is_some()
+        && let Err(e) = c.set_agent_env(&f.ws, &id, &env).await
+    {
         return Ok(back(&f.ws, Some(&multica_err(&server, e).1)));
     }
+    let value = picked.join(",");
     st.0.audit
         .record(crate::audit::Audit::event(
             &user,
@@ -1089,7 +1100,6 @@ mod tests {
     #[test]
     fn urls_and_profile_lists() {
         assert_eq!(urlencode("a b&c"), "a%20b%26c");
-        assert_eq!(split_profiles(" a, b,,a ,c"), ["a", "b", "c"]);
     }
 
     #[test]
@@ -1132,13 +1142,21 @@ mod tests {
             clash.contains("CLAUDE_CODE_OAUTH_TOKEN (subscription max ≠ gh)"),
             "{clash}"
         );
+        // the agents map: one entry per agent, removed when it uses nothing
+        let mut st = stored.clone();
+        set_assignment(&mut st, "ag-1", "max", &["docs".into()]);
         assert_eq!(
-            split_chain(split_profiles("sub_max,docs,sub_other,gh")),
-            (
-                "max".to_string(),
-                vec!["docs".to_string(), "gh".to_string()]
-            )
+            assignment_of(&st, "ag-1"),
+            ("max".to_string(), vec!["docs".to_string()])
         );
+        assert_eq!(assignment_of(&st, "ag-2"), (String::new(), vec![]));
+        assert_eq!(
+            profile_options(&st, b"k").len(),
+            2,
+            "the map is not a profile"
+        );
+        set_assignment(&mut st, "ag-1", "", &[]);
+        assert!(!st.contains_key(crate::secrets::AGENTS_ENTRY));
         // profiles and subscriptions are offered separately
         assert_eq!(profile_options(&stored, b"k").len(), 2);
         let subs = subscription_options(&stored, b"k");

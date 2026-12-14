@@ -1,5 +1,5 @@
 #!/bin/sh
-# MULTICA_CODEX_PATH target: applies the env profiles named in AGENT_ENV_PROFILE (agent-env-profile),
+# MULTICA_CODEX_PATH target: applies the env profiles of AGENT_ENV_PROFILE or of the task's agent (MULTICA_AGENT_ID → agents.map; agent-env-profile),
 # then execs ENV_PROFILE_NEXT_CODEX (the cold-resume guard, the sandbox shim or the real codex)
-[ -n "${AGENT_ENV_PROFILE:-}" ] || exec "${ENV_PROFILE_NEXT_CODEX:-codex}" "$@"
+[ -n "${AGENT_ENV_PROFILE:-}${MULTICA_AGENT_ID:-}" ] || exec "${ENV_PROFILE_NEXT_CODEX:-codex}" "$@"
 exec /usr/local/bin/agent-env-profile codex "$@"

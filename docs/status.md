@@ -15,7 +15,7 @@ design plan. The step-by-step history is in the git log.
 | Pause / resume | done | StatefulSet replicas 0/1; volumes stay |
 | Deletion | done | Three-step finalizer: drain + delete StatefulSet → wait for pod → delete runtimes in Multica (recorded + by `device_info`); steps that are not done return `Error::CleanupPending` so the finalizer is not removed early (R3) |
 | Storage | done | Controller-owned PVCs (growable), `Retain`/`Delete`, release annotation + automatic expiry of kept volumes, "delete now" in the portal (R4) |
-| Agent profiles | done | One Secret with `<name>.json` (`vars`, `mcpServers`), mounted into every machine; an agent picks none, one or several (`AGENT_ENV_PROFILE=a,b`), merged per task; tokens/API keys live here (old token sets are no longer read) |
+| Agent profiles | done | One Secret with `<name>.json` (`vars`, `mcpServers`), mounted into every machine; an agent picks none, one or several, stored in the agents map (`agents.map`, keyed by agent id; the machine looks up `MULTICA_AGENT_ID`), merged per task; tokens/API keys live here (old token sets are no longer read) |
 | MCP servers | done | Declarative `McpServer` in `fleet-system` with OIDC `groups`; the controller resolves profile references; the portal only lists them |
 | Machine image | done | `images/machine` built from public bases; daemon log in the pod output, no misleading login hint (R1/F6); sandbox, Docker, Nix, CLIs |
 | fleet-agent | done | Token auth, daemon status, drain, disk usage, PTY terminal, file upload |
