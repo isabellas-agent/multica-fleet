@@ -52,8 +52,6 @@ fn app_portal(kube: &str, multica: &str, require_email: bool) -> Portal {
         agent_key: b"test-agent-key".to_vec(),
         agent_url_override: None,
         audit: portal::audit::Audit::new(None, Default::default()),
-        models: Default::default(),
-        usage: vec![],
     }
 }
 

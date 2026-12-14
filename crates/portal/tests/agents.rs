@@ -40,8 +40,6 @@ fn app(kube: &str, multica: &str) -> axum::Router {
         agent_key: b"k".to_vec(),
         agent_url_override: None,
         audit: portal::audit::Audit::new(None, Default::default()),
-        models: Default::default(),
-        usage: vec![],
     })
 }
 
@@ -110,6 +108,19 @@ async fn multica() -> MockServer {
             {"id": "ag-2", "workspace_id": "ws-1", "name": "Elsewhere", "runtime_id": "rt-9"}
         ])))
         .mount(&m).await;
+    // model discovery goes through Multica: the daemon runs the CLI's own model list
+    Mock::given(method("POST"))
+        .and(path("/api/runtimes/rt-1/models"))
+        .and(hdr("x-workspace-id", "ws-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "req-1", "runtime_id": "rt-1", "status": "completed", "supported": true,
+            "models": [
+                {"id": "claude-opus-5-5", "label": "Claude Opus 5.5", "default": true},
+                {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5"}
+            ]
+        })))
+        .mount(&m)
+        .await;
     Mock::given(method("GET"))
         .and(path("/api/agents/ag-1/env"))
         .respond_with(
@@ -188,6 +199,18 @@ async fn agents_on_own_machines() {
     );
     assert!(!body.contains("Elsewhere") && !body.contains("laptop"));
     assert!(body.contains(r#"action="/runtimes/rt-1/sharing""#));
+    // the model picker lists what the CLI reported, not a hardcoded catalogue
+    assert!(body.contains(r#"list="models-ag-ag-1""#), "{body}");
+    assert!(
+        body.contains(r#"<option value="claude-opus-5-5" label="Claude Opus 5.5 (default)">"#),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#"<option value="claude-sonnet-5-5" label="Claude Sonnet 5.5">"#),
+        "{body}"
+    );
+    assert!(body.contains("2 models offered by the CLI"), "{body}");
+    assert!(body.contains(r#"list="models-new""#), "{body}");
 
     let (st, loc, _) = call(
         app(&k.uri(), &m.uri()),
@@ -255,6 +278,7 @@ async fn agents_on_own_machines() {
     assert_eq!(
         sent,
         [
+            "POST /api/runtimes/rt-1/models",
             "POST /api/agents",
             "PUT /api/agents/ag-1",
             "PUT /api/agents/ag-1/env",

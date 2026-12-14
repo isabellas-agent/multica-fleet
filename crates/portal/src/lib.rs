@@ -7,7 +7,6 @@ pub mod agent;
 pub mod agents;
 pub mod audit;
 pub mod machines;
-pub mod models;
 pub mod oidc;
 pub mod profiles;
 pub mod providers;
@@ -46,10 +45,6 @@ pub struct Portal {
     /// Tests: one fleet-agent URL for every machine.
     pub agent_url_override: Option<String>,
     pub audit: audit::Audit,
-    /// Model picker for agents (`FLEET_PORTAL_MODELS_FILE`, built-in defaults).
-    pub models: models::Catalogue,
-    /// Usage plugins (`FLEET_PORTAL_USAGE_FILE`, built-in defaults).
-    pub usage: Vec<usage::Plugin>,
 }
 
 impl Portal {

@@ -239,6 +239,42 @@ pub struct NewAgent {
     pub visibility: String,
 }
 
+/// One entry of a runtime's model list (`GET /api/runtimes/{id}/models`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ModelEntry {
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub provider: String,
+    /// The runtime's preferred pick.
+    #[serde(default)]
+    pub default: bool,
+}
+
+/// A model-list request of a runtime. The daemon runs the CLI's own model discovery when it sees
+/// the request on its heartbeat, so a fresh request starts as `pending` and is polled until
+/// `completed` (or `failed`/`timeout`). A cached catalog answer is `completed` right away.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ModelListRequest {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub runtime_id: String,
+    /// `pending` / `running` / `completed` / `failed` / `timeout`
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub models: Vec<ModelEntry>,
+    /// `false`: the provider has no per-agent model selection.
+    #[serde(default)]
+    pub supported: bool,
+    #[serde(default)]
+    pub error: String,
+    #[serde(default)]
+    pub cached: bool,
+}
+
 #[derive(Deserialize, Serialize)]
 struct AgentEnv {
     custom_env: BTreeMap<String, String>,
@@ -365,6 +401,43 @@ impl Client {
             self.req(Method::PUT, &format!("/api/agents/{id}"), Some(workspace))
                 .json(patch),
         )
+        .await
+    }
+
+    /// Asks the daemon to list the models of a runtime's CLI (`POST /api/runtimes/{id}/models`).
+    /// `force` bypasses the server's catalog cache. The answer may still be pending: poll it with
+    /// [`Client::model_list_request`].
+    pub async fn list_runtime_models(
+        &self,
+        workspace: &str,
+        runtime_id: &str,
+        force: bool,
+    ) -> Result<ModelListRequest> {
+        let path = if force {
+            format!("/api/runtimes/{runtime_id}/models?force=true")
+        } else {
+            format!("/api/runtimes/{runtime_id}/models")
+        };
+        Self::json(
+            self.req(Method::POST, &path, Some(workspace))
+                .header("content-type", "application/json")
+                .body("{}"),
+        )
+        .await
+    }
+
+    /// Polls a pending model-list request (`GET /api/runtimes/{id}/models/{request_id}`).
+    pub async fn model_list_request(
+        &self,
+        workspace: &str,
+        runtime_id: &str,
+        request_id: &str,
+    ) -> Result<ModelListRequest> {
+        Self::json(self.req(
+            Method::GET,
+            &format!("/api/runtimes/{runtime_id}/models/{request_id}"),
+            Some(workspace),
+        ))
         .await
     }
 
@@ -607,5 +680,63 @@ mod tests {
         assert_eq!(env["AGENT_ENV_PROFILE"], "gitea");
         let env = BTreeMap::from([("AGENT_ENV_PROFILE".to_string(), "docs".to_string())]);
         client.set_agent_env("ws1", "a1", &env).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn runtime_model_discovery() {
+        let (server, client) = setup().await;
+        // first answer: pending (the daemon has not run the CLI yet)
+        Mock::given(method("POST"))
+            .and(path("/api/runtimes/r1/models"))
+            .and(header("x-workspace-id", "ws1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "req-1", "runtime_id": "r1", "status": "pending",
+                "models": [], "supported": true
+            })))
+            .mount(&server)
+            .await;
+        // the poll answers with the discovered catalog
+        Mock::given(method("GET"))
+            .and(path("/api/runtimes/r1/models/req-1"))
+            .and(header("x-workspace-id", "ws1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "req-1", "runtime_id": "r1", "status": "completed",
+                "supported": true,
+                "models": [
+                    {"id": "claude-opus-5-5", "label": "Claude Opus 5.5", "default": true},
+                    {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5"}
+                ]
+            })))
+            .mount(&server)
+            .await;
+        let req = client
+            .list_runtime_models("ws1", "r1", false)
+            .await
+            .unwrap();
+        assert_eq!(req.status, "pending");
+        assert!(req.supported);
+        let done = client
+            .model_list_request("ws1", "r1", &req.id)
+            .await
+            .unwrap();
+        assert_eq!(done.status, "completed");
+        assert_eq!(done.models.len(), 2);
+        assert_eq!(done.models[0].id, "claude-opus-5-5");
+        assert!(done.models[0].default);
+        // force=true uses the forced path and surfaces API errors
+        Mock::given(method("POST"))
+            .and(path("/api/runtimes/r9/models"))
+            .and(query_param("force", "true"))
+            .respond_with(
+                ResponseTemplate::new(503).set_body_json(json!({"error": "runtime is offline"})),
+            )
+            .mount(&server)
+            .await;
+        let e = client
+            .list_runtime_models("ws1", "r9", true)
+            .await
+            .unwrap_err();
+        assert_eq!(e.status(), Some(StatusCode::SERVICE_UNAVAILABLE));
+        assert!(e.reason().contains("runtime is offline"));
     }
 }

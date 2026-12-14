@@ -7,6 +7,7 @@
 //! | `GET /v1/status` | token | daemon `/health` (active tasks, runtimes, CLIs) |
 //! | `POST /v1/drain` | token | daemon `/shutdown`: stop claiming, finish running tasks |
 //! | `GET /v1/disk` | token | size/used/available of the machine's volumes |
+//! | `GET /v1/usage` | token | usage statistics of the agent CLIs (Claude Code, OpenCode Go) |
 //! | `GET /v1/terminal` | token | WebSocket terminal: shell or allowed login command ([`terminal`]) |
 //! | `PUT /v1/files?path=` | token | upload a file into the home volume ([`files`]) |
 
@@ -42,6 +43,13 @@ pub struct AgentState {
     pub login_commands: BTreeMap<String, Vec<String>>,
     /// Terminals close after this long without input.
     pub idle_timeout: Duration,
+    /// Python script behind `GET /v1/usage` (the web UI's collectors, see `usage_cli.py`).
+    pub usage_script: Option<PathBuf>,
+    /// How long one collection may take (it queries the providers' usage endpoints).
+    pub usage_timeout: Duration,
+    /// Cached collection result: (collected at, JSON), so reloads do not rescan transcripts.
+    pub usage_cache: tokio::sync::Mutex<Option<(std::time::Instant, Value)>>,
+    pub usage_cache_ttl: Duration,
 }
 
 impl AgentState {
@@ -59,6 +67,10 @@ impl AgentState {
             shell: vec!["/bin/bash".into(), "-l".into()],
             login_commands: BTreeMap::new(),
             idle_timeout: Duration::from_secs(30 * 60),
+            usage_script: Some("/usr/local/lib/multica-agent-runtime/webui/usage_cli.py".into()),
+            usage_timeout: Duration::from_secs(25),
+            usage_cache: tokio::sync::Mutex::new(None),
+            usage_cache_ttl: Duration::from_secs(60),
         }
     }
 }
@@ -68,6 +80,7 @@ pub fn router(state: Arc<AgentState>) -> Router {
         .route("/v1/status", get(status))
         .route("/v1/drain", post(drain))
         .route("/v1/disk", get(disk))
+        .route("/v1/usage", get(usage))
         .route("/v1/terminal", get(terminal::terminal))
         .route(
             "/v1/files",
@@ -219,6 +232,71 @@ async fn disk(State(st): State<Arc<AgentState>>) -> Response {
     }
 }
 
+/// Usage statistics collected on the machine by the ported web UI collectors
+/// (`agents_info.py`): Claude Code transcripts + plan limits, OpenCode Go windows.
+async fn usage(State(st): State<Arc<AgentState>>) -> Response {
+    if st.usage_cache_ttl > Duration::ZERO
+        && let Some((at, v)) = st.usage_cache.lock().await.clone()
+        && at.elapsed() < st.usage_cache_ttl
+    {
+        return Json(v).into_response();
+    }
+    let Some(script) = st.usage_script.as_ref() else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "usage collection is disabled"})),
+        )
+            .into_response();
+    };
+    if !script.exists() {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": format!("usage script missing: {}", script.display())})),
+        )
+            .into_response();
+    }
+    let run = tokio::process::Command::new("python3").arg(script).output();
+    match tokio::time::timeout(st.usage_timeout, run).await {
+        Ok(Ok(o)) if o.status.success() => {
+            let stdout = String::from_utf8_lossy(&o.stdout);
+            match serde_json::from_str::<Value>(&stdout) {
+                Ok(v) => {
+                    *st.usage_cache.lock().await = Some((std::time::Instant::now(), v.clone()));
+                    Json(v).into_response()
+                }
+                Err(e) => (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({"error": format!("usage output is not JSON: {e}")})),
+                )
+                    .into_response(),
+            }
+        }
+        Ok(Ok(o)) => {
+            let stderr = String::from_utf8_lossy(&o.stderr);
+            let tail: Vec<&str> = stderr.lines().rev().take(5).collect();
+            let tail: String = tail.into_iter().rev().collect::<Vec<_>>().join(" | ");
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({"error": format!("usage collection failed ({}): {tail}", o.status)})),
+            )
+                .into_response()
+        }
+        Ok(Err(e)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response(),
+        Err(_) => (
+            StatusCode::GATEWAY_TIMEOUT,
+            Json(json!({"error": format!(
+                "usage collection timed out after {}s",
+                st.usage_timeout.as_secs()
+            )})),
+        )
+            .into_response(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,5 +422,55 @@ mod tests {
         assert!(token_eq(b"abc", b"abc"));
         assert!(!token_eq(b"abc", b"abd"));
         assert!(!token_eq(b"abc", b"ab"));
+    }
+
+    #[tokio::test]
+    async fn usage_runs_the_script_and_caches_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("usage.py");
+        std::fs::write(
+            &script,
+            "import json; print(json.dumps({'claude': {'login': {'logged_in': True}}}))\n",
+        )
+        .unwrap();
+        let mut s = AgentState::new("secret".into(), "http://127.0.0.1:9".into(), vec![]);
+        s.usage_script = Some(script.clone());
+        let app = router(Arc::new(s));
+        let (status, v) = call(app.clone(), "GET", "/v1/usage", Some("secret")).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(v["claude"]["login"]["logged_in"], true);
+
+        // the script is gone, but the cached answer is still served
+        std::fs::remove_file(&script).unwrap();
+        let (status, v) = call(app, "GET", "/v1/usage", Some("secret")).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert_eq!(v["claude"]["login"]["logged_in"], true);
+    }
+
+    #[tokio::test]
+    async fn usage_reports_a_missing_script() {
+        let mut s = AgentState::new("secret".into(), "http://127.0.0.1:9".into(), vec![]);
+        s.usage_script = Some("/nonexistent/usage_cli.py".into());
+        let (status, v) = call(router(Arc::new(s)), "GET", "/v1/usage", Some("secret")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert!(
+            v["error"]
+                .as_str()
+                .unwrap()
+                .contains("usage script missing")
+        );
+        // without a token the route is still protected
+        let (status, _) = call(
+            router(Arc::new(AgentState::new(
+                "secret".into(),
+                "http://127.0.0.1:9".into(),
+                vec![],
+            ))),
+            "GET",
+            "/v1/usage",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 }

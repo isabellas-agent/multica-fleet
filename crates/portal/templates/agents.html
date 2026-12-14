@@ -24,7 +24,7 @@
     <thead><tr><th>Runtime</th><th>Machine</th><th>Status</th><th>Sharing</th></tr></thead>
     <tbody>
     {% for r in runtimes %}
-    <tr><td><span class="cell-title">{{ r.name }}</span><small class="cell-sub">{{ r.provider }}{% if !r.models.is_empty() %} · {{ r.models.join(", ") }}{% endif %}</small></td><td><a href="/machines/{{ r.machine }}">{{ r.machine }}</a></td>
+    <tr><td><span class="cell-title">{{ r.name }}</span><small class="cell-sub">{{ r.provider }}{% if !r.models.is_empty() %} · {{ r.models.len() }} models{% endif %}{% if !r.models_error.is_empty() %} · <span class="error">{{ r.models_error }}</span>{% endif %}</small></td><td><a href="/machines/{{ r.machine }}">{{ r.machine }}</a></td>
       <td>{% if r.status == "online" %}<span class="badge ok">online</span>{% else %}<span class="badge idle">{{ r.status }}</span>{% endif %}</td>
       <td><form method="post" action="/runtimes/{{ r.id }}/sharing" class="actions">
         <input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="ws" value="{{ ws }}">
@@ -49,7 +49,11 @@
       <div class="form-grid">
         <label>Name <input name="name" value="{{ ag.name }}" required></label>
         <label>Runtime <select name="runtime_id">{% for r in runtimes %}<option value="{{ r.id }}"{% if r.id == ag.runtime_id %} selected{% endif %}>{{ r.name }} ({{ r.machine }})</option>{% endfor %}</select></label>
-        <label>Model <input name="model" value="{{ ag.model }}" list="models-{{ ag.runtime_id }}" placeholder="default of the CLI"><datalist id="models-{{ ag.runtime_id }}">{% for m in ag.models %}<option value="{{ m }}">{% endfor %}</datalist></label>
+        <label>Model
+          <input name="model" value="{{ ag.model }}" list="models-ag-{{ ag.id }}" placeholder="default of the CLI">
+          <datalist id="models-ag-{{ ag.id }}">{% for m in ag.models %}<option value="{{ m.id }}" label="{{ m.label }}{% if m.default %} (default){% endif %}"></option>{% endfor %}</datalist>
+          {% if !ag.models_supported %}<small class="hint">This runtime does not support model selection.</small>{% else %}{% if !ag.models.is_empty() %}<small class="hint">{{ ag.models.len() }} models offered by the CLI</small>{% else %}{% if !ag.models_error.is_empty() %}<small class="hint error">{{ ag.models_error }}</small>{% endif %}{% endif %}{% endif %}
+        </label>
         <label>Agent environment <select name="env_profile"><option value="">none</option>{% for p in env_profiles %}<option value="{{ p }}"{% if *p == ag.profile %} selected{% endif %}>{{ p }}</option>{% endfor %}</select></label>
         <label class="full">Description <input name="description" value="{{ ag.description }}"></label>
       </div>
@@ -69,7 +73,12 @@
       <div class="form-grid">
         <label>Name <input name="name" required></label>
         <label>Runtime <select name="runtime_id">{% for r in runtimes %}<option value="{{ r.id }}">{{ r.name }} ({{ r.machine }})</option>{% endfor %}</select></label>
-        <label>Model <small>empty = the CLI's default; pick from the list or type a model</small><input name="model" list="models-new" placeholder="default of the CLI"><datalist id="models-new">{% for m in model_options %}<option value="{{ m }}">{% endfor %}</datalist></label>
+        <label>Model
+          <small>empty = the CLI's default; pick from the list or type a model</small>
+          <input name="model" list="models-new" placeholder="default of the CLI">
+          <datalist id="models-new">{% for m in model_options %}<option value="{{ m.id }}" label="{{ m.label }}{% if m.default %} (default){% endif %}"></option>{% endfor %}</datalist>
+          {% if !models_hint.is_empty() %}<small class="hint error">{{ models_hint }}</small>{% endif %}
+        </label>
         <label>Agent environment <small>variables + MCP servers (<a href="/agent-envs">manage</a>)</small><select name="env_profile"><option value="">none</option>{% for p in env_profiles %}<option value="{{ p }}">{{ p }}</option>{% endfor %}</select></label>
         <label class="full">Description <input name="description"></label>
         <label class="full">Instructions <textarea name="instructions" rows="4"></textarea></label>

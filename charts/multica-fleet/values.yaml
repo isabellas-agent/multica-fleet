@@ -29,24 +29,6 @@ portal:
   resources:
     requests: {cpu: 20m, memory: 64Mi}
     limits: {memory: 256Mi}
-  # Model picker of the agents page: runtime provider -> model ids. Empty = built-in defaults
-  # (claude, opencode). "*" is the fallback for every provider without an entry.
-  models: {}
-  #  claude: [opus, sonnet, haiku]
-  #  opencode: ["anthropic/claude-sonnet-4-5", "opencode/grok-code"]
-  # Usage page plugins (FLEET_PORTAL_USAGE_FILE). Each entry fetches one provider's usage JSON with
-  # a token from the user's token sets and maps `windows` onto it. Empty = built-in defaults
-  # (Claude Code wired up; OpenCode Go needs its `url`). Adding a provider = one more list entry.
-  usage: []
-  #  - id: claude-code
-  #    title: Claude Code
-  #    tokenSet: claude            # Secret tok-<account>-claude
-  #    tokenKey: CLAUDE_CODE_OAUTH_TOKEN
-  #    url: https://api.anthropic.com/api/oauth/usage
-  #    headers: {anthropic-beta: oauth-2025-04-20}
-  #    windows:
-  #      - {label: 5 hours, path: /five_hour, used: utilization, resetsAt: resets_at}
-  #      - {label: 7 days, path: /seven_day, used: utilization, resetsAt: resets_at}
   extraEnv: []             # list of EnvVar
   extraVolumes: []         # list of Volume
   extraVolumeMounts: []    # list of VolumeMount

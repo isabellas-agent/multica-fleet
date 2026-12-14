@@ -21,12 +21,12 @@ plan (`plan/multica-fleet/main.typ`). The step-by-step history is in `../PROGRES
 | fleet-agent | done | Token auth, daemon status, drain, disk usage, PTY terminal, file upload |
 | Portal auth | done | OIDC code flow + PKCE + nonce, verified ID token, encrypted session cookie, CSRF, CSP, admin gate |
 | Portal machines | done | List/live SSE, create/edit, pause/resume, apply now, delete, upload, disk, terminal, kept volumes, readable quota errors |
-| Portal agents | done | Create/edit on the account's runtimes, agent environment, runtime sharing, model picker (datalist from `portal.models`) |
+| Portal agents | done | Create/edit on the account's runtimes, agent environment, runtime sharing, model picker from the CLI's real model list (Multica model-discovery API → daemon → CLI) |
 | Portal profiles | done | Read-only declarative `MachineProfile`s with validity and usage |
 | Portal tokens / agent envs | done | Write-only values, copy annotations, audit |
 | Admin page | done | Accounts/limits/shell, all machines, capacity per node, profiles |
 | Audit log | done | JSONL + log, own admin page with filters, retention, all security-relevant actions |
-| Usage page | done | Plugin system (`portal.usage`): provider → URL + token set + JSON field mapping; Claude Code built in |
+| Usage page | done | Ported from the multica-agent-runtime web UI: collectors run on the machine (`agents_info.py`), `fleet-agent` `/v1/usage`, portal renders Claude Code usage + plan limits and OpenCode Go windows |
 | Chart + CI | done | CRDs, RBAC, NetworkPolicies, portal/controller deployments, optional Ingress/CA bundle/audit PVC; CI builds, lints, tests, pushes images |
 
 ### Fixed cluster-test findings
@@ -57,6 +57,5 @@ plan (`plan/multica-fleet/main.typ`). The step-by-step history is in `../PROGRES
 | **Migration of the current runner (P5)** | P5 | Not started: deploy next to the current runner, create machines for current users, move agents/logins, remove `templates/multica-agent`, archive `multica-agent-runtime`. |
 | **Per-task pods (`worker mode`)** | Later | An upstream Multica change; would need a daemon mode that claims exactly one task. Not scheduled. |
 | **Automated e2e / kind test** | P4 | Cluster behaviour is verified by hand (findings recorded in `PROGRESS.md`); unit and mock-API tests are broad but do not start a real pod. |
-| **OpenCode Go usage endpoint** | — (new) | The usage plugin system is generic; the OpenCode Go entry ships without a `url` because the provider does not document a usage API. An admin fills in the endpoint in `portal.usage`. |
 | **Kept volumes: "reuse for a new machine"** | new (R4, optional) | Volumes with the same machine name are reused implicitly when the machine is recreated, and the controller skips kept volumes of existing machines. There is no explicit "reuse these volumes for a different machine name" action. |
 | **Audit log rotation/shipping** | P4 | Daily JSONL on a PVC with retention pruning; no forwarding to a log system and no tamper protection. |

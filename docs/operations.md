@@ -25,8 +25,7 @@ operation:
 | `retention.volumes` | how long kept volumes survive a deleted machine (`0` = forever); overwritable per account (`Account.spec.retention.volumes`) |
 | `retention.taskDirs*` | daemon GC of task directories (`MULTICA_GC_*`), clamped by `taskDirsMax` |
 | `retention.auditLog` | audit JSONL retention |
-| `portal.models` | model picker catalogue (provider → model ids) |
-| `portal.usage` | usage plugins (see `portal.md`) |
+| machine profile env | `WEBUI_*` switches of the ported usage collectors (e.g. `WEBUI_CLAUDE_LIMITS=0`), `FLEET_AGENT_USAGE_SCRIPT` / `_TIMEOUT_SECONDS` / `_CACHE_SECONDS` of `fleet-agent` |
 | `portal.auditLog.enabled` | audit log on a PVC; off = log output only |
 | `machineProfiles` (`kubectl apply`) | what machines run; the portal never writes them |
 

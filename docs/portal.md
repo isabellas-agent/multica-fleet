@@ -37,47 +37,50 @@ The portal acts with the user's own key against Multica, and only touches runtim
 
 ## Model picker for agents
 
-`GET /api/agents` returns a free-text `model` field per agent. Typing model ids from memory is
-error-prone, so the agents page offers a picker: an `<input list=…>` with a `<datalist>` of the
-models the runtime's provider knows. It stays a free-text field on purpose (empty = the CLI's
-default; an id that is not listed can still be typed).
+`GET /api/agents` returns a free-text `model` field per agent, and the model ids differ per CLI
+and per login. The agents page therefore asks the **CLI itself** which models it offers: it calls
+Multica's model-discovery API (`POST /api/runtimes/{id}/models`, polling `GET …/models/{request}`
+while the request is pending). Multica forwards the request to the machine's daemon on its next
+heartbeat; the daemon runs the CLI's own discovery (Claude Code's `list_models`, `opencode models`,
+`pi --list-models`, Codex, …) and reports the catalog back. Nothing is hardcoded and no
+configuration is needed; the server caches the catalog per runtime.
 
-The catalogue is configuration, not code: `FLEET_PORTAL_MODELS_FILE` (chart `portal.models`) is a
-YAML mapping of runtime provider → model ids, `"*"` is the fallback, an empty list hides the
-picker for that provider. Built-in defaults cover `claude` and `opencode`; adding a provider is one
-more line in the values file.
+The page renders the result as an `<input list=…>` with a `<datalist>` per agent (and one union
+list for the "new agent" form, where the runtime is picked in the same form). It stays a free-text
+field on purpose: empty = the CLI's default, and an id that is not listed can still be typed. A
+runtime that is offline, has no model selection (`supported: false`) or whose discovery failed
+shows the reason next to the field instead of a picker; the rest of the page still works.
 
-## Usage plugins
+## Usage page
 
-The Usage page answers "how much of my plan is left". Each card is a plugin, declared in
-`FLEET_PORTAL_USAGE_FILE` (chart `portal.usage`):
+The Usage page shows how much of the plans is used. It is a port of the **multica-agent-runtime
+web UI** usage feature (MIT) to the new architecture:
 
-```yaml
-plugins:
-  - id: claude-code
-    title: Claude Code
-    description: Limits of the Claude Code subscription.
-    tokenSet: claude                      # token set on the Tokens page
-    tokenKey: CLAUDE_CODE_OAUTH_TOKEN     # variable inside it
-    url: https://api.anthropic.com/api/oauth/usage
-    headers: {anthropic-beta: oauth-2025-04-20}
-    windows:
-      - {label: 5 hours, path: /five_hour, used: utilization, resetsAt: resets_at}
-      - {label: 7 days, path: /seven_day, used: utilization, resetsAt: resets_at}
-```
+- The machine image carries the web UI's collectors unchanged (`images/machine/rootfs/usr/local/
+  lib/multica-agent-runtime/webui/agents_info.py`, `system_stats.py`, `workspace_store.py`) plus a
+  small `usage_cli.py` that prints their result as JSON:
+  - **Claude Code**: token usage computed locally from the CLI's session transcripts
+    (`<config dir>/projects/**/*.jsonl`, deduplicated per response; 5-hour blocks, today, 7/30
+    days, daily bars, models of the last 7 days, login detection) and the plan-limit windows
+    ("% of your 5-hour / weekly limit") from Anthropic's OAuth usage endpoint, read with the
+    Claude login's own token from `.credentials.json` (or `CLAUDE_CODE_OAUTH_TOKEN`).
+  - **OpenCode Go**: the rolling 5-hour / week / month windows from OpenCode's usage endpoint,
+    with the OpenCode Go keys found in the harnesses' own login files (`opencode`/`pi`/`omp`
+    `auth.json`, `omp`'s `agent.db`, `OPENCODE_API_KEY`).
+- `fleet-agent` exposes it as `GET /v1/usage`: it runs `usage_cli.py` with a timeout
+  (`FLEET_AGENT_USAGE_TIMEOUT_SECONDS`, default 25) and caches the JSON for 60 s
+  (`FLEET_AGENT_USAGE_CACHE_SECONDS`; `FLEET_AGENT_USAGE_SCRIPT=""` disables the route).
+- The portal fetches `/v1/usage` from every running machine of the account in parallel and renders
+  one section per machine: login line, plan-limit meters (with "resets in …"), tiles for the
+  current 5-hour block/today/7 days/30 days, models of the 7 days, 14 daily bars, and the OpenCode
+  Go windows. Stale answers (provider unreachable) keep the last good numbers and say so.
+- No token is configured in the portal: the collectors use the CLIs' logins on the machine, as
+  the web UI did. The web UI's `WEBUI_*` variables still apply via the machine profile env
+  (`WEBUI_CLAUDE_LIMITS=0`, `WEBUI_OPENCODE_GO_USAGE=0`, `WEBUI_CLAUDE_LIMITS_URL`,
+  `WEBUI_OPENCODE_GO_URL`, `WEBUI_CLAUDE_DIRS`).
 
-- The portal reads the token from the account's token set (`tok-<account>-<set>` in
-  `fleet-system`), sends it to the plugin's `url` and maps the JSON answer onto `windows`
-  (`path` = JSON pointer, `used` / `limit` = field names; without `limit`, `used` is a percentage).
-- A plugin without `url` is listed as "not configured" — that is how a provider whose endpoint an
-  admin still has to fill in appears. A missing token set says which token set to create.
-- Nothing is cached; the page fetches on load (10 s request timeout) and shows the provider's error
-  message if a request fails.
-- Built-in defaults: **Claude Code** (Anthropic's OAuth usage endpoint — the numbers behind the
-  Claude Code status line) and an **OpenCode Go** template that needs `url` set.
-
-Adding a provider needs no Rust code and no image build: one more list entry plus, if it uses
-another token, a token set on the Tokens page.
+Adding another provider = a collector in `agents_info.py` (returning the same `{id, label, percent,
+status, resets_at}` windows) and a section in the portal's `usage.rs` / `usage.html`.
 
 ## Audit log
 

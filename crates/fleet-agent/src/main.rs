@@ -9,7 +9,9 @@ use tracing_subscriber::EnvFilter;
 /// `FLEET_AGENT_DISK_PATHS` (default `/home/agent,/data,/data/docker`), `FLEET_AGENT_HOME`
 /// (default `$HOME`, else `/home/agent`), `FLEET_AGENT_SHELL` (default `/bin/bash -l`),
 /// `FLEET_LOGIN_COMMANDS` (login allow-list, default none), `FLEET_SHELL_IDLE_TIMEOUT_SECONDS`
-/// (default 1800).
+/// (default 1800), `FLEET_AGENT_USAGE_SCRIPT` (default the image's `usage_cli.py`; empty =
+/// disabled), `FLEET_AGENT_USAGE_TIMEOUT_SECONDS` (default 25), `FLEET_AGENT_USAGE_CACHE_SECONDS`
+/// (default 60).
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
@@ -46,6 +48,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         terminal::parse_login_commands(&env("FLEET_LOGIN_COMMANDS").unwrap_or_default());
     if let Some(secs) = env("FLEET_SHELL_IDLE_TIMEOUT_SECONDS") {
         state.idle_timeout = Duration::from_secs(secs.parse()?);
+    }
+    if let Some(script) = env("FLEET_AGENT_USAGE_SCRIPT") {
+        state.usage_script = Some(script.into());
+    } else if std::env::var("FLEET_AGENT_USAGE_SCRIPT").is_ok_and(|v| v.trim().is_empty()) {
+        state.usage_script = None;
+    }
+    if let Some(secs) = env("FLEET_AGENT_USAGE_TIMEOUT_SECONDS") {
+        state.usage_timeout = Duration::from_secs(secs.parse()?);
+    }
+    if let Some(secs) = env("FLEET_AGENT_USAGE_CACHE_SECONDS") {
+        state.usage_cache_ttl = Duration::from_secs(secs.parse()?);
     }
     let state = Arc::new(state);
     let listener = tokio::net::TcpListener::bind(&listen).await?;

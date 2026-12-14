@@ -3,6 +3,7 @@
 //! Kubernetes. An agent's env profile is `AGENT_ENV_PROFILE` in its custom env.
 
 use std::collections::{BTreeMap, HashMap};
+use std::time::Duration;
 
 use askama::Template;
 use axum::extract::{Path, Query, State};
@@ -10,9 +11,10 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Form, Router};
+use futures_util::future::join_all;
 use kube::api::ListParams;
 use kube::{Api, ResourceExt};
-use multica_client::{Client, NewAgent, RuntimeUpdate};
+use multica_client::{Client, ModelEntry, NewAgent, RuntimeUpdate};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -48,8 +50,10 @@ pub struct RuntimeRow {
     pub status: String,
     pub visibility: String,
     pub shared_with: String,
-    /// Models the provider offers, for the picker next to the model field.
-    pub models: Vec<String>,
+    /// Models the CLI actually offers (discovered through Multica), for the picker.
+    pub models: Vec<ModelEntry>,
+    pub models_supported: bool,
+    pub models_error: String,
 }
 
 pub struct AgentRow {
@@ -60,8 +64,10 @@ pub struct AgentRow {
     pub model: String,
     pub description: String,
     pub profile: String,
-    /// Models of the agent's runtime provider.
-    pub models: Vec<String>,
+    /// Models of the agent's runtime (same discovery as the runtime's row).
+    pub models: Vec<ModelEntry>,
+    pub models_supported: bool,
+    pub models_error: String,
 }
 
 #[derive(Template)]
@@ -75,7 +81,9 @@ struct AgentsPage {
     agents: Vec<AgentRow>,
     env_profiles: Vec<String>,
     /// Union over all runtimes, for the "new agent" form (the runtime is picked in the same form).
-    model_options: Vec<String>,
+    model_options: Vec<ModelEntry>,
+    /// Why the picker has no models (empty when it has some).
+    models_hint: String,
     error: Option<String>,
 }
 
@@ -144,6 +152,95 @@ async fn fleet_runtimes(st: &AppState, a: &Account) -> Result<HashMap<String, St
         .collect())
 }
 
+/// Result of asking Multica for a runtime's models.
+#[derive(Clone, Debug, Default)]
+pub struct ModelDiscovery {
+    pub models: Vec<ModelEntry>,
+    pub supported: bool,
+    pub error: String,
+}
+
+/// Lists the models of a runtime's CLI through the Multica API. The server forwards the request
+/// to the machine's daemon, which runs the CLI's own discovery, so the list is what the CLI
+/// actually offers — not a hardcoded catalogue. A pending request is polled for a few seconds.
+pub async fn discover_models(
+    c: &Client,
+    ws: &str,
+    runtime_id: &str,
+    online: bool,
+) -> ModelDiscovery {
+    if !online {
+        return ModelDiscovery {
+            error: "runtime is offline".into(),
+            ..Default::default()
+        };
+    }
+    let mut req = match c.list_runtime_models(ws, runtime_id, false).await {
+        Ok(r) => r,
+        Err(e) => {
+            return ModelDiscovery {
+                error: e.reason(),
+                ..Default::default()
+            };
+        }
+    };
+    let mut polls = 0;
+    while matches!(req.status.as_str(), "pending" | "running") && polls < 25 {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        polls += 1;
+        match c.model_list_request(ws, runtime_id, &req.id).await {
+            Ok(r) => req = r,
+            Err(e) => {
+                return ModelDiscovery {
+                    error: e.reason(),
+                    ..Default::default()
+                };
+            }
+        }
+    }
+    if req.status == "completed" {
+        ModelDiscovery {
+            models: req.models,
+            supported: req.supported,
+            error: String::new(),
+        }
+    } else {
+        let error = if req.error.is_empty() {
+            match req.status.as_str() {
+                "pending" | "running" => "model discovery did not answer in time".to_string(),
+                other => format!("model discovery {other}"),
+            }
+        } else {
+            req.error
+        };
+        ModelDiscovery {
+            models: req.models,
+            supported: req.supported,
+            error,
+        }
+    }
+}
+
+/// Deduplicated model list of several runtimes, for the "new agent" form where the runtime is
+/// picked in the same form.
+pub fn union_models(lists: &[&[ModelEntry]]) -> Vec<ModelEntry> {
+    let mut out: Vec<ModelEntry> = vec![];
+    for list in lists {
+        for m in *list {
+            match out.iter_mut().find(|o| o.id == m.id) {
+                Some(o) => {
+                    if o.label.is_empty() {
+                        o.label = m.label.clone();
+                    }
+                    o.default |= m.default;
+                }
+                None => out.push(m.clone()),
+            }
+        }
+    }
+    out
+}
+
 async fn list(
     State(st): State<AppState>,
     User(user): User,
@@ -168,10 +265,13 @@ async fn list(
         ));
     };
     let machines = fleet_runtimes(&st, &a).await?;
-    let runtimes = c
+    let runtimes: Vec<_> = c
         .my_runtimes(&ws)
         .await
-        .map_err(|e| multica_err(&st.0.config.multica_server_url, e))?;
+        .map_err(|e| multica_err(&st.0.config.multica_server_url, e))?
+        .into_iter()
+        .filter(|r| machines.contains_key(&r.id))
+        .collect();
     let names: HashMap<String, String> = runtimes
         .iter()
         .map(|r| {
@@ -181,6 +281,19 @@ async fn list(
             )
         })
         .collect();
+    // Ask every online runtime's daemon for the CLI's model list (in parallel, cached by Multica).
+    let discoveries = join_all(
+        runtimes
+            .iter()
+            .map(|r| discover_models(&c, &ws, &r.id, r.status == "online")),
+    )
+    .await;
+    let disc: HashMap<String, ModelDiscovery> = runtimes
+        .iter()
+        .zip(discoveries)
+        .map(|(r, d)| (r.id.clone(), d))
+        .collect();
+
     let mut agents: Vec<AgentRow> = vec![];
     for ag in c
         .agents(&ws)
@@ -196,13 +309,11 @@ async fn list(
             .ok()
             .and_then(|e| e.get(PROFILE_VAR).cloned())
             .unwrap_or_default();
-        let provider = runtimes
-            .iter()
-            .find(|r| r.id == ag.runtime_id)
-            .map(|r| r.provider.clone())
-            .unwrap_or_default();
+        let d = disc.get(&ag.runtime_id).cloned().unwrap_or_default();
         agents.push(AgentRow {
-            models: crate::models::for_provider(&st.0.models, &provider).to_vec(),
+            models: d.models,
+            models_supported: d.supported,
+            models_error: d.error,
             runtime: names.get(&ag.runtime_id).cloned().unwrap_or_default(),
             id: ag.id,
             name: ag.name,
@@ -221,8 +332,20 @@ async fn list(
             .into_keys()
             .collect()
     };
-    let providers: Vec<String> = runtimes.iter().map(|r| r.provider.clone()).collect();
-    let model_options = crate::models::union(&st.0.models, &providers);
+    let all_lists: Vec<&[ModelEntry]> = disc
+        .values()
+        .filter(|d| d.supported)
+        .map(|d| d.models.as_slice())
+        .collect();
+    let model_options = union_models(&all_lists);
+    let models_hint = if model_options.is_empty() {
+        disc.values()
+            .find(|d| !d.error.is_empty())
+            .map(|d| format!("Model list unavailable: {}", d.error))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     Ok(page(AgentsPage {
         csrf: Some(user.csrf.clone()),
         user,
@@ -232,22 +355,27 @@ async fn list(
             .collect(),
         runtimes: runtimes
             .into_iter()
-            .filter(|r| machines.contains_key(&r.id))
-            .map(|r| RuntimeRow {
-                machine: machines.get(&r.id).cloned().unwrap_or_default(),
-                models: crate::models::for_provider(&st.0.models, &r.provider).to_vec(),
-                name: r.custom_name.unwrap_or(r.name),
-                id: r.id,
-                provider: r.provider,
-                status: r.status,
-                visibility: r.visibility,
-                shared_with: r.shared_with.join(", "),
+            .map(|r| {
+                let d = disc.get(&r.id).cloned().unwrap_or_default();
+                RuntimeRow {
+                    machine: machines.get(&r.id).cloned().unwrap_or_default(),
+                    models: d.models,
+                    models_supported: d.supported,
+                    models_error: d.error,
+                    name: r.custom_name.unwrap_or(r.name),
+                    id: r.id,
+                    provider: r.provider,
+                    status: r.status,
+                    visibility: r.visibility,
+                    shared_with: r.shared_with.join(", "),
+                }
             })
             .collect(),
         ws,
         agents,
         env_profiles,
         model_options,
+        models_hint,
         error: q.error,
     })?
     .into_response())

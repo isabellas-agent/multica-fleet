@@ -97,8 +97,6 @@ async fn serve(kube: &str, agent: &str, audit_dir: &std::path::Path) -> String {
         agent_key: b"test-agent-key".to_vec(),
         agent_url_override: Some(agent.to_string()),
         audit: portal::audit::Audit::new(Some(audit_dir.to_path_buf()), Duration::from_secs(86400)),
-        models: Default::default(),
-        usage: vec![],
     });
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();

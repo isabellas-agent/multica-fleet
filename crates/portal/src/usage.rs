@@ -1,42 +1,28 @@
-//! Usage statistics page: a small plugin system for "how much of my plan did I burn".
+//! Usage statistics (`/usage`): how much of the Claude Code and OpenCode Go plans is used.
 //!
-//! Every plugin is a declarative entry in `FLEET_PORTAL_USAGE_FILE` (chart `portal.usage`), so a new
-//! provider needs no code:
+//! The collectors are ported from `niki-on-github/multica-agent-runtime`'s web UI (MIT): the
+//! machine image carries `agents_info.py` (Claude Code usage from its session transcripts, Claude
+//! plan limits via Anthropic's OAuth usage endpoint, OpenCode Go windows via OpenCode's usage
+//! endpoint) and `usage_cli.py` prints them as JSON. `fleet-agent` runs that script
+//! (`GET /v1/usage`, cached) and this module fetches it for every machine of the account and
+//! renders it. No token is configured in the portal: the collectors read the CLIs' own logins on
+//! the machine, exactly as the web UI did.
 //!
-//! ```yaml
-//! plugins:
-//!   - id: claude-code              # URL slug and stable id
-//!     title: Claude Code
-//!     tokenSet: claude             # token set on the Tokens page (Secret tok-<account>-claude)
-//!     tokenKey: CLAUDE_CODE_OAUTH_TOKEN
-//!     url: https://api.anthropic.com/api/oauth/usage
-//!     headers: {anthropic-beta: oauth-2025-04-20}
-//!     windows:
-//!       - {label: 5 hours, path: /five_hour, used: utilization, resetsAt: resets_at}
-//!       - {label: 7 days, path: /seven_day, used: utilization, resetsAt: resets_at}
-//! ```
-//!
-//! The portal reads the token from the account's token set (the value never leaves the server, the
-//! token is only sent to the plugin's URL) and maps the JSON answer with those field names. A
-//! plugin without `url` is listed but shown as "not configured" — that is how a provider whose
-//! endpoint an admin still has to fill in appears.
-//!
-//! Built-in defaults cover Claude Code (Anthropic's OAuth usage endpoint, the same numbers the
-//! Claude Code status line shows). More providers = one more list entry.
-
-use std::collections::BTreeMap;
+//! Adding another provider is a collector in `agents_info.py` + `usage_cli.py` and a section here.
 
 use askama::Template;
 use axum::Router;
 use axum::extract::State;
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
-use k8s_openapi::api::core::v1::Secret;
+use futures_util::future::join_all;
+use kube::api::ListParams;
 use kube::{Api, ResourceExt};
 use serde::Deserialize;
 use serde_json::Value;
+use time::OffsetDateTime;
 
-use api::SYSTEM_NAMESPACE;
+use api::{Account, Machine};
 
 use crate::session::{Session, User};
 use crate::{AppError, AppState, page};
@@ -45,275 +31,569 @@ pub fn routes() -> Router<AppState> {
     Router::new().route("/usage", get(page_handler))
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Plugin {
+// ------------------------------------------------------------------ wire shapes
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Login {
+    #[serde(default)]
+    pub logged_in: bool,
+    #[serde(default)]
+    pub method: String,
+    #[serde(default)]
+    pub subscription: Option<String>,
+    #[serde(default)]
+    pub hint: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Totals {
+    #[serde(default)]
+    pub input: u64,
+    #[serde(default)]
+    pub output: u64,
+    #[serde(default)]
+    pub cache_write: u64,
+    #[serde(default)]
+    pub cache_read: u64,
+    #[serde(default)]
+    pub messages: u64,
+    #[serde(default)]
+    pub total: u64,
+    #[serde(default)]
+    pub sessions: u64,
+}
+
+impl Totals {
+    pub fn breakdown(&self) -> String {
+        format!(
+            "in {} · out {} · cache write {} · cache read {}",
+            tokens(self.input),
+            tokens(self.output),
+            tokens(self.cache_write),
+            tokens(self.cache_read)
+        )
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Block {
+    #[serde(default)]
+    pub start: f64,
+    #[serde(default)]
+    pub end: f64,
+    #[serde(flatten)]
+    pub totals: Totals,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Windows {
+    #[serde(default)]
+    pub today: Totals,
+    #[serde(rename = "7d", default)]
+    pub seven_days: Totals,
+    #[serde(rename = "30d", default)]
+    pub thirty_days: Totals,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Daily {
+    #[serde(default)]
+    pub day: f64,
+    #[serde(flatten)]
+    pub totals: Totals,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct ModelUsage {
+    #[serde(default)]
+    pub model: String,
+    #[serde(flatten)]
+    pub totals: Totals,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Claude {
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub login: Login,
+    #[serde(default)]
+    pub sources: Vec<String>,
+    #[serde(default)]
+    pub block: Option<Block>,
+    #[serde(default)]
+    pub windows: Windows,
+    #[serde(default)]
+    pub daily: Vec<Daily>,
+    #[serde(default)]
+    pub models_7d: Vec<ModelUsage>,
+    #[serde(default)]
+    pub last_activity: Option<f64>,
+}
+
+/// One limit window of a Claude login or an OpenCode Go key (`percent` 0–100).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Window {
+    #[serde(default)]
     pub id: String,
-    pub title: String,
     #[serde(default)]
-    pub description: String,
-    /// Name of a token set on the Tokens page.
+    pub label: String,
     #[serde(default)]
-    pub token_set: String,
-    /// Variable inside that token set.
+    pub percent: f64,
     #[serde(default)]
-    pub token_key: String,
-    /// Empty = not configured (shown in the list, no request).
+    pub status: String,
     #[serde(default)]
-    pub url: String,
+    pub resets_at: Option<f64>,
+}
+
+/// Limit windows of one Claude login (`claude_limits`) or one OpenCode Go key (`opencode_go`).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct LimitGroup {
     #[serde(default)]
-    pub headers: BTreeMap<String, String>,
+    pub id: String,
+    #[serde(default)]
+    pub sources: Vec<String>,
+    #[serde(default)]
+    pub subscription: Option<String>,
+    #[serde(default)]
+    pub key_hint: String,
+    #[serde(default)]
+    pub checked_at: Option<f64>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub stale: bool,
     #[serde(default)]
     pub windows: Vec<Window>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Window {
-    pub label: String,
-    /// JSON pointer to the object with the numbers, e.g. `/five_hour` (empty = the whole answer).
     #[serde(default)]
-    pub path: String,
-    /// Field with the consumed amount or percentage (default `utilization`).
-    #[serde(default = "default_used")]
-    pub used: String,
-    /// Field with the total; without it `used` is a percentage already.
-    #[serde(default)]
-    pub limit: Option<String>,
-    #[serde(default)]
-    pub resets_at: Option<String>,
+    pub windows_checked_at: Option<f64>,
 }
 
-fn default_used() -> String {
-    "utilization".to_string()
-}
-
-#[derive(Deserialize)]
-struct File {
-    #[serde(default)]
-    plugins: Vec<Plugin>,
-}
-
-pub fn parse(yaml: &str) -> Result<Vec<Plugin>, String> {
-    let f: File = serde_yaml::from_str(yaml).map_err(|e| e.to_string())?;
-    Ok(f.plugins)
-}
-
-/// Built-in defaults: Claude Code works out of the box; the OpenCode Go entry is a template whose
-/// `url` an admin fills in (the provider does not document a usage endpoint).
-pub fn defaults() -> Vec<Plugin> {
-    parse(
-        r#"
-plugins:
-  - id: claude-code
-    title: Claude Code
-    description: Limits of the Claude Code subscription (5-hour and weekly windows).
-    tokenSet: claude
-    tokenKey: CLAUDE_CODE_OAUTH_TOKEN
-    url: https://api.anthropic.com/api/oauth/usage
-    headers: {anthropic-beta: oauth-2025-04-20}
-    windows:
-      - {label: 5 hours, path: /five_hour, used: utilization, resetsAt: resets_at}
-      - {label: 7 days, path: /seven_day, used: utilization, resetsAt: resets_at}
-      - {label: 7 days (Opus), path: /seven_day_opus, used: utilization, resetsAt: resets_at}
-  - id: opencode-go
-    title: OpenCode Go
-    description: Set the usage endpoint in the portal.usage values to enable this plugin.
-    tokenSet: opencode
-    tokenKey: OPENCODE_API_KEY
-    url: ""
-    windows:
-      - {label: 5 hours, path: /five_hour, used: utilization, resetsAt: resets_at}
-      - {label: 7 days, path: /seven_day, used: utilization, resetsAt: resets_at}
-"#,
-    )
-    .expect("built-in usage plugins parse")
-}
-
-/// Plugins from the file if there is one, else the built-in defaults.
-pub fn load(file: Option<&str>) -> Result<Vec<Plugin>, String> {
-    match file {
-        Some(path) => parse(&std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?),
-        None => Ok(defaults()),
-    }
-}
-
-/// One window of a plugin's answer.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Reading {
-    pub label: String,
-    /// 0–100, `None` when the answer has no number for this window (e.g. a `null` entry).
-    pub percent: Option<f64>,
-    pub used: Option<f64>,
-    pub limit: Option<f64>,
-    /// As reported by the provider (RFC 3339 or a local time string); empty when absent.
-    pub resets_at: String,
-}
-
-fn num(v: Option<&Value>) -> Option<f64> {
+/// A collector that may have failed as a whole (`{"error": "..."}`) instead of returning a list.
+pub fn parse_list<T: serde::de::DeserializeOwned>(v: Option<&Value>) -> (Vec<T>, Option<String>) {
     match v {
-        Some(Value::Number(n)) => n.as_f64(),
-        Some(Value::String(s)) => s.parse().ok(),
-        _ => None,
+        None | Some(Value::Null) => (vec![], None),
+        Some(Value::Array(_)) => (
+            serde_json::from_value(v.cloned().unwrap_or(Value::Null)).unwrap_or_default(),
+            None,
+        ),
+        Some(Value::Object(o)) => (
+            vec![],
+            Some(
+                o.get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unexpected answer")
+                    .to_string(),
+            ),
+        ),
+        Some(other) => (vec![], Some(format!("unexpected answer: {other}"))),
     }
 }
 
-fn text(v: Option<&Value>) -> String {
-    match v {
-        Some(Value::String(s)) => s.clone(),
-        Some(v) => v.to_string(),
-        None => String::new(),
+// ------------------------------------------------------------------ formatting
+
+/// `12`, `1.2k`, `3.45M`, `1.20B` (like the web UI).
+pub fn tokens(n: u64) -> String {
+    let v = n as f64;
+    if v >= 1e9 {
+        format!("{:.2}B", v / 1e9)
+    } else if v >= 1e6 {
+        if v >= 1e7 {
+            format!("{:.1}M", v / 1e6)
+        } else {
+            format!("{:.2}M", v / 1e6)
+        }
+    } else if v >= 1e3 {
+        if v >= 1e4 {
+            format!("{:.0}k", v / 1e3)
+        } else {
+            format!("{:.1}k", v / 1e3)
+        }
+    } else {
+        format!("{n}")
     }
 }
 
-/// Maps a plugin's JSON answer onto its windows. Pure, so a new provider is just a test fixture.
-pub fn readings(plugin: &Plugin, body: &Value) -> Vec<Reading> {
-    plugin
-        .windows
+/// `2d 4h`, `3h 20m`, `45m`, `30s`.
+pub fn duration(seconds: f64) -> String {
+    let s = seconds.max(0.0) as i64;
+    if s >= 86400 {
+        format!("{}d {}h", s / 86400, (s % 86400) / 3600)
+    } else if s >= 3600 {
+        format!("{}h {}m", s / 3600, (s % 3600) / 60)
+    } else if s >= 60 {
+        format!("{}m", s / 60)
+    } else {
+        format!("{s}s")
+    }
+}
+
+/// `2026-12-14 17:00 UTC`.
+pub fn fmt_time(epoch: f64) -> String {
+    match OffsetDateTime::from_unix_timestamp(epoch.round() as i64) {
+        Ok(d) => format!(
+            "{:04}-{:02}-{:02} {:02}:{:02} UTC",
+            d.year(),
+            d.month() as u8,
+            d.day(),
+            d.hour(),
+            d.minute()
+        ),
+        Err(_) => String::new(),
+    }
+}
+
+/// `12-14` (UTC).
+pub fn day_label(epoch: f64) -> String {
+    match OffsetDateTime::from_unix_timestamp(epoch.round() as i64) {
+        Ok(d) => format!("{:02}-{:02}", d.month() as u8, d.day()),
+        Err(_) => String::new(),
+    }
+}
+
+// ------------------------------------------------------------------ views
+
+pub struct WindowView {
+    pub label: String,
+    pub percent: f64,
+    pub percent_text: String,
+    pub hint: String,
+    /// `full` (rate limited), `high` (≥ 80 %), empty otherwise.
+    pub level: &'static str,
+}
+
+pub struct GroupView {
+    pub via: String,
+    pub note: String,
+    pub is_error: bool,
+    pub windows: Vec<WindowView>,
+}
+
+pub struct TileView {
+    pub label: String,
+    pub value: String,
+    pub hint: String,
+    pub title: String,
+}
+
+pub struct DailyView {
+    pub label: String,
+    pub value: String,
+    pub hint: String,
+    pub total: u64,
+    pub max: u64,
+}
+
+pub struct ClaudeView {
+    pub logged_in: bool,
+    pub login_line: String,
+    pub sources: String,
+    pub limits: Vec<GroupView>,
+    pub limits_error: Option<String>,
+    pub tiles: Vec<TileView>,
+    pub models: Vec<String>,
+    pub daily: Vec<DailyView>,
+    pub error: Option<String>,
+}
+
+pub struct MachineUsage {
+    pub machine: String,
+    pub display_name: String,
+    pub note: Option<String>,
+    pub error: Option<String>,
+    pub claude: Option<ClaudeView>,
+    pub go: Vec<GroupView>,
+    pub go_error: Option<String>,
+}
+
+fn window_views(windows: &[Window], now: f64) -> Vec<WindowView> {
+    windows
         .iter()
         .map(|w| {
-            let obj = if w.path.is_empty() {
-                Some(body)
+            let percent = w.percent.clamp(0.0, 100.0);
+            let rate_limited = w.status == "rate-limited" || percent >= 100.0;
+            let level = if rate_limited {
+                "full"
+            } else if percent >= 80.0 {
+                "high"
             } else {
-                body.pointer(&w.path)
+                ""
             };
-            let used = obj.and_then(|o| num(o.get(&w.used)));
-            let limit = w
-                .limit
-                .as_deref()
-                .and_then(|l| obj.and_then(|o| num(o.get(l))));
-            let percent = match (used, limit) {
-                (Some(u), Some(l)) if l > 0.0 => Some(u / l * 100.0),
-                // no total given: the field is a percentage (Anthropic's `utilization`)
-                (Some(u), _) => Some(u),
-                (None, _) => None,
+            let reset = w
+                .resets_at
+                .map(|t| format!("resets in {} ({})", duration(t - now), fmt_time(t)))
+                .unwrap_or_default();
+            let hint = if rate_limited {
+                if reset.is_empty() {
+                    "limit reached".to_string()
+                } else {
+                    format!("limit reached · {reset}")
+                }
+            } else {
+                reset
             };
-            Reading {
-                label: w.label.clone(),
+            WindowView {
+                label: if w.label.is_empty() {
+                    w.id.clone()
+                } else {
+                    w.label.clone()
+                },
                 percent,
-                used,
-                limit,
-                resets_at: w
-                    .resets_at
-                    .as_deref()
-                    .map(|f| obj.map(|o| text(o.get(f))).unwrap_or_default())
-                    .unwrap_or_default(),
+                percent_text: format!("{:.0}%", percent.round()),
+                hint,
+                level,
             }
         })
         .collect()
 }
 
-/// The account's token-set value (Secret `tok-<account>-<set>`, field `key`).
-async fn token(st: &AppState, account: &str, set: &str, key: &str) -> Option<String> {
-    if set.is_empty() || key.is_empty() {
-        return None;
-    }
-    Api::<Secret>::namespaced(st.0.kube.clone(), SYSTEM_NAMESPACE)
-        .get_opt(&crate::secrets::token_secret_name(account, set))
-        .await
-        .ok()
-        .flatten()?
-        .data?
-        .get(key)
-        .map(|v| String::from_utf8_lossy(&v.0).into_owned())
+/// One `LimitGroup` → view. `via` prefixes the identity line (e.g. "via sources").
+fn group_views(groups: &[LimitGroup], prefix: &str, now: f64) -> Vec<GroupView> {
+    groups
+        .iter()
+        .map(|g| {
+            let mut via = format!("{prefix} {}", g.sources.join(", "));
+            if let Some(sub) = g.subscription.as_deref().filter(|s| !s.is_empty()) {
+                via.push_str(&format!(" · {sub}"));
+            }
+            if !g.key_hint.is_empty() {
+                via.push_str(&format!(" · key {}", g.key_hint));
+            }
+            let (note, is_error) = match &g.error {
+                Some(e) if g.stale => {
+                    let since = g
+                        .windows_checked_at
+                        .map(|t| duration(now - t))
+                        .unwrap_or_default();
+                    (format!("{e} · showing data from {since} ago"), true)
+                }
+                Some(e) => (e.clone(), true),
+                None => (
+                    format!(
+                        "checked {} ago",
+                        duration(now - g.checked_at.unwrap_or(now))
+                    ),
+                    false,
+                ),
+            };
+            GroupView {
+                via,
+                note,
+                is_error,
+                windows: window_views(&g.windows, now),
+            }
+        })
+        .collect()
 }
 
-pub struct PluginView {
-    pub id: String,
-    pub title: String,
-    pub description: String,
-    pub url: String,
-    /// Why the numbers are missing; empty when `windows` has data.
-    pub error: String,
-    pub windows: Vec<Reading>,
-}
+/// Turns the machine's `/v1/usage` answer into the page's view.
+pub fn machine_usage(machine: &str, display_name: &str, payload: &Value, now: f64) -> MachineUsage {
+    let claude: Claude =
+        serde_json::from_value(payload.get("claude").cloned().unwrap_or(Value::Null))
+            .unwrap_or_default();
+    let (limit_groups, limits_error) = parse_list::<LimitGroup>(payload.get("claude_limits"));
+    let (go_groups, go_error) = parse_list::<LimitGroup>(payload.get("opencode_go"));
 
-async fn fetch(st: &AppState, plugin: &Plugin, token: &str) -> Result<Value, String> {
-    let mut req =
-        st.0.http
-            .get(&plugin.url)
-            .bearer_auth(token)
-            .header("accept", "application/json");
-    for (k, v) in &plugin.headers {
-        req = req.header(k.as_str(), v.as_str());
+    let limits = group_views(&limit_groups, "plan limits ·", now);
+
+    // the API's reset time beats the estimate from transcript timestamps (one login only)
+    let api_reset = if limit_groups.len() == 1 {
+        limit_groups[0]
+            .windows
+            .iter()
+            .find(|w| w.id == "five_hour")
+            .and_then(|w| w.resets_at)
+    } else {
+        None
+    };
+
+    let tile = |label: &str, totals: &Totals, hint: String| TileView {
+        label: label.to_string(),
+        value: tokens(totals.total),
+        hint,
+        title: totals.breakdown(),
+    };
+    let mut tiles = Vec::with_capacity(4);
+    match &claude.block {
+        Some(b) => {
+            let end = api_reset.filter(|t| *t > now).unwrap_or(b.end);
+            tiles.push(TileView {
+                label: "Current 5-hour block".into(),
+                value: tokens(b.totals.total),
+                hint: format!(
+                    "{} responses · resets in {}",
+                    b.totals.messages,
+                    duration(end - now)
+                ),
+                title: b.totals.breakdown(),
+            });
+        }
+        None => tiles.push(TileView {
+            label: "Current 5-hour block".into(),
+            value: "–".into(),
+            hint: "no activity in the last 5 h".into(),
+            title: String::new(),
+        }),
     }
-    let resp = req.send().await.map_err(|e| {
+    let w = &claude.windows;
+    tiles.push(tile(
+        "Today",
+        &w.today,
         format!(
-            "{url}: {}",
-            if e.is_timeout() {
-                "no answer in time (timed out)".to_string()
-            } else {
-                e.to_string()
-            },
-            url = plugin.url
+            "{} responses · out {}",
+            w.today.messages,
+            tokens(w.today.output)
+        ),
+    ));
+    tiles.push(tile(
+        "Last 7 days",
+        &w.seven_days,
+        format!(
+            "{} session{} · out {}",
+            w.seven_days.sessions,
+            if w.seven_days.sessions == 1 { "" } else { "s" },
+            tokens(w.seven_days.output)
+        ),
+    ));
+    tiles.push(tile(
+        "Last 30 days",
+        &w.thirty_days,
+        format!(
+            "{} responses · out {}",
+            w.thirty_days.messages,
+            tokens(w.thirty_days.output)
+        ),
+    ));
+
+    let models: Vec<String> = claude
+        .models_7d
+        .iter()
+        .take(3)
+        .map(|m| format!("{} {}", m.model, tokens(m.totals.total)))
+        .collect();
+    let max = claude
+        .daily
+        .iter()
+        .map(|d| d.totals.total)
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let daily: Vec<DailyView> = claude
+        .daily
+        .iter()
+        .map(|d| DailyView {
+            label: day_label(d.day),
+            value: tokens(d.totals.total),
+            hint: format!("{} responses", d.totals.messages),
+            total: d.totals.total,
+            max,
+        })
+        .collect();
+
+    let login_line = if claude.login.logged_in {
+        format!(
+            "logged in · {}{}",
+            claude.login.method,
+            claude
+                .login
+                .subscription
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(|s| format!(" · {s} plan"))
+                .unwrap_or_default()
         )
-    })?;
-    let status = resp.status();
-    let text = resp.text().await.map_err(|e| e.to_string())?;
-    if !status.is_success() {
-        let msg = serde_json::from_str::<Value>(&text)
-            .ok()
-            .and_then(|v| {
-                v.get("error")
-                    .and_then(|e| e.get("message").or(Some(e)))
-                    .map(|m| m.as_str().unwrap_or_default().to_string())
-                    .or_else(|| {
-                        v.get("message")
-                            .map(|m| m.as_str().unwrap_or_default().into())
-                    })
-            })
-            .filter(|m| !m.is_empty())
-            .unwrap_or_else(|| text.chars().take(200).collect());
-        return Err(format!("{}: {msg}", status.as_u16()));
+    } else {
+        let mut s = "not logged in".to_string();
+        if let Some(h) = claude.login.hint.as_deref().filter(|h| !h.is_empty()) {
+            s.push_str(&format!(" ({h})"));
+        }
+        s
+    };
+
+    MachineUsage {
+        machine: machine.to_string(),
+        display_name: display_name.to_string(),
+        note: None,
+        error: None,
+        claude: Some(ClaudeView {
+            logged_in: claude.login.logged_in,
+            login_line,
+            sources: claude.sources.join(", "),
+            limits,
+            limits_error,
+            tiles,
+            models,
+            daily,
+            error: claude.error,
+        }),
+        go: group_views(&go_groups, "via", now),
+        go_error,
     }
-    serde_json::from_str(&text).map_err(|e| format!("unexpected answer: {e}"))
+}
+
+// ------------------------------------------------------------------ handler
+
+async fn machines_of(st: &AppState, account: &Account) -> Result<Vec<Machine>, AppError> {
+    let ns = api::account_namespace(&account.name_any());
+    let mut items = Api::<Machine>::namespaced(st.0.kube.clone(), &ns)
+        .list(&ListParams::default())
+        .await
+        .map_err(AppError::kube)?
+        .items;
+    items.sort_by_key(|m| m.name_any());
+    Ok(items)
 }
 
 async fn page_handler(State(st): State<AppState>, User(user): User) -> Result<Response, AppError> {
     let Some(a) = st.0.account_of(&user).await? else {
-        return Ok(axum::response::Redirect::to("/account").into_response());
+        return Ok(Redirect::to("/account").into_response());
     };
-    let account = a.name_any();
-    let mut views = Vec::with_capacity(st.0.usage.len());
-    for p in &st.0.usage {
-        let mut view = PluginView {
-            id: p.id.clone(),
-            title: p.title.clone(),
-            description: p.description.clone(),
-            url: p.url.clone(),
-            error: String::new(),
-            windows: vec![],
-        };
-        if p.url.is_empty() {
-            view.error = "Not configured: set the endpoint in the portal.usage values.".into();
-        } else {
-            match token(&st, &account, &p.token_set, &p.token_key).await {
-                None => {
-                    view.error = format!(
-                        "No token: add a token set \"{}\" with {} on the Tokens page.",
-                        p.token_set, p.token_key
-                    )
-                }
-                Some(t) => match fetch(&st, p, &t).await {
-                    Ok(body) => {
-                        view.windows = readings(p, &body);
-                        if view.windows.iter().all(|w| w.percent.is_none()) {
-                            view.error = "The answer has no numbers for these windows.".into();
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!(plugin = %p.id, %e, "usage request failed");
-                        view.error = e;
-                    }
+    let machines = machines_of(&st, &a).await?;
+    let ns = api::account_namespace(&a.name_any());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or_default();
+
+    let portal = st.0.clone();
+    let futures = machines.iter().map(|m| {
+        let name = m.name_any();
+        let display = m.spec.display_name.clone();
+        let paused = m.spec.paused || m.metadata.deletion_timestamp.is_some();
+        let ns = ns.clone();
+        let portal = portal.clone();
+        async move {
+            if paused {
+                return MachineUsage {
+                    machine: name.clone(),
+                    display_name: display,
+                    note: Some("Machine is paused; start it to see usage.".into()),
+                    error: None,
+                    claude: None,
+                    go: vec![],
+                    go_error: None,
+                };
+            }
+            match portal.agent_usage(&ns, &name).await {
+                Ok(payload) => machine_usage(&name, &display, &payload, now),
+                Err(e) => MachineUsage {
+                    machine: name.clone(),
+                    display_name: display,
+                    note: None,
+                    error: Some(e),
+                    claude: None,
+                    go: vec![],
+                    go_error: None,
                 },
             }
         }
-        views.push(view);
-    }
+    });
+    let machines: Vec<MachineUsage> = join_all(futures).await;
+
     Ok(page(UsagePage {
         csrf: Some(user.csrf.clone()),
         user,
-        plugins: views,
+        machines,
     })?
     .into_response())
 }
@@ -323,82 +603,115 @@ async fn page_handler(State(st): State<AppState>, User(user): User) -> Result<Re
 struct UsagePage {
     csrf: Option<String>,
     user: Session,
-    plugins: Vec<PluginView>,
+    machines: Vec<MachineUsage>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
-    fn body() -> Value {
-        serde_json::from_str(
-            r#"{"five_hour": {"utilization": 42.5, "resets_at": "2026-12-13T23:00:00Z"},
-                "seven_day": {"utilization": 10, "resets_at": "2026-12-20T00:00:00Z"},
-                "seven_day_opus": null}"#,
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn builtin_plugins_parse() {
-        let p = defaults();
-        assert_eq!(p[0].id, "claude-code");
-        assert_eq!(p[0].token_key, "CLAUDE_CODE_OAUTH_TOKEN");
-        assert_eq!(p[0].windows.len(), 3);
-        assert!(p.iter().any(|p| p.id == "opencode-go"));
-        assert!(
-            p.iter()
-                .find(|p| p.id == "opencode-go")
-                .unwrap()
-                .url
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn maps_an_answer_onto_windows() {
-        let p = defaults().remove(0);
-        let r = readings(&p, &body());
-        assert_eq!(r[0].label, "5 hours");
-        assert_eq!(r[0].percent, Some(42.5));
-        assert_eq!(r[0].resets_at, "2026-12-13T23:00:00Z");
-        assert_eq!(r[1].percent, Some(10.0));
-        // a `null` window is shown without numbers, not as an error
-        assert_eq!(r[2].percent, None);
-        assert_eq!(r[2].label, "7 days (Opus)");
-    }
-
-    #[test]
-    fn used_over_limit() {
-        let p = Plugin {
-            id: "x".into(),
-            title: "X".into(),
-            description: String::new(),
-            token_set: String::new(),
-            token_key: String::new(),
-            url: "https://x".into(),
-            headers: BTreeMap::new(),
-            windows: vec![Window {
-                label: "tokens".into(),
-                path: "/usage".into(),
-                used: "used".into(),
-                limit: Some("limit".into()),
-                resets_at: None,
+    fn payload() -> Value {
+        json!({
+            "claude": {
+                "generated_at": 1797268800.0,
+                "login": {"logged_in": true, "method": "subscription login", "subscription": "max"},
+                "sources": ["/home/agent/.claude"],
+                "block": {"start": 1797256800.0, "end": 1797274800.0,
+                          "input": 10, "output": 125, "cache_write": 100, "cache_read": 1000,
+                          "messages": 2, "total": 1350, "sessions": 1},
+                "windows": {
+                    "today": {"input": 10, "output": 125, "cache_write": 100, "cache_read": 1000,
+                              "messages": 3, "total": 1350, "sessions": 1},
+                    "7d": {"input": 10, "output": 125, "cache_write": 100, "cache_read": 1000,
+                           "messages": 3, "total": 1350, "sessions": 1},
+                    "30d": {"input": 10, "output": 125, "cache_write": 100, "cache_read": 1000,
+                            "messages": 3, "total": 1350, "sessions": 1}
+                },
+                "daily": [{"day": 1797206400.0, "input": 10, "output": 125,
+                           "cache_write": 100, "cache_read": 1000,
+                           "messages": 3, "total": 1350, "sessions": 1}],
+                "models_7d": [{"model": "claude-opus-5-5", "input": 10, "output": 125,
+                               "cache_write": 100, "cache_read": 1000,
+                               "messages": 3, "total": 1350, "sessions": 1}]
+            },
+            "claude_limits": [{
+                "id": "abc", "sources": ["claude"], "subscription": "max",
+                "checked_at": 1797268700.0, "stale": false,
+                "windows": [
+                    {"id": "five_hour", "label": "5 hours", "percent": 42.5, "status": "ok",
+                     "resets_at": 1797274800.0},
+                    {"id": "seven_day", "label": "Week", "percent": 100, "status": "rate-limited"}
+                ]
             }],
-        };
-        let b: Value = serde_json::from_str(r#"{"usage": {"used": 25, "limit": 200}}"#).unwrap();
-        let r = readings(&p, &b);
-        assert_eq!(r[0].percent, Some(12.5));
-        assert_eq!((r[0].used, r[0].limit), (Some(25.0), Some(200.0)));
-        assert_eq!(r[0].resets_at, "");
+            "opencode_go": [{
+                "id": "def", "sources": ["opencode"], "key_hint": "…abcd",
+                "checked_at": 1797268600.0, "stale": true, "error": "unreachable: timeout",
+                "windows": [{"id": "rolling", "label": "5 hours", "percent": 10, "status": "ok",
+                             "resets_at": 1797274800.0}]
+            }]
+        })
     }
 
     #[test]
-    fn a_plugin_file_replaces_the_defaults() {
-        let p = parse("plugins:\n  - {id: a, title: A, url: 'https://a', windows: []}\n").unwrap();
-        assert_eq!(p.len(), 1);
-        assert_eq!(p[0].id, "a");
-        assert_eq!(p[0].token_set, "");
-        assert!(parse("plugins: [{").is_err());
+    fn maps_the_payload_to_the_page() {
+        let now = 1797268800.0;
+        let m = machine_usage("web", "alice · web", &payload(), now);
+        assert!(m.error.is_none());
+        let c = m.claude.unwrap();
+        assert!(c.logged_in);
+        assert_eq!(c.login_line, "logged in · subscription login · max plan");
+        assert_eq!(c.limits.len(), 1);
+        assert_eq!(c.limits[0].windows[0].percent_text, "43%");
+        assert_eq!(c.limits[0].windows[0].level, "");
+        assert!(c.limits[0].windows[0].hint.contains("resets in 1h 40m"));
+        assert_eq!(c.limits[0].windows[1].level, "full");
+        assert!(c.limits[0].windows[1].hint.starts_with("limit reached"));
+        assert_eq!(c.tiles.len(), 4);
+        assert_eq!(c.tiles[0].label, "Current 5-hour block");
+        assert_eq!(c.tiles[0].value, "1.4k");
+        assert_eq!(c.models, ["claude-opus-5-5 1.4k"]);
+        assert_eq!(c.daily.len(), 1);
+        assert_eq!(c.daily[0].label, "12-14");
+        // OpenCode Go keeps the last good windows and says it is stale
+        assert_eq!(m.go.len(), 1);
+        assert!(m.go[0].is_error);
+        assert!(m.go[0].note.contains("showing data from"));
+        assert!(m.go[0].via.contains("key …abcd"));
+        assert_eq!(m.go[0].windows[0].percent_text, "10%");
+    }
+
+    #[test]
+    fn failed_collectors_are_shown_not_hidden() {
+        let p = json!({
+            "claude": {"error": "claude: OSError: disk"},
+            "claude_limits": {"error": "claude_limits: boom"},
+            "opencode_go": {"error": "opencode_go: boom"}
+        });
+        let m = machine_usage("web", "web", &p, 0.0);
+        let c = m.claude.unwrap();
+        assert!(c.error.as_deref().unwrap().contains("disk"));
+        assert_eq!(c.tiles.len(), 4);
+        assert!(c.limits_error.as_deref().unwrap().contains("boom"));
+        assert!(m.go_error.as_deref().unwrap().contains("boom"));
+        assert!(m.go.is_empty());
+    }
+
+    #[test]
+    fn token_and_duration_formatting() {
+        assert_eq!(tokens(12), "12");
+        assert_eq!(tokens(1234), "1.2k");
+        assert_eq!(tokens(12345), "12k");
+        assert_eq!(tokens(1_234_567), "1.23M");
+        assert_eq!(tokens(12_345_678), "12.3M");
+        assert_eq!(tokens(1_234_567_890), "1.23B");
+        assert_eq!(duration(0.0), "0s");
+        assert_eq!(duration(59.0), "59s");
+        assert_eq!(duration(60.0), "1m");
+        assert_eq!(duration(3600.0 + 20.0 * 60.0), "1h 20m");
+        assert_eq!(duration(2.0 * 86400.0 + 4.0 * 3600.0), "2d 4h");
+        assert_eq!(duration(-5.0), "0s");
+        assert_eq!(fmt_time(0.0), "1970-01-01 00:00 UTC");
+        assert_eq!(day_label(1797206400.0), "12-14");
     }
 }

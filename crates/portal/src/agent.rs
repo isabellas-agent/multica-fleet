@@ -98,6 +98,38 @@ impl Portal {
         self.agent_get(namespace, machine, "/v1/disk").await
     }
 
+    /// Usage statistics of the machine (`GET /v1/usage` on `fleet-agent`): Claude Code usage
+    /// computed from its transcripts plus plan limits, and OpenCode Go windows. The machine may
+    /// query the providers' endpoints, so this waits longer than the other agent calls.
+    pub async fn agent_usage(
+        &self,
+        namespace: &str,
+        machine: &str,
+    ) -> Result<serde_json::Value, String> {
+        let (url, token) = self.agent(namespace, machine);
+        let r = self
+            .http
+            .get(format!("{url}/v1/usage"))
+            .bearer_auth(token)
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .map_err(|e| format!("machine not reachable: {e}"))?;
+        let status = r.status();
+        let body: serde_json::Value = r
+            .json()
+            .await
+            .map_err(|e| format!("fleet-agent returned {status}: {e}"))?;
+        if !status.is_success() {
+            return Err(body
+                .get("error")
+                .and_then(|v| v.as_str())
+                .map(String::from)
+                .unwrap_or_else(|| format!("fleet-agent returned {status}")));
+        }
+        Ok(body)
+    }
+
     /// Writes a file below the agent's home (≤ 1 MiB, mode 0600).
     pub async fn agent_upload(
         &self,

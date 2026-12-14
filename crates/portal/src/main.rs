@@ -58,10 +58,6 @@ async fn main() {
         .await
         .unwrap_or_else(|e| fail(format!("kube client: {e}")));
     let agent_key = config.read_agent_key().unwrap_or_else(|e| fail(e));
-    let models = portal::models::load(config.portal_models_file.as_deref())
-        .unwrap_or_else(|e| fail(format!("FLEET_PORTAL_MODELS_FILE: {e}")));
-    let usage = portal::usage::load(config.portal_usage_file.as_deref())
-        .unwrap_or_else(|e| fail(format!("FLEET_PORTAL_USAGE_FILE: {e}")));
     let audit = portal::audit::Audit::new(
         config.portal_audit_dir.clone().map(Into::into),
         config.retention_audit_log,
@@ -84,8 +80,6 @@ async fn main() {
         agent_key,
         agent_url_override: None,
         audit,
-        models,
-        usage,
     });
 
     let listener = tokio::net::TcpListener::bind(&listen)

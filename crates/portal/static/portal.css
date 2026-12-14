@@ -245,3 +245,21 @@ progress.meter { display: block; width: 100%; height: 6px; border: 0; border-rad
 progress.meter::-webkit-progress-bar { background: var(--idle-soft); }
 progress.meter::-webkit-progress-value { background: var(--accent); border-radius: 999px; }
 progress.meter::-moz-progress-bar { background: var(--accent); border-radius: 999px; }
+
+/* ---------- usage */
+.usage-section + .usage-section { margin-top: 1.5rem; padding-top: 1.25rem; border-top: 1px solid var(--border); }
+.usage-head { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; margin-bottom: .5rem; }
+.usage-head h3 { margin: 0; }
+.usage-tiles { margin: .9rem 0; }
+.limit-groups { display: grid; gap: .9rem; margin: .75rem 0; }
+.limit-group { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: .75rem 1rem; display: grid; gap: .5rem; }
+.limit-head { display: flex; justify-content: space-between; gap: .75rem; flex-wrap: wrap; font-size: .9rem; }
+.limit-row { display: grid; grid-template-columns: minmax(6rem, 10rem) 1fr 3rem minmax(0, 1fr); gap: .6rem; align-items: center; }
+.limit-row .label { font-size: .9rem; }
+.limit-row .hint { font-size: .8rem; }
+.limit-row strong { text-align: right; }
+progress.meter.full::-webkit-progress-value { background: var(--bad); }
+progress.meter.full::-moz-progress-bar { background: var(--bad); }
+progress.meter.high::-webkit-progress-value { background: var(--warn); }
+progress.meter.high::-moz-progress-bar { background: var(--warn); }
+@media (max-width: 720px) { .limit-row { grid-template-columns: 1fr 3rem; } .limit-row .meter, .limit-row .hint { grid-column: 1 / -1; } }
