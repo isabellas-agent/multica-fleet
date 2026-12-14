@@ -1,7 +1,7 @@
 # Implementation status
 
 What the code does today, why it does it that way, and what is still missing from the original
-plan (`plan/multica-fleet/main.typ`). The step-by-step history is in `../PROGRESS.md`.
+design plan. The step-by-step history is in `../PROGRESS.md`.
 
 ## Implemented
 

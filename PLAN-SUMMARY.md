@@ -1,7 +1,8 @@
 # Plan summary (draft 9)
 
-Condensed from `plan/multica-fleet/main.typ`. Line ranges point into that file; read only the range a step
-needs.
+Condensed notes from the original design plan. Its Typst sources and PDF were removed from the repository
+(they live in the git history); the `L…` line references below and in code comments point into that removed
+`main.typ`. Current behaviour and open points are in `docs/`.
 
 ## Core idea
 

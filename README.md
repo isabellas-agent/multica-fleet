@@ -20,9 +20,8 @@ design and a few copied rootfs scripts is
 - Documentation: `docs/` — [architecture](docs/architecture.md), [portal](docs/portal.md),
   [operations](docs/operations.md) and [implementation status + open points](docs/status.md). This is the
   source of truth for what is implemented and why.
-- Original design: `plan/multica-fleet/main.typ` (Typst) + `plan/multica-fleet/multica-fleet-plan.pdf`,
-  condensed in `PLAN-SUMMARY.md` — kept for history; where it differs from the code, `docs/` and this
-  README win.
+- Plan summary: `PLAN-SUMMARY.md` — condensed notes from the original design plan (whose Typst sources
+  and PDF were removed from the repository and live in the git history).
 - Progress / step log: `PROGRESS.md`
 - Repository rules for agents: `AGENTS.md`
 
@@ -245,7 +244,6 @@ cargo test --workspace --locked          # unit + wiremock tests: no cluster nee
   docker build --build-context fleet=. -f images/machine/Dockerfile -t multica-fleet-machine images/machine
   ```
   The machine image is several GB to pull and slow to build locally — prefer letting CI build it.
-- Plan PDF: `plan/multica-fleet/build.sh` (typst).
 
 ## CI
 
@@ -289,7 +287,6 @@ images/controller     controller image
 images/portal         portal image
 docs                  living documentation: architecture, portal, operations, status/open points
 spike                 P0 cluster spike: two throwaway machines, no CRDs (namespace multica-system)
-plan/multica-fleet    original plan (Typst source, PDF) — history, not the source of truth
 ```
 
 ## License

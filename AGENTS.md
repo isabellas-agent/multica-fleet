@@ -6,8 +6,7 @@ next run resumes cheaply.
 ## Resume (start of every run)
 
 1. Read `PROGRESS.md` (checklist, "Next", resume notes). Nothing else up front.
-2. Read `PLAN-SUMMARY.md` only if the next step needs plan context; then read only the referenced line
-   range of `plan/multica-fleet/main.typ` (`sed -n 'A,Bp'`). Never read the PDF or the whole `main.typ`.
+2. Read `PLAN-SUMMARY.md` only if the next step needs plan context.
 3. Read only the code files the step touches.
 
 ## Work

@@ -1,14 +1,14 @@
 # multica-fleet documentation
 
 This is the living documentation of multica-fleet: what is implemented, how it works and why it works
-that way. `plan/multica-fleet/main.typ` (and its PDF) is the original design document; it is kept for
-history, but it is no longer the source of truth. Where code and plan differ, this directory and
-`../README.md` win.
+that way. The original design plan (Typst sources and PDF) was removed from the repository and lives in
+the git history; `../PLAN-SUMMARY.md` keeps its condensed notes. Where code and the old plan differ, this
+directory and `../README.md` win.
 
 | Document | Contents |
 |---|---|
 | [architecture.md](architecture.md) | components, CRDs, the life of a machine, storage and retention, security |
-| [portal.md](portal.md) | the web UI: login, machines, agents, tokens, agent environments, audit, usage plugins |
+| [portal.md](portal.md) | the web UI: login, machines, agents, tokens, agent environments, audit, usage statistics |
 | [operations.md](operations.md) | install, upgrade, configuration, backups, troubleshooting, cluster tests |
 | [status.md](status.md) | what is implemented (and why), and the open points of the original plan that are **not** implemented |
 | [../README.md](../README.md) | short project README, requirements, quick install |

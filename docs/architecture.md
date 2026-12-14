@@ -11,8 +11,8 @@ in-pod agent answers the portal for the things only the machine itself knows.
 Multica binds every task to an agent runtime, and a runtime belongs to exactly one daemon
 (`multica daemon`). Multica has no notion of short-lived worker pods per task: the daemon claims a
 task, runs the CLI locally and reports back. So the durable unit is the daemon pod. Everything else
-in multica-fleet (volumes, drain, restart, deletion) follows from that. See the original plan
-`main.typ` L185–221 for the reasoning and the alternatives that were rejected.
+in multica-fleet (volumes, drain, restart, deletion) follows from that. The alternatives that were
+rejected (per-task pods, a daemon "worker mode") are listed in the open points in `status.md`.
 
 ## Components
 
