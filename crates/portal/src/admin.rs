@@ -51,10 +51,26 @@ struct AdminPage {
     accounts: Vec<AccountRow>,
     machines: Vec<MachineRow>,
     profiles: Vec<crate::profiles::ProfileRow>,
+    mcp: Vec<crate::secrets::McpView>,
+    mcp_example: String,
     nodes: Vec<NodeRow>,
     default_max: u32,
     shell_users: bool,
 }
+
+/// Example `McpServer` shown to admins.
+pub const MCP_EXAMPLE: &str = "apiVersion: fleet.niki-on-github.github.io/v1alpha1
+kind: McpServer
+metadata: {name: gitea, namespace: fleet-system}
+spec:
+  description: Gitea issues and pull requests
+  groups: [developers@id.example]     # empty: every user
+  command: gitea-mcp                   # stdio; or url: https://... (http/sse)
+  args: [-t, stdio]
+  env:
+    GITEA_HOST: https://git.example
+    GITEA_ACCESS_TOKEN: \"${GITEA_TOKEN}\"  # from the agent's profiles, per task
+";
 
 fn require_admin(user: &Session) -> Result<(), AppError> {
     if user.admin {
@@ -166,6 +182,12 @@ async fn overview(State(st): State<AppState>, User(user): User) -> Result<Respon
                 r
             })
             .collect(),
+        mcp: crate::secrets::all_mcp(&st)
+            .await?
+            .iter()
+            .map(crate::secrets::mcp_view)
+            .collect(),
+        mcp_example: MCP_EXAMPLE.into(),
         nodes,
         default_max: st.0.config.default_max_machines_per_user,
         shell_users: st.0.config.shell_users,
@@ -370,6 +392,14 @@ pub fn capacity(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_example_is_valid() {
+        let v: serde_yaml::Value = serde_yaml::from_str(MCP_EXAMPLE).unwrap();
+        let spec: api::McpServerSpec = serde_yaml::from_value(v["spec"].clone()).unwrap();
+        assert_eq!(api::mcp::validate("gitea", &spec), Ok(()));
+        assert_eq!(api::mcp::placeholders(&spec), ["GITEA_TOKEN"]);
+    }
 
     #[test]
     fn patches() {

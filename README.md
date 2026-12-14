@@ -5,9 +5,9 @@ Per-user [Multica](https://github.com/multica-ai/multica) machines on Kubernetes
 One Multica *machine* is one permanently running pod: the stock `multica daemon` with the agent CLIs
 (Claude Code, Codex, OpenCode 2, Pi, Oh My Pi), a rootful Docker engine and Nix inside a Kata VM, plus
 `fleet-agent` for terminal, health and disk. Users get their own machines and manage them in a web
-portal (OIDC login, their own Multica key): create/edit/pause/delete, API tokens, agent environments,
-agents, terminal. Machine profiles (image, VM, Docker, placement) are declarative Kubernetes resources
-maintained by the admins. multica-fleet never speaks the daemon protocol — it manages pods, volumes,
+portal (OIDC login, their own Multica key): create/edit/pause/delete, agent profiles (variables, tokens/API keys,
+MCP servers), agents with live activity, terminal. Machine profiles (image, VM, Docker, CLIs, parallel tasks,
+resources, placement) and MCP servers are declarative Kubernetes resources maintained by the admins. multica-fleet never speaks the daemon protocol — it manages pods, volumes,
 logins and settings.
 
 The machine image (`images/machine`) is built here, by this repository's CI, from public base images (Ubuntu,
@@ -29,7 +29,7 @@ design and a few copied rootfs scripts is
 
 | Component | Runs as | Role |
 |---|---|---|
-| **portal** (`crates/portal`) | Deployment in `fleet-system` | OIDC login, links a user to their Multica key, all UI (machines + kept volumes, machine profiles read-only, tokens, agent environments, agents with a model picker, usage statistics, audit log, admin, terminal). Writes `Account`/`Machine` CRs and Secrets, never pods or profiles. |
+| **portal** (`crates/portal`) | Deployment in `fleet-system` | OIDC login, links a user to their Multica key, all UI (machines + kept volumes, machine profiles read-only, agent profiles, agents with a model picker and live activity, usage statistics, audit log, admin, terminal). Writes `Account`/`Machine` CRs and Secrets, never pods or profiles. |
 | **controller** (`crates/controller`) | Deployment in `fleet-system` | Reconciles `Account` (namespace, ServiceAccount, NetworkPolicies, quota, key Secret copy, kept-volume expiry) and `Machine` (PVCs, Service, egress policy, StatefulSet, token Secret, status, drain/update, deletion). Validates `MachineProfile`. |
 | **machine** (`images/machine`) | StatefulSet, 1 replica | Multica daemon with a user key in a Kata VM: CLIs, rootful or rootless Docker, Nix, Chrome/Playwright, `fleet-agent`. |
 | **fleet-agent** (`crates/fleet-agent`) | process inside the machine pod | Bearer-token HTTP on `:8443`: `GET /healthz`, `/v1/status` (daemon `/health`), `/v1/disk`, `POST /v1/drain`, `GET /v1/terminal` (WebSocket PTY), `PUT /v1/files`. |
@@ -39,13 +39,16 @@ API group `fleet.niki-on-github.github.io/v1alpha1`:
 | Kind | Scope | What it is |
 |---|---|---|
 | `Account` (`fa`) | cluster | one per login identity (`issuer`+`subject`) and Multica user; owns the namespace `fleet-<account>`, quota, NetworkPolicies and the copy of the key Secret |
-| `Machine` (`fm`) | namespaced (`fleet-<account>`) | one machine: display name, profile, CLIs, tasks, resources, storage, `envFrom`, paused, update policy |
-| `MachineProfile` (`fmp`) | namespaced, **`fleet-system` only** | what a machine runs: image, runtime class, Docker/sandbox mode, env, files, node selector, tolerations, egress, description. Declarative: admins apply them with kubectl / GitOps; every account may use every profile; profiles elsewhere are ignored |
+| `Machine` (`fm`) | namespaced (`fleet-<account>`) | one machine: display name, machine profile, paused |
+| `MachineProfile` (`fmp`) | namespaced, **`fleet-system` only** | what a machine runs: image, runtime class, Docker/sandbox mode, CLIs, parallel tasks, resources, storage sizes, env, files, node selector, tolerations, egress, description. Declarative: admins apply them with kubectl / GitOps; every account may use every profile; profiles elsewhere are ignored |
+| `McpServer` | namespaced, **`fleet-system` only** | an MCP server (stdio command or http/sse url, env/headers with `${VAR}` placeholders) visible to the listed OIDC `groups` (empty = everyone). Declarative only; users add visible servers to their agent profiles |
 
-Naming: a **machine profile** (`MachineProfile`) describes the machine (VM, image, Docker). An **agent
-environment** (portal page "Agent environments"; `AGENT_ENV_PROFILE` / "env profile" inside the image)
-is a user's named set of variables and MCP servers for an agent's tasks. **Token sets** are
-user-owned environment variables attached to machines (`envFrom`).
+Naming: a **machine profile** (`MachineProfile`) describes the machine (VM, image, Docker, CLIs,
+resources). An **agent profile** (portal page "Agent profiles"; `AGENT_ENV_PROFILE` / "env profile"
+inside the image) is a user's named set of variables — tokens and API keys included — plus MCP servers
+picked from the `McpServer`s they may see. An agent uses none, one or several agent profiles; their
+variables and MCP servers are merged per task, and two profiles setting one variable to different
+values are refused (the portal shows the collision and does not save).
 
 Machine phases: `Pending`, `Starting`, `Online`, `UpdatePending`, `Draining`, `Restarting`, `Paused`,
 `Failed` — see `kubectl get machines -A` and `status.conditions`.

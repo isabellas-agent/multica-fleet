@@ -8,17 +8,16 @@ the browser never talks to Kubernetes, and no page needs inline JavaScript or st
 
 | Page | Path | Who | What |
 |---|---|---|---|
-| Machines | `/` | user | list with live phase (SSE), create/edit, pause/resume, apply now, delete, kept volumes |
-| Machine detail | `/machines/{name}` | user | daemon status, disk, file upload, Claude token, terminal links |
+| Machines | `/` | user | list with live phase (SSE), create/edit (name + machine profile) in a dialog, pause/resume, delete, kept volumes |
+| Machine detail | `/machines/{name}` | user | state, "Running now" (the machine's active tasks), Multica runtimes, disk meters, machine profile facts, file upload, terminal |
 | Terminal | `/machines/{name}/terminal` | user (shell: per account/admin setting; login: allow-list) | xterm.js over a WebSocket proxied to `fleet-agent` |
-| Agents | `/agents` | user | Multica agents on the account's runtimes, create/edit, agent environment, runtime sharing |
+| Agents | `/agents` | user | list of agents with what each is doing right now; create/edit in a dialog (runtime, model, agent profiles with live collision check); activity dialog (current task + its latest steps) |
 | Usage | `/usage` | user | usage windows of the configured provider plugins (see below) |
 | Machine profiles | `/profiles` | user | read-only list of the admin-managed `MachineProfile`s, validity, "used by", example YAML |
-| Agent environments | `/agent-envs` | user | variables + MCP servers per agent (`AGENT_ENV_PROFILE` in the agent's custom env) |
-| Tokens & API keys | `/tokens` | user | token sets (Secrets) that machines attach with `envFrom`; values write-only |
+| Agent profiles | `/agent-profiles` | user | named sets of variables (tokens/API keys included, values write-only) and MCP servers visible to the user's groups; Claude login token; import of old token sets (`/agent-envs` and `/tokens` redirect here) |
 | Account | `/account` | user | Multica key onboarding/replace, retention settings |
 | Audit log | `/audit` | admin | the whole audit log with filters (action, who) |
-| Admin | `/admin` | admin | all accounts (limits, shell), all machines (pause/delete), profiles, capacity per node |
+| Admin | `/admin` | admin | all accounts (limits, shell), all machines (pause/delete), machine profiles, MCP servers (read-only, with an example), capacity per node |
 
 ## Identity and permissions
 
@@ -34,6 +33,34 @@ OIDC email.
 
 The portal acts with the user's own key against Multica, and only touches runtimes that appear in
 `Machine.status.runtimes` of that account's machines — checked server-side before every write.
+
+## Agent profiles and MCP servers
+
+An agent profile is one entry `<name>.json` = `{description, vars, mcpServers}` in the account's
+Secret `envp-<account>` (fleet-system); the controller copies it to `env-profiles` in
+`fleet-<account>`, where every machine mounts it. `mcpServers` only holds *names*: the controller
+resolves them against the `McpServer` resources in `fleet-system` and the account owner's OIDC groups
+(`Account.spec.owner.groups`, refreshed at every login) and writes the full MCP configuration into
+the copy. A server the user may not see, or an invalid one, is dropped there. Users cannot write MCP
+configuration in the web UI — the page only lists the servers they may use, with the `${VAR}`
+placeholders a profile has to provide.
+
+An agent selects profiles through `AGENT_ENV_PROFILE=a,b` in its custom env (set by the agents
+dialog). The machine-side shim merges the profiles in order per task; the portal refuses to save an
+agent whose profiles set one variable to different values. The dialog checks this live in the
+browser from per-variable fingerprints (HMAC of name+value with a per-session key — values never
+reach the browser) and the server checks again on save.
+
+The Claude login token (`claude setup-token`) is stored as `CLAUDE_CODE_OAUTH_TOKEN` in the profile
+`claude`; the usage page reads tokens from agent profiles too.
+
+## Agent activity
+
+The agents list shows per agent whether it works, what issue it works on and its latest step;
+"Activity" opens a dialog that refreshes every 5 s with the current task's last steps (tool
+calls, text, errors) from Multica's `GET /api/agents/{id}/tasks` and `GET /api/tasks/{id}/messages`.
+The machine page shows the machine's active tasks from `fleet-agent`'s `GET /v1/tasks`
+(`tasks_cli.py` in the image, cached 4 s).
 
 ## Model picker for agents
 
@@ -89,9 +116,8 @@ detail). Events go to the log (target `audit`) and, if `FLEET_PORTAL_AUDIT_DIR` 
 `portal.auditLog`), to daily JSONL files `audit-YYYY-MM-DD.jsonl` on a PVC. Files older than
 `FLEET_RETENTION_AUDIT_LOG` (default `90d`) are pruned when the day changes.
 
-Actions: `login`, `account.create`, `account.key.replace`, `machine.create/update/pause/resume/apply-now/delete/upload`,
-`volume.delete`, `terminal.open/close`, `token.save/delete`, `env-profile.save/delete`, `agent.create/update`,
-`runtime.sharing`, `admin.account`, `admin.machine.pause/resume/delete`.
+Actions: `login`, `account.create`, `account.key.replace`, `machine.create/update/pause/resume/delete/upload`,
+`volume.delete`, `terminal.open/close`, `agent-profile.save/delete`, `token.import`, `agent.create/update`, `admin.account`, `admin.machine.pause/resume/delete`.
 
 The audit log has its own page (`/audit`, admins) with filters for action and actor and the newest
 500 events; the Admin page links to it instead of duplicating the table.

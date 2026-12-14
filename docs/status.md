@@ -7,24 +7,24 @@ design plan. The step-by-step history is in `../PROGRESS.md`.
 
 | Area | Status | Why / notes |
 |---|---|---|
-| CRDs `Account`, `Machine`, `MachineProfile` | done | Cluster-scoped accounts, namespaced machines/profiles; `crdgen` keeps `charts/multica-fleet/crds/crds.yaml` generated, a test fails when it is stale |
+| CRDs `Account`, `Machine`, `MachineProfile`, `McpServer` | done | Cluster-scoped accounts, namespaced machines/profiles; `crdgen` keeps `charts/multica-fleet/crds/crds.yaml` generated, a test fails when it is stale |
 | `FLEET_*` configuration | done | One source of truth for image, namespaces, defaults, maximums, retention; validated at startup |
-| Account reconcile | done | Namespace, ServiceAccount, default-deny NetworkPolicies, ResourceQuota (`pods`, `limits.cpu/memory` — no PVC count, see R4), key Secret copy, token/env-profile copies |
+| Account reconcile | done | Namespace, ServiceAccount, default-deny NetworkPolicies, ResourceQuota (`pods`, `limits.cpu/memory` — no PVC count, see R4), key Secret copy, agent-profile copy with MCP servers resolved per owner groups |
 | Machine reconcile | done | PVCs, Service, egress policy, fleet-agent token Secret (HMAC-derived, no Secret access for the portal), StatefulSet, status with conditions |
-| Update policy | done | `whenIdle` / `now`, hash of the pod template, drain via `fleet-agent` before replacing a pod, parallel-update limit, pending-change list in status |
+| Updates | done | Only "when no task runs" (HOME-22 removed the policy choice): hash of the pod template, drain via `fleet-agent` before replacing a pod, parallel-update limit, pending-change list in status |
 | Pause / resume | done | StatefulSet replicas 0/1; volumes stay |
 | Deletion | done | Three-step finalizer: drain + delete StatefulSet → wait for pod → delete runtimes in Multica (recorded + by `device_info`); steps that are not done return `Error::CleanupPending` so the finalizer is not removed early (R3) |
 | Storage | done | Controller-owned PVCs (growable), `Retain`/`Delete`, release annotation + automatic expiry of kept volumes, "delete now" in the portal (R4) |
-| Token sets | done | Secrets in `fleet-system` copied to `fleet-<acc>`, attached via `envFrom`; the controller adds their variable names to `AGENT_SANDBOX_PASS_ENV` so they reach the sandbox (R2) |
-| Agent environments | done | One Secret with `<name>.json` (`vars`, `mcp`), mounted into every machine, chosen per agent with `AGENT_ENV_PROFILE` |
+| Agent profiles | done | One Secret with `<name>.json` (`vars`, `mcpServers`), mounted into every machine; an agent picks none, one or several (`AGENT_ENV_PROFILE=a,b`), merged per task; tokens/API keys live here (token sets are gone, importable) |
+| MCP servers | done | Declarative `McpServer` in `fleet-system` with OIDC `groups`; the controller resolves profile references; the portal only lists them |
 | Machine image | done | `images/machine` built from public bases; daemon log in the pod output, no misleading login hint (R1/F6); sandbox, Docker, Nix, CLIs |
 | fleet-agent | done | Token auth, daemon status, drain, disk usage, PTY terminal, file upload |
 | Portal auth | done | OIDC code flow + PKCE + nonce, verified ID token, encrypted session cookie, CSRF, CSP, admin gate |
-| Portal machines | done | List/live SSE, create/edit, pause/resume, apply now, delete, upload, disk, terminal, kept volumes, readable quota errors |
-| Portal agents | done | Create/edit on the account's runtimes, agent environment, runtime sharing, model picker from the CLI's real model list (Multica model-discovery API → daemon → CLI) |
+| Portal machines | done | List/live SSE, create/edit dialog (name + machine profile), pause/resume, delete, detail page with running tasks and runtimes, upload, disk, terminal, kept volumes, readable quota errors |
+| Portal agents | done | List with live activity, create/edit dialog with agent profiles and live collision check, activity dialog, model picker from the CLI's real model list (Multica model-discovery API → daemon → CLI) |
 | Portal profiles | done | Read-only declarative `MachineProfile`s with validity and usage |
-| Portal tokens / agent envs | done | Write-only values, copy annotations, audit |
-| Admin page | done | Accounts/limits/shell, all machines, capacity per node, profiles |
+| Portal agent profiles | done | Write-only values, visible MCP servers, Claude login token, token-set import, audit |
+| Admin page | done | Accounts/limits/shell, all machines, capacity per node, profiles, MCP servers |
 | Audit log | done | JSONL + log, own admin page with filters, retention, all security-relevant actions |
 | Usage page | done | Ported from the multica-agent-runtime web UI: collectors run on the machine (`agents_info.py`), `fleet-agent` `/v1/usage`, portal renders Claude Code usage + plan limits and OpenCode Go windows |
 | Chart + CI | done | CRDs, RBAC, NetworkPolicies, portal/controller deployments, optional Ingress/CA bundle/audit PVC; CI builds, lints, tests, pushes images |
@@ -38,9 +38,9 @@ design plan. The step-by-step history is in `../PROGRESS.md`.
 | F4 runtimes left after machine delete | runtimes deleted by device name as well as from status; finalizer fix R3 |
 | F5 finalizer 404 noise | 404 on finalizer add/remove treated as done |
 | F6 daemon output missing from the pod log | entrypoint tails `daemon.log` into the container output |
-| F7 "Log in: claude" stored nothing | "Claude: create token" saves the `setup-token` output into the token set and attaches it |
+| F7 "Log in: claude" stored nothing | "Claude: create token" saves the `setup-token` output (now into the agent profile `claude`) |
 | R1 misleading `multica login` hint | login stdout silenced, own log line |
-| R2 token sets did not reach the sandbox | controller adds the token-set variable names to `AGENT_SANDBOX_PASS_ENV` |
+| R2 token sets did not reach the sandbox | token sets replaced by agent profiles; the per-task shim adds profile variable names to `AGENT_SANDBOX_PASS_ENV` |
 | R3 finalizer removed after step 1 | cleanup steps return `CleanupPending` (error), so kube-runtime keeps the finalizer |
 | R4 kept volumes blocked new machines | no PVC quota; kept volumes expire after `retention.volumes`; portal lists/deletes them |
 

@@ -8,7 +8,7 @@ directory and `../README.md` win.
 | Document | Contents |
 |---|---|
 | [architecture.md](architecture.md) | components, CRDs, the life of a machine, storage and retention, security |
-| [portal.md](portal.md) | the web UI: login, machines, agents, tokens, agent environments, audit, usage statistics |
+| [portal.md](portal.md) | the web UI: login, machines, agents, agent profiles, agent activity, audit, usage statistics |
 | [operations.md](operations.md) | install, upgrade, configuration, backups, troubleshooting, cluster tests |
 | [status.md](status.md) | what is implemented (and why), and the open points of the original plan that are **not** implemented |
 | [../README.md](../README.md) | short project README, requirements, quick install |

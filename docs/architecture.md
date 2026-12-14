@@ -18,7 +18,7 @@ rejected (per-task pods, a daemon "worker mode") are listed in the open points i
 
 | Component | Where | Role |
 |---|---|---|
-| **portal** (`crates/portal`) | Deployment in `fleet-system` | OIDC login, links a user to their Multica key, all UI (machines, profiles read-only, tokens, agent environments, agents, usage, audit, admin, terminal). Writes `Account`/`Machine` CRs and Secrets; never pods or profiles. |
+| **portal** (`crates/portal`) | Deployment in `fleet-system` | OIDC login, links a user to their Multica key, all UI (machines, profiles read-only, agent profiles, agents with activity, usage, audit, admin, terminal). Writes `Account`/`Machine` CRs and Secrets; never pods or profiles. |
 | **controller** (`crates/controller`) | Deployment in `fleet-system` | Reconciles `Account` (namespace, ServiceAccount, NetworkPolicies, quota, key Secret copy, kept-volume expiry) and `Machine` (PVCs, Service, egress policy, StatefulSet, token Secret, status, drain/update, deletion). Validates `MachineProfile`. |
 | **fleet-agent** (`crates/fleet-agent`) | inside every machine pod | Token-authenticated HTTP server: daemon `/health` proxy, drain, disk usage, PTY terminal over WebSocket, file upload. |
 | **api** (`crates/api`) | library | CRD types, shared config (`FLEET_*`), pure helpers (agent tokens, URLs, quantities), CRD generation (`crdgen`). |
@@ -32,8 +32,9 @@ JavaScript — the CSP is `default-src 'self'`.
 | Object | Scope | Meaning |
 |---|---|---|
 | `Account` (`fa`) | cluster | One per login identity `(issuer, subject)` and per Multica user. Owns the namespace `fleet-<account>`, its quota, NetworkPolicies, ServiceAccount and the copy of the Multica key Secret. |
-| `Machine` (`fm`) | `fleet-<account>` | One machine: display name, profile, CLIs, parallel tasks, resources, storage sizes, `envFrom` token sets, paused, update policy. Status: phase, node, image, active tasks, pending changes, runtimes, conditions. |
-| `MachineProfile` (`fmp`) | `fleet-system` only | What a machine runs: image, runtime class, Docker/sandbox mode, env, files, node selector, tolerations, egress, description. Declarative: admins apply them with kubectl/GitOps; profiles in other namespaces are ignored. The portal shows them read-only. |
+| `Machine` (`fm`) | `fleet-<account>` | One machine: display name, machine profile, paused. Status: phase, node, image, active tasks, pending changes, runtimes, conditions. |
+| `MachineProfile` (`fmp`) | `fleet-system` only | What a machine runs: image, runtime class, Docker/sandbox mode, CLIs, parallel tasks, resources, storage sizes, env, files, node selector, tolerations, egress, description. Declarative: admins apply them with kubectl/GitOps; profiles in other namespaces are ignored. The portal shows them read-only. |
+| `McpServer` | `fleet-system` only | An MCP server and the OIDC groups that may use it (empty = everyone). Declarative only; resolved into the agent profiles by the account controller. |
 
 The controller adds the derived objects: `<machine>-home/-data/-docker` PVCs, a headless Service,
 a `<machine>-egress` NetworkPolicy, a `<machine>-fleet-agent` token Secret and the StatefulSet
@@ -48,10 +49,10 @@ a `<machine>-egress` NetworkPolicy, a `<machine>-fleet-agent` token Secret and t
 2. **Start.** The pod reports to Multica, the daemon registers its runtime, `fleet-agent` proxies
    `GET /health`. The controller copies the runtimes plus workspace ids into `status.runtimes` and
    moves the phase to `Online`.
-3. **Update.** A change to the pod template (image, profile env, token set names, resources …)
-   changes the `applied-hash` annotation. The controller only replaces the pod when the update
-   policy allows it (`whenIdle` — no active task, or `now` via "apply now") and when the parallel
-   update limit leaves a slot. It drains the daemon first (`POST /v1/drain` → daemon
+3. **Update.** A change to the pod template (image, profile env, CLIs, resources …)
+   changes the `applied-hash` annotation. The controller only replaces the pod when no task runs (or
+   the wait timed out) and when the parallel update limit leaves a slot; there is no other update
+   policy. It drains the daemon first (`POST /v1/drain` → daemon
    `/shutdown`) and never restarts a pod whose drain was refused.
 4. **Pause.** `spec.paused` sets the StatefulSet replicas to 0. Volumes stay.
 5. **Delete.** The finalizer runs three steps: drain and delete the StatefulSet, wait until the pod
@@ -91,23 +92,21 @@ is enforced by the quota's `pods` count and by the portal.
 ## Secrets
 
 The portal writes Secrets only in `fleet-system` (its only Secret namespace): the Multica key
-(`key-<account>`), token sets (`tok-<account>-<name>`, annotated for copying) and the single agent
-environments Secret (`envp-<account>`). The account controller copies the ones marked
-`…/copy=true` into `fleet-<account>` (as `token-<name>` and `env-profiles`). Machines mount
-`env-profiles` and reference the token sets with `envFrom`.
+(`key-<account>`) and the single agent profiles Secret (`envp-<account>`). The account controller
+copies it into `fleet-<account>` as `env-profiles`, resolving each profile's `mcpServers` names into
+MCP configuration from the `McpServer`s the owner's groups may use. Machines mount `env-profiles`.
+Old token sets (`tok-<account>-<name>`) are no longer attached to machines; the agent profiles page
+offers to import them into a profile.
 
-Values are write-only in the UI. The controller only reads *names* of variables to put into
-`AGENT_SANDBOX_PASS_ENV` (see below); values stay in the Secrets.
+Values are write-only in the UI.
 
-### Token sets and the sandbox
+### Agent profiles and the sandbox
 
 The machine image's `agent-sandbox` drops every variable whose name looks secret (`*TOKEN*`,
-`*SECRET*`, `*_KEY`, …) unless the variable is listed in `AGENT_SANDBOX_PASS_ENV`. The controller
-knows which token sets a machine attaches (`spec.envFrom`) and reads the copied Secrets to learn
-their variable names; it then adds them to `AGENT_SANDBOX_PASS_ENV` in the pod env (merged with
-whatever the profile set). Without that, a Claude task failed with "Not logged in" although the
-token set was attached (cluster test R2). Since the variable is part of the pod template, attaching
-a token set changes the hash and restarts the machine per its update policy.
+`*SECRET*`, `*_KEY`, …) unless the variable is listed in `AGENT_SANDBOX_PASS_ENV`. The per-task
+shim `agent-env-profile` applies the agent's profiles (`AGENT_ENV_PROFILE=a,b`) and adds their
+variable names to `AGENT_SANDBOX_PASS_ENV` for that task only, so tokens reach the CLI without a
+machine restart (cluster test R2 was the token-set variant of this).
 
 ## Network
 

@@ -76,6 +76,24 @@
 </section>
 
 <section class="card">
+  <div class="card-header"><div><h2>MCP servers</h2><p class="hint">Declarative: <code>McpServer</code> resources in <code>fleet-system</code> (<code>kubectl -n fleet-system get mcpservers</code>). Users in one of a server's groups can add it to their agent profiles; there is no MCP configuration in the web UI.</p></div><span class="count">{{ mcp.len() }}</span></div>
+  <div class="table-wrap">
+  <table class="machines">
+    <thead><tr><th>Name</th><th>Type</th><th>Groups</th><th>Needs</th><th>State</th></tr></thead>
+    <tbody>
+    {% for m in mcp %}
+    <tr><td><code>{{ m.name }}</code>{% if !m.description.is_empty() %}<small class="cell-sub">{{ m.description }}</small>{% endif %}</td><td>{{ m.kind }}</td>
+      <td>{% for g in m.groups %}<span class="tag">{{ g }}</span> {% else %}<span class="hint">everyone</span>{% endfor %}</td>
+      <td>{% for n in m.needs %}<code>{{ n }}</code> {% else %}<span class="hint">–</span>{% endfor %}</td>
+      <td>{% match m.valid %}{% when Ok with (_v) %}<span class="badge ok">usable</span>{% when Err with (e) %}<span class="badge bad">invalid</span><small class="cell-sub error">{{ e }}</small>{% endmatch %}</td></tr>
+    {% else %}<tr><td colspan="5" class="empty">No MCP servers yet.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <div class="card-body"><details class="profile"><summary class="hint">Example <code>McpServer</code></summary><pre>{{ mcp_example }}</pre></details></div>
+</section>
+
+<section class="card">
   <div class="card-header"><h2>Capacity</h2></div>
   <div class="table-wrap">
   <table class="machines">

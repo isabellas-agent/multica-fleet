@@ -29,16 +29,18 @@ operation:
 | `portal.auditLog.enabled` | audit log on a PVC; off = log output only |
 | `machineProfiles` (`kubectl apply`) | what machines run; the portal never writes them |
 
-Token sets and agent environments are per account and are managed in the UI; they end up as Secrets
-in `fleet-system` and are copied into `fleet-<account>` by the controller.
+Agent profiles are per account and are managed in the UI; they end up in a Secret in `fleet-system`
+and are copied into `fleet-<account>` by the controller. MCP servers are `McpServer` resources in
+`fleet-system` (`kubectl -n fleet-system get mcpservers`; example on the Admin page); `spec.groups`
+lists the OIDC groups that may use one (the provider's `groups` claim, refreshed at login).
 
 ## Upgrade
 
 1. Bump `controller.image.tag` / `portal.image.tag` (CI publishes `main` and `sha-<short>`; pin the
    `sha-` tag in production) and `helm upgrade`.
 2. The machine image is only pulled when a machine restarts: bump `MachineProfile.spec.image` (or
-   the default `FLEET_MACHINE_IMAGE`) and the change becomes a pending update, applied per the
-   machine's update policy (when idle, or "apply now").
+   the default `FLEET_MACHINE_IMAGE`) and the change becomes a pending update, applied as soon as no task
+   runs on the machine.
 3. CRDs: `helm upgrade` does **not** update CRDs. After a version with changed CRDs, apply
    `charts/multica-fleet/crds/crds.yaml`
    (`kubectl apply -f charts/multica-fleet/crds/crds.yaml`). The Rust test
@@ -75,10 +77,10 @@ where:
 |---|---|
 | `Machine` stuck in `Pending` | `kubectl -n fleet-<acc> describe machine <name>`, conditions `Ready`, `StorageApplied`; controller log |
 | `ProfileNotFound` / `ProfileInvalid` | the `MachineProfile` must be in `fleet-system`; Docker needs a Kata runtime class (`machine.kataRuntimeClasses`) |
-| Update never applied | `status.pendingChanges` + `status.updateWaitingSince`; the update policy `whenIdle` waits for active tasks, and `machine.maxParallelUpdates` limits parallel restarts |
+| Update never applied | `status.pendingChanges` + `status.updateWaitingSince`; updates wait for active tasks, and `machine.maxParallelUpdates` limits parallel restarts |
 | Runtime stays online after machine deletion | finalizer conditions `Deleting` — `AgentsBound` means an agent is still bound to the runtime; finish or move it, then the controller deletes it and removes the finalizer |
 | Machine cannot be created | the create page maps quota refusals to a readable message; check `kubectl -n fleet-<acc> get resourcequota fleet -o yaml` |
-| Claude tasks say "Not logged in" | the token set must be attached (`envFrom`) — the controller adds its variable names to `AGENT_SANDBOX_PASS_ENV` automatically after this change; if an older controller runs, the profile must set it |
+| Claude tasks say "Not logged in" | the agent needs an agent profile with `CLAUDE_CODE_OAUTH_TOKEN` (Agent profiles → Claude login token, profile `claude`), selected in the agent's dialog |
 | Portal login redirects or 500s | client secret in `fleet-system`, redirect URI `<portal.url>/auth/<id>/callback`, `portal.url` must be the public URL (cookies are `__Host-` over https) |
 | Portal cannot reach Multica / OIDC | NetworkPolicy, `SSL_CERT_FILE`/`caBundle` with a private CA |
 
