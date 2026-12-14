@@ -305,6 +305,7 @@ button:disabled, button:disabled:hover { opacity: .45; cursor: not-allowed; back
 .tag-var { font-family: var(--mono); font-size: .74rem; background: var(--surface-2); color: var(--text); border: 1px solid var(--border); }
 .tag-mcp { background: var(--warn-soft); color: var(--warn); }
 .tag-profile { background: var(--accent-soft); color: var(--accent-text); }
+.tag-sub { background: var(--ok-soft); color: var(--ok); }
 .tag-missing { background: var(--bad-soft); color: var(--bad); text-decoration: line-through; }
 
 .choice-list { display: grid; gap: .5rem; }

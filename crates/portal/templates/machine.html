@@ -75,17 +75,12 @@
     </div>
   </section>
 
+  {% if shell %}
   <section class="card">
-    <div class="card-header"><div><h2>Terminal &amp; logins</h2><p class="hint">Sessions close after inactivity and are recorded in the audit log.</p></div></div>
-    <div class="card-body stack">
-      <div class="actions">
-        {% if shell %}<a class="button" href="/machines/{{ row.name }}/terminal?mode=shell">Open shell</a>{% endif %}
-        {% for l in logins %}<a class="button secondary" href="/machines/{{ row.name }}/terminal?mode=login&amp;login={{ l }}">{% if l == "claude" %}Claude: create token{% else %}Log in: {{ l }}{% endif %}</a>{% endfor %}
-      </div>
-      <p class="hint">Login terminals run only the CLI's login command{% if !shell %}; shells are not enabled for your account{% endif %}.
-      <strong>Claude: create token</strong> prints a long-lived token; save it on <a href="/agent-profiles">Agent profiles</a>.</p>
-    </div>
+    <div class="card-header"><div><h2>Terminal</h2><p class="hint">A shell as <code>agent</code>. Sessions close after inactivity and are recorded in the audit log. CLI logins are on <a href="/subscriptions">Subscriptions</a>.</p></div></div>
+    <div class="card-body"><div class="actions"><a class="button" href="/machines/{{ row.name }}/terminal?mode=shell">Open shell</a></div></div>
   </section>
+  {% endif %}
 
   <section class="card">
     <div class="card-header"><div><h2>Upload a file</h2><p class="hint">Into the home of <code>agent</code>. At most 1 MiB; readable only by <code>agent</code>.</p></div></div>

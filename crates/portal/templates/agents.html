@@ -3,7 +3,7 @@
 {% block page %}agents{% endblock %}
 {% block nav %}{% include "_nav.html" %}{% endblock %}
 
-{% macro agent_form(ag, editing, runtimes, profiles, ws, csrf, action, form_id) %}
+{% macro agent_form(ag, editing, runtimes, profiles, subscriptions, ws, csrf, action, form_id) %}
 <form method="post" action="{{ action }}" class="modal-card">
   <header class="modal-head">
     <h2>{% if editing %}Edit agent <span class="hint">{{ ag.name }}</span>{% else %}New agent{% endif %}</h2>
@@ -13,7 +13,17 @@
     <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="ws" value="{{ ws }}">
     <div class="form-grid">
       <label>Name <input name="name" value="{{ ag.name }}" required maxlength="100"></label>
-      <label>CLI <small>runtime · machine</small> <select name="runtime_id">{% for r in runtimes %}<option value="{{ r.id }}"{% if r.id == ag.runtime_id %} selected{% endif %}>{{ r.provider }} — {{ r.name }} · {{ r.machine }}{% if !r.online %} (offline){% endif %}</option>{% endfor %}</select></label>
+      {% if editing %}
+      <p>CLI <small class="hint">fixed once created</small><br><strong>{{ ag.provider }}</strong> <span class="hint">— {{ ag.runtime }} · {{ ag.machine }}</span></p>
+      {% else %}
+      <label>CLI <small>runtime · machine; cannot be changed later</small> <select name="runtime_id">{% for r in runtimes %}<option value="{{ r.id }}" data-provider="{{ r.provider }}"{% if r.id == ag.runtime_id %} selected{% endif %}>{{ r.provider }} — {{ r.name }} · {{ r.machine }}{% if !r.online %} (offline){% endif %}</option>{% endfor %}</select></label>
+      {% endif %}
+      <label class="full">Subscription <small>the login of its CLI (<a href="/subscriptions">manage</a>)</small>
+        <select name="subscription" data-subscription{% if editing %} data-provider="{{ ag.provider }}"{% endif %}>
+          <option value="" data-vars="{}">None — the machine's own login of the CLI</option>
+          {% for s in subscriptions %}{% if !editing || s.harness == ag.provider %}<option value="{{ s.name }}" data-harness="{{ s.harness }}" data-profile="{{ s.label }}" data-vars="{{ s.fingerprints }}"{% if s.name == ag.subscription %} selected{% endif %}>{{ s.name }}{% if !s.description.is_empty() %} — {{ s.description }}{% endif %}</option>{% endif %}{% endfor %}
+          {% if ag.subscription_missing %}<option value="" selected>{{ ag.subscription }} (deleted — pick another)</option>{% endif %}
+        </select></label>
       <label class="full">Model <small>the models the chosen CLI offers</small>
         <span class="model-picker" data-models="/agents/models?ws={{ ws }}" data-runtime="{{ ag.runtime_id }}" data-current="{{ ag.model }}"><select name="model"><option value="">Default of the CLI</option>{% if !ag.model.is_empty() %}<option value="{{ ag.model }}" selected>{{ ag.model }}</option>{% endif %}</select><small class="hint">Loading the CLI's models…</small></span>
       </label>
@@ -45,7 +55,7 @@
 <div class="page-header">
   <div>
     <h1>Agents</h1>
-    <p>Multica agents on your machines: what they are doing right now, their model and their agent profiles.</p>
+    <p>Multica agents on your machines: what they are doing right now, their model, subscription and agent profiles.</p>
   </div>
   <div class="actions">
     {% if workspaces.len() > 1 %}
@@ -76,6 +86,7 @@
         <div class="item-meta">
           <span class="meta">{{ ag.provider }}{% if !ag.model.is_empty() %} · {{ ag.model }}{% endif %}</span>
           <span class="meta">on <a href="/machines/{{ ag.machine }}">{{ ag.machine }}</a></span>
+          {% if !ag.subscription.is_empty() %}{% if ag.subscription_missing %}<span class="tag tag-missing" title="subscription does not exist">{{ ag.subscription }}?</span>{% else %}<span class="tag tag-sub" title="subscription">★ {{ ag.subscription }}</span>{% endif %}{% endif %}
           {% for p in ag.profiles %}<span class="tag tag-profile">{{ p }}</span>{% endfor %}
           {% for p in ag.missing_profiles %}<span class="tag tag-missing" title="profile does not exist">{{ p }}?</span>{% endfor %}
         </div>
@@ -84,7 +95,7 @@
         <button type="button" class="secondary" data-open-dialog="agent-activity-{{ ag.id }}">Activity</button>
         <button type="button" class="secondary" data-open-dialog="agent-edit-{{ ag.id }}">Edit</button>
       </div>
-      <dialog id="agent-edit-{{ ag.id }}" class="modal">{% call agent_form(ag, true, runtimes.as_slice(), profiles.as_slice(), ws.as_str(), user.csrf.as_str(), format!("/agents/{}", ag.id), ag.id.as_str()) %}{% endcall %}</dialog>
+      <dialog id="agent-edit-{{ ag.id }}" class="modal">{% call agent_form(ag, true, runtimes.as_slice(), profiles.as_slice(), subscriptions.as_slice(), ws.as_str(), user.csrf.as_str(), format!("/agents/{}", ag.id), ag.id.as_str()) %}{% endcall %}</dialog>
       <dialog id="agent-activity-{{ ag.id }}" class="modal modal-wide" data-load="/agents/{{ ag.id }}/activity?ws={{ ws }}">
         <div class="modal-card">
           <header class="modal-head"><h2>{{ ag.name }} <span class="hint">activity</span></h2><button type="button" class="icon-button" data-close-dialog aria-label="Close">×</button></header>
@@ -99,6 +110,6 @@
 </section>
 
 {% if !runtimes.is_empty() %}
-<dialog id="agent-new" class="modal">{% call agent_form(new_agent(), false, runtimes.as_slice(), profiles.as_slice(), ws.as_str(), user.csrf.as_str(), "/agents".to_string(), "new") %}{% endcall %}</dialog>
+<dialog id="agent-new" class="modal">{% call agent_form(new_agent(), false, runtimes.as_slice(), profiles.as_slice(), subscriptions.as_slice(), ws.as_str(), user.csrf.as_str(), "/agents".to_string(), "new") %}{% endcall %}</dialog>
 {% endif %}
 {% endblock %}

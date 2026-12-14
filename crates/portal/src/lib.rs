@@ -12,6 +12,7 @@ pub mod profiles;
 pub mod providers;
 pub mod secrets;
 pub mod session;
+pub mod subscriptions;
 pub mod terminal;
 pub mod usage;
 
@@ -117,6 +118,7 @@ pub fn router(portal: Portal) -> Router {
         .route("/static/portal.css", get(css))
         .merge(machines::routes())
         .merge(secrets::routes())
+        .merge(subscriptions::routes())
         .merge(profiles::routes())
         .merge(agents::routes())
         .merge(admin::routes())

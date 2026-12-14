@@ -82,11 +82,46 @@
       });
   }
 
+  // Subscriptions belong to one CLI: the "new agent" form offers only those of the picked CLI.
+  function filterSubscriptions(form) {
+    var rt = form.querySelector('select[name=runtime_id]');
+    var sub = form.querySelector('select[data-subscription]');
+    if (!rt || !sub) return;
+    var opt = rt.options[rt.selectedIndex];
+    var provider = opt ? opt.getAttribute('data-provider') : '';
+    Array.prototype.forEach.call(sub.options, function (o) {
+      var h = o.getAttribute('data-harness');
+      var hide = !!h && h !== provider;
+      o.hidden = hide;
+      o.disabled = hide;
+      if (hide && o.selected) sub.value = '';
+    });
+  }
+
   document.addEventListener('change', function (e) {
     if (!e.target.matches || !e.target.matches('select[name=runtime_id]')) return;
     var form = e.target.closest('form');
     var box = form && form.querySelector('[data-models]');
     if (box) loadModels(box);
+    if (form) { filterSubscriptions(form); checkCollisions(form); }
+  });
+
+  // New subscription: the CLI decides which variables the form starts with.
+  document.addEventListener('change', function (e) {
+    if (!e.target.matches || !e.target.matches('select[data-harness-select]')) return;
+    var form = e.target.closest('form');
+    var opt = e.target.options[e.target.selectedIndex];
+    var hint = form.querySelector('[data-harness-hint]');
+    if (hint) hint.textContent = opt.textContent + ': ' + (opt.getAttribute('data-hint') || '');
+    var ed = form.querySelector('[data-kv]');
+    if (!ed) return;
+    var area = ed.querySelector('textarea');
+    if (ed.dataset.mode === 'rows') kvSync(ed);
+    // only replace what the user has not filled in yet
+    var untouched = kvParse(area.value).every(function (kv) { return kv[1] === ''; });
+    if (!untouched) return;
+    area.value = opt.getAttribute('data-template') || '';
+    if (ed.dataset.mode === 'rows') kvShowRows(ed);
   });
 
   document.addEventListener('submit', function (e) {
@@ -100,8 +135,13 @@
   function checkCollisions(form) {
     var seen = {};
     var clashes = [];
-    form.querySelectorAll('input[data-vars]').forEach(function (box) {
-      if (!box.checked) return;
+    var picked = [];
+    form.querySelectorAll('select[data-subscription]').forEach(function (sel) {
+      var o = sel.options[sel.selectedIndex];
+      if (o && o.hasAttribute('data-harness')) picked.push(o);
+    });
+    form.querySelectorAll('input[data-vars]').forEach(function (box) { if (box.checked) picked.push(box); });
+    picked.forEach(function (box) {
       var vars = {};
       try { vars = JSON.parse(box.getAttribute('data-vars') || '{}'); } catch (err) { vars = {}; }
       var profile = box.getAttribute('data-profile') || box.value;
@@ -119,14 +159,14 @@
     if (out) {
       out.hidden = clashes.length === 0;
       out.textContent = clashes.length
-        ? 'These profiles set the same variable to different values: ' + clashes.join(', ') + '. Pick only one of them.'
+        ? 'These set the same variable to different values: ' + clashes.join(', ') + '. Pick only one of them.'
         : '';
     }
     if (submit) submit.disabled = clashes.length > 0;
   }
 
   document.addEventListener('change', function (e) {
-    if (e.target.matches('input[data-vars]')) checkCollisions(e.target.form);
+    if (e.target.matches('input[data-vars], select[data-subscription]')) checkCollisions(e.target.form);
   });
 
 
@@ -222,7 +262,8 @@
   function init() {
     document.querySelectorAll('[data-kv]').forEach(kvInit);
     document.querySelectorAll('form').forEach(function (f) {
-      if (f.querySelector('input[data-vars]')) checkCollisions(f);
+      if (f.querySelector('select[data-subscription]')) filterSubscriptions(f);
+      if (f.querySelector('input[data-vars], select[data-subscription]')) checkCollisions(f);
     });
     document.querySelectorAll('dialog[data-open-on-load]').forEach(function (d) { openDialog(d.id); });
   }

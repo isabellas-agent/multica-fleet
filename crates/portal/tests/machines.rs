@@ -429,6 +429,87 @@ async fn agent_profiles() {
 }
 
 #[tokio::test]
+async fn subscriptions() {
+    let k = kube(vec![common::machine("web", "Online", false, &[])]).await;
+    let s = alice();
+    let (st, _, body) = call(app(&k.uri()), get("/subscriptions", &s)).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    // one CLI per subscription; a new Claude Code subscription starts with its token variable
+    assert!(
+        body.contains(r#"<option value="claude" data-template="CLAUDE_CODE_OAUTH_TOKEN=""#),
+        "{body}"
+    );
+    assert!(
+        body.contains(">CLAUDE_CODE_OAUTH_TOKEN=</textarea>"),
+        "{body}"
+    );
+    // the login terminals moved here from the machine page
+    assert!(
+        body.contains(r#"action="/subscriptions/login""#)
+            && body.contains(r#"<option value="web">"#)
+    );
+
+    let (st, _, body) = call(
+        app(&k.uri()),
+        post(
+            "/subscriptions",
+            &s,
+            "name=max&harness=claude&vars=CLAUDE_CODE_OAUTH_TOKEN%3Dghp_nope",
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.contains("not a Claude token") && body.contains("data-open-on-load"));
+    assert!(
+        body.contains("CLAUDE_CODE_OAUTH_TOKEN=ghp_nope</textarea>"),
+        "typed text is kept"
+    );
+    assert!(common::applied(&k).await.is_empty());
+
+    let (st, loc, _) = call(
+        app(&k.uri()),
+        post(
+            "/subscriptions",
+            &s,
+            "name=max&harness=claude&description=Max&vars=CLAUDE_CODE_OAUTH_TOKEN%3Dsk-ant-oat01-abcdef0123456789%20abc",
+        ),
+    )
+    .await;
+    assert_eq!(
+        (st, loc.as_deref()),
+        (StatusCode::SEE_OTHER, Some("/subscriptions"))
+    );
+    let applied = common::applied(&k).await;
+    let (p, secret) = &applied[0];
+    assert!(p.ends_with("/secrets/envp-alice-1"), "{p}");
+    let max = decode(&secret["data"]["sub_max.json"]);
+    assert_eq!(max["harness"], json!("claude"));
+    assert_eq!(
+        max["vars"]["CLAUDE_CODE_OAUTH_TOKEN"],
+        json!("sk-ant-oat01-abcdef0123456789abc")
+    );
+
+    let (st, loc, _) = call(
+        app(&k.uri()),
+        get("/subscriptions/login?machine=web&login=claude", &s),
+    )
+    .await;
+    assert_eq!(
+        (st, loc.as_deref()),
+        (
+            StatusCode::SEE_OTHER,
+            Some("/machines/web/terminal?mode=login&login=claude")
+        )
+    );
+    let (st, _, _) = call(
+        app(&k.uri()),
+        get("/subscriptions/login?machine=web&login=bash", &s),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn profiles_page_is_read_only() {
     let k = kube(vec![common::machine("web", "Online", false, &[])]).await;
     let s = alice();

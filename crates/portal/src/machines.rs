@@ -872,7 +872,6 @@ struct DetailPage {
     notice: Option<String>,
     error: Option<String>,
     shell: bool,
-    logins: Vec<String>,
     online: bool,
 }
 
@@ -972,7 +971,6 @@ async fn detail_page(
     page(DetailPage {
         csrf: Some(user.csrf.clone()),
         shell: crate::terminal::shell_allowed(a, &user, &st.0.config),
-        logins: crate::terminal::login_names(&st.0.config),
         user,
         row: row(m, &profiles, &st.0.config),
         profile: profiles

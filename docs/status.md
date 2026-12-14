@@ -21,7 +21,8 @@ design plan. The step-by-step history is in the git log.
 | fleet-agent | done | Token auth, daemon status, drain, disk usage, PTY terminal, file upload |
 | Portal auth | done | OIDC code flow + PKCE + nonce, verified ID token, encrypted session cookie, CSRF, CSP, admin gate |
 | Portal machines | done | List/live SSE, create/edit dialog (name + machine profile), pause/resume, delete, detail page with running tasks and runtimes, upload, disk, terminal, kept volumes, readable quota errors |
-| Portal agents | done | List with live activity, create/edit dialog with agent profiles and live collision check, activity dialog, model picker from the CLI's real model list (Multica model-discovery API → daemon → CLI) |
+| Subscriptions | done | One CLI + credential variables per subscription (`sub_<name>` entries in the profiles Secret), at most one per agent, filtered by the agent's CLI; login terminals start here |
+| Portal agents | done | List with live activity, create/edit dialog (CLI fixed after creation) with subscription, agent profiles and live collision check, activity dialog, model picker from the CLI's real model list (Multica model-discovery API → daemon → CLI) |
 | Portal profiles | done | Read-only declarative `MachineProfile`s with validity and usage |
 | Portal agent profiles | done | Plain variables (values visible, key/value or text editor), visible MCP servers, audit |
 | Admin page | done | Accounts/limits/shell, all machines, capacity per node, profiles, MCP servers |

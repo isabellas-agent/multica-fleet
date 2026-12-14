@@ -5,7 +5,7 @@ Per-user [Multica](https://github.com/multica-ai/multica) machines on Kubernetes
 One Multica *machine* is one permanently running pod: the stock `multica daemon` with the agent CLIs
 (Claude Code, Codex, OpenCode 2, Pi, Oh My Pi), a rootful Docker engine and Nix inside a Kata VM, plus
 `fleet-agent` for terminal, health and disk. Users get their own machines and manage them in a web
-portal (OIDC login, their own Multica key): create/edit/pause/delete, agent profiles (variables, tokens/API keys,
+portal (OIDC login, their own Multica key): create/edit/pause/delete, subscriptions (CLI logins), agent profiles (variables, tokens/API keys,
 MCP servers), agents with live activity, terminal. Machine profiles (image, VM, Docker, CLIs, parallel tasks,
 resources, placement) and MCP servers are declarative Kubernetes resources maintained by the admins. multica-fleet never speaks the daemon protocol — it manages pods, volumes,
 logins and settings.
@@ -47,7 +47,8 @@ resources). An **agent profile** (portal page "Agent profiles"; `AGENT_ENV_PROFI
 inside the image) is a user's named set of variables — tokens and API keys included — plus MCP servers
 picked from the `McpServer`s they may see. An agent uses none, one or several agent profiles; their
 variables and MCP servers are merged per task, and two profiles setting one variable to different
-values are refused (the portal shows the collision and does not save).
+values are refused (the portal shows the collision and does not save). A **subscription** (page "Subscriptions") is the login of one agent CLI —
+e.g. a Claude Code token (`CLAUDE_CODE_OAUTH_TOKEN`); an agent uses at most one, of its own CLI.
 
 Machine phases: `Pending`, `Starting`, `Online`, `UpdatePending`, `Draining`, `Restarting`, `Paused`,
 `Failed` — see `kubectl get machines -A` and `status.conditions`.

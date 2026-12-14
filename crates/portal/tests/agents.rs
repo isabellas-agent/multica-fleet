@@ -89,7 +89,9 @@ async fn kube() -> MockServer {
             "data": {
                 "gitea.json": enc(json!({"description": "Gitea", "vars": {"X": "1"}, "mcpServers": ["gitea"]})),
                 "other.json": enc(json!({"vars": {"X": "2"}})),
-                "docs.json": enc(json!({"vars": {"Y": "y"}}))
+                "docs.json": enc(json!({"vars": {"Y": "y"}})),
+                "sub_max.json": enc(json!({"harness": "claude", "description": "Max plan", "vars": {"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-secret"}})),
+                "sub_cx.json": enc(json!({"harness": "codex", "vars": {"OPENAI_API_KEY": "k"}}))
             }
         })))
         .with_priority(1)
@@ -170,6 +172,16 @@ async fn multica() -> MockServer {
         .and(body_partial_json(json!({"name": "Rev", "runtime_id": "rt-1", "custom_env": {"AGENT_ENV_PROFILE": "docs,gitea"}})))
         .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": "ag-3", "workspace_id": "ws-1", "name": "Rev", "runtime_id": "rt-1"})))
         .mount(&m).await;
+    Mock::given(method("POST"))
+        .and(path("/api/agents"))
+        .and(body_partial_json(
+            json!({"name": "Sub", "custom_env": {"AGENT_ENV_PROFILE": "sub_max,docs"}}),
+        ))
+        .respond_with(ResponseTemplate::new(201).set_body_json(
+            json!({"id": "ag-4", "workspace_id": "ws-1", "name": "Sub", "runtime_id": "rt-1"}),
+        ))
+        .mount(&m)
+        .await;
     Mock::given(method("PUT"))
         .and(path("/api/agents/ag-1"))
         .respond_with(ResponseTemplate::new(200).set_body_json(
@@ -241,6 +253,21 @@ async fn agents_on_own_machines() {
         "{body}"
     );
     assert!(!body.contains(r#":&#34;1&#34;"#));
+    // subscriptions: a select, never their values; an edit form only offers the agent's CLI's
+    assert!(
+        body.contains("data-subscription") && body.contains(r#"value="max" data-harness="claude""#)
+    );
+    assert!(!body.contains("sk-ant-oat01-secret"));
+    let edit = &body[body.find(r#"id="agent-edit-ag-1""#).unwrap()..];
+    let edit = &edit[..edit.find("</dialog>").unwrap()];
+    assert!(
+        edit.contains(r#"value="max""#) && !edit.contains(r#"value="cx""#),
+        "{edit}"
+    );
+    assert!(
+        !edit.contains(r#"name="runtime_id""#),
+        "the CLI is fixed: {edit}"
+    );
     // the page does not wait for model discovery: each form loads its dropdown when it opens
     // (and again when its CLI changes); until then the current model stays selected
     assert!(
@@ -342,13 +369,34 @@ async fn agents_on_own_machines() {
     )
     .await;
     assert!(loc.unwrap().contains("error="));
-    // edit: no profile picked → env without AGENT_ENV_PROFILE
+    // subscriptions: only one of the agent's CLI; it goes first in the chain
+    let (_, loc, _) = call(
+        app(&k.uri(), &m.uri()),
+        post(
+            "/agents",
+            &s,
+            "ws=ws-1&name=Sub&runtime_id=rt-1&subscription=cx",
+        ),
+    )
+    .await;
+    assert!(loc.unwrap().contains("Codex"));
+    let (_, loc, _) = call(
+        app(&k.uri(), &m.uri()),
+        post(
+            "/agents",
+            &s,
+            "ws=ws-1&name=Sub&runtime_id=rt-1&subscription=max&profile%3Adocs=on",
+        ),
+    )
+    .await;
+    assert_eq!(loc.as_deref(), Some("/agents?ws=ws-1"));
+    // edit: no profile picked → env without AGENT_ENV_PROFILE; the runtime is not changed
     let (_, loc, _) = call(
         app(&k.uri(), &m.uri()),
         post(
             "/agents/ag-1",
             &s,
-            "ws=ws-1&name=Coder+2&runtime_id=rt-1&model=opus",
+            "ws=ws-1&name=Coder+2&runtime_id=rt-9&model=opus",
         ),
     )
     .await;
@@ -374,8 +422,19 @@ async fn agents_on_own_machines() {
             "POST /api/runtimes/rt-1/models",
             "POST /api/runtimes/rt-1/models",
             "POST /api/agents",
+            "POST /api/agents",
             "PUT /api/agents/ag-1",
             "PUT /api/agents/ag-1/env",
         ]
     );
+    let put = m
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| r.method.as_str() == "PUT" && r.url.path() == "/api/agents/ag-1")
+        .unwrap();
+    let put: serde_json::Value = serde_json::from_slice(&put.body).unwrap();
+    assert!(put.get("runtime_id").is_none(), "{put}");
+    assert_eq!(put["model"], "opus");
 }

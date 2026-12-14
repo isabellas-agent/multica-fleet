@@ -285,6 +285,17 @@ fn csrf_check(user: &Session, token: &str) -> Result<(), AppError> {
     }
 }
 
+/// Prefix of the entries that hold subscriptions (`crate::subscriptions`) in the same Secret. Agent
+/// profile names cannot contain `_`, so the two never collide.
+pub const SUBSCRIPTION_PREFIX: &str = "sub_";
+
+/// `true` for a stored agent profile, `false` for a subscription entry.
+pub fn is_profile(name: &str) -> bool {
+    !name.starts_with(SUBSCRIPTION_PREFIX)
+}
+
+/// Everything stored in the account's agent profiles Secret: agent profiles and subscriptions
+/// (`sub_<name>`). Save it back whole with [`save_profiles`].
 pub async fn load_profiles(st: &AppState, acc: &str) -> Result<BTreeMap<String, Value>, AppError> {
     let s = api_(st)
         .get_opt(&env_profiles_secret_name(acc))
@@ -293,7 +304,7 @@ pub async fn load_profiles(st: &AppState, acc: &str) -> Result<BTreeMap<String, 
     Ok(profiles_of(s.as_ref()))
 }
 
-async fn save_profiles(
+pub(crate) async fn save_profiles(
     st: &AppState,
     acc: &str,
     profiles: &BTreeMap<String, Value>,
@@ -405,6 +416,7 @@ async fn render(
     let profiles = load_profiles(st, &acc)
         .await?
         .iter()
+        .filter(|(n, _)| is_profile(n))
         .map(|(n, p)| view(n, p, &mcp))
         .collect();
     Ok((
@@ -542,7 +554,7 @@ async fn profile_delete(
     };
     let acc = a.name_any();
     let mut profiles = load_profiles(&st, &acc).await?;
-    if profiles.remove(&name).is_some() {
+    if valid_name(&name) && profiles.remove(&name).is_some() {
         save_profiles(&st, &acc, &profiles).await?;
         st.0.audit
             .record(crate::audit::Audit::event(

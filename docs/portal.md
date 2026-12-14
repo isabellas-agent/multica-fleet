@@ -9,12 +9,13 @@ the browser never talks to Kubernetes, and no page needs inline JavaScript or st
 | Page | Path | Who | What |
 |---|---|---|---|
 | Machines | `/` | user | list with live phase (SSE), create/edit (name + machine profile) in a dialog, pause/resume, delete, kept volumes |
-| Machine detail | `/machines/{name}` | user | state, "Running now" (the machine's active tasks), Multica runtimes, disk meters, machine profile facts, file upload, terminal |
-| Terminal | `/machines/{name}/terminal` | user (shell: per account/admin setting; login: allow-list) | xterm.js over a WebSocket proxied to `fleet-agent` |
-| Agents | `/agents` | user | list of agents with what each is doing right now; create/edit in a dialog (runtime, model, agent profiles with live collision check); activity dialog (current task + its latest steps) |
+| Machine detail | `/machines/{name}` | user | state, "Running now" (the machine's active tasks), Multica runtimes, disk meters, machine profile facts, file upload, "Open shell" (only if shells are enabled for the user; CLI logins are on Subscriptions) |
+| Terminal | `/machines/{name}/terminal` | user (shell: per account/admin setting; login: allow-list, opened from Subscriptions) | xterm.js over a WebSocket proxied to `fleet-agent` |
+| Agents | `/agents` | user | list of agents with what each is doing right now; create/edit in a dialog (CLI/runtime only at creation, subscription of that CLI, model, agent profiles with live collision check); activity dialog (current task + its latest steps) |
 | Usage | `/usage` | user | usage windows of the configured provider plugins (see below) |
 | Machine profiles | `/profiles` | user | read-only list of the admin-managed `MachineProfile`s, validity, "used by", example YAML |
 | Agent profiles | `/agent-profiles` | user | named sets of environment variables (values shown and editable: key/value rows or one `KEY=value` text box, switchable) and MCP servers visible to the user's groups |
+| Subscriptions | `/subscriptions` | user | CLI logins: one subscription = one CLI (harness) + its credential variables, e.g. `CLAUDE_CODE_OAUTH_TOKEN`; "Open login terminal" runs a CLI's login command on a running machine |
 | Account | `/account` | user | Multica key onboarding/replace, retention settings |
 | Audit log | `/audit` | admin | the whole audit log with filters (action, who) |
 | Admin | `/admin` | admin | all accounts (limits, shell), all machines (pause/delete), machine profiles, MCP servers (read-only, with an example), capacity per node |
@@ -55,6 +56,30 @@ Variables are ordinary environment variables: the edit dialog shows their values
 row per variable (name, value, remove) and switches to a single text box with one `KEY=value` per
 line (`#` comments allowed there); without JavaScript only the text box is shown. The web UI shows
 no example credentials or example manifests (those are in `operations.md`).
+
+## Subscriptions
+
+A subscription is the login of one agent CLI: a name, a type (the harness: Claude Code, Codex,
+OpenCode, Pi, Oh My Pi — the Multica runtime `provider`; fixed once created) and environment
+variables. For Claude Code it is simply `CLAUDE_CODE_OAUTH_TOKEN` (the long-lived token `claude
+setup-token` prints; the portal removes line-wrap whitespace and checks the `sk-ant-` form). Other
+CLIs get their API key variable (`OPENAI_API_KEY`, `OPENCODE_API_KEY`, `ANTHROPIC_API_KEY`, …); a new
+subscription's form starts with the variables of its CLI.
+
+An agent uses at most one subscription, and only one of its own CLI: the Agents dialog lists only
+those, and the server refuses another. Because the credential is an environment variable applied per
+task, several subscriptions of one CLI run side by side on one machine, each isolated to its agents.
+An agent without a subscription uses the CLI's own login on the machine (e.g. `codex login` done in a
+login terminal, stored in that machine's home).
+
+Storage: entries `sub_<name>.json` = `{description, harness, vars}` in the same Secret as the agent
+profiles (`envp-<account>`; profile names cannot contain `_`). Machines read them like profiles: the
+agent's chain is `AGENT_ENV_PROFILE=sub_<name>,<profiles…>`, so the machine image needs nothing
+special, and a subscription and a profile setting one variable differently are refused like two
+profiles.
+
+The page also opens login terminals: pick a running machine and a CLI from `FLEET_LOGIN_COMMANDS`
+(`claude` runs `claude setup-token`); the machine page only offers a shell.
 
 ## Agent activity
 
@@ -126,7 +151,7 @@ detail). Events go to the log (target `audit`) and, if `FLEET_PORTAL_AUDIT_DIR` 
 `FLEET_RETENTION_AUDIT_LOG` (default `90d`) are pruned when the day changes.
 
 Actions: `login`, `account.create`, `account.key.replace`, `machine.create/update/pause/resume/delete/upload`,
-`volume.delete`, `terminal.open/close`, `agent-profile.save/delete`, `agent.create/update`, `admin.account`, `admin.machine.pause/resume/delete`.
+`volume.delete`, `terminal.open/close`, `agent-profile.save/delete`, `subscription.save/delete`, `agent.create/update`, `admin.account`, `admin.machine.pause/resume/delete`.
 
 The audit log has its own page (`/audit`, admins) with filters for action and actor and the newest
 500 events; the Admin page links to it instead of duplicating the table.

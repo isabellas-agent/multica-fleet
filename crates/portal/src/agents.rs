@@ -2,10 +2,13 @@
 //! straight through the Multica API with the user's key; nothing is stored in Kubernetes.
 //!
 //! - The page is a list; creating and editing happen in dialogs.
-//! - An agent uses none, one or several agent profiles: `AGENT_ENV_PROFILE=a,b` in its custom env
-//!   (the machine image applies them in order). Two picked profiles must not set one variable to
-//!   different values: the browser shows such a collision at once (keyed fingerprints of the
-//!   values, never the values) and the server refuses to save it.
+//! - An agent uses at most one subscription of its CLI (`crate::subscriptions`) and none, one or
+//!   several agent profiles: `AGENT_ENV_PROFILE=sub_<subscription>,a,b` in its custom env (the
+//!   machine image applies them in order). Two of them must not set one variable to different
+//!   values: the browser shows such a collision at once (keyed fingerprints of the values) and
+//!   the server refuses to save it.
+//! - The CLI (runtime) is picked when the agent is created and never changes; subscription,
+//!   model, profiles, name and description can be edited.
 //! - Each agent shows what it is doing (its latest run from Multica); "Activity" opens the live
 //!   transcript of that run.
 //! - The page renders without waiting for model discovery (a round trip through every machine's
@@ -56,7 +59,39 @@ pub fn split_profiles(v: &str) -> Vec<String> {
     out
 }
 
-/// Variables two or more of the picked profiles set to different values: `VAR (a ≠ b)`.
+/// How an entry of the chain is shown: `subscription max` or the profile name.
+pub fn entry_label(name: &str) -> String {
+    match name.strip_prefix(crate::secrets::SUBSCRIPTION_PREFIX) {
+        Some(s) => format!("subscription {s}"),
+        None => name.to_string(),
+    }
+}
+
+/// The `AGENT_ENV_PROFILE` chain of an agent: its subscription first, then its profiles.
+pub fn chain(subscription: &str, profiles: &[String]) -> Vec<String> {
+    let mut out = vec![];
+    if !subscription.is_empty() {
+        out.push(crate::subscriptions::entry_name(subscription));
+    }
+    out.extend(profiles.iter().cloned());
+    out
+}
+
+/// Splits a chain into (subscription, profiles).
+pub fn split_chain(entries: Vec<String>) -> (String, Vec<String>) {
+    let mut sub = String::new();
+    let mut profiles = vec![];
+    for e in entries {
+        match e.strip_prefix(crate::secrets::SUBSCRIPTION_PREFIX) {
+            Some(s) if sub.is_empty() => sub = s.to_string(),
+            Some(_) => {}
+            None => profiles.push(e),
+        }
+    }
+    (sub, profiles)
+}
+
+/// Variables two or more of the picked entries set to different values: `VAR (a ≠ b)`.
 pub fn collisions(picked: &[String], profiles: &BTreeMap<String, Value>) -> Vec<String> {
     let mut seen: BTreeMap<String, (String, String)> = BTreeMap::new();
     let mut out = vec![];
@@ -66,7 +101,11 @@ pub fn collisions(picked: &[String], profiles: &BTreeMap<String, Value>) -> Vec<
         };
         for (k, v) in crate::secrets::vars_of(p) {
             match seen.get(&k) {
-                Some((value, first)) if *value != v => out.push(format!("{k} ({first} ≠ {name})")),
+                Some((value, first)) if *value != v => out.push(format!(
+                    "{k} ({} ≠ {})",
+                    entry_label(first),
+                    entry_label(name)
+                )),
                 Some(_) => {}
                 None => {
                     seen.insert(k, (v, name.clone()));
@@ -166,6 +205,10 @@ pub struct AgentRow {
     pub provider: String,
     pub model: String,
     pub description: String,
+    /// Its subscription (empty: the machine's own login of the CLI).
+    pub subscription: String,
+    /// The subscription no longer exists.
+    pub subscription_missing: bool,
     /// Picked agent profiles, in order.
     pub profiles: Vec<String>,
     /// Picked profiles that no longer exist.
@@ -177,6 +220,40 @@ impl AgentRow {
     pub fn uses(&self, profile: &str) -> bool {
         self.profiles.iter().any(|p| p == profile)
     }
+}
+
+/// A subscription as the agent forms offer it.
+pub struct SubscriptionOption {
+    pub name: String,
+    pub harness: String,
+    pub description: String,
+    /// `subscription <name>` (for the collision message).
+    pub label: String,
+    pub fingerprints: String,
+}
+
+fn fingerprints(vars: &BTreeMap<String, String>, key: &[u8]) -> String {
+    let fp: BTreeMap<&String, String> = vars
+        .iter()
+        .map(|(k, v)| (k, api::fingerprint(key, v)))
+        .collect();
+    serde_json::to_string(&fp).unwrap_or_else(|_| "{}".into())
+}
+
+pub fn subscription_options(
+    stored: &BTreeMap<String, Value>,
+    key: &[u8],
+) -> Vec<SubscriptionOption> {
+    crate::subscriptions::subscriptions_of(stored)
+        .into_iter()
+        .map(|s| SubscriptionOption {
+            label: entry_label(&crate::subscriptions::entry_name(&s.name)),
+            fingerprints: fingerprints(&s.vars, key),
+            name: s.name,
+            harness: s.harness,
+            description: s.description,
+        })
+        .collect()
 }
 
 /// An agent profile as the agent forms offer it.
@@ -191,13 +268,10 @@ pub struct ProfileOption {
 pub fn profile_options(profiles: &BTreeMap<String, Value>, key: &[u8]) -> Vec<ProfileOption> {
     profiles
         .iter()
+        .filter(|(name, _)| crate::secrets::is_profile(name))
         .map(|(name, p)| {
             let vars = crate::secrets::vars_of(p);
             let mcp = crate::secrets::mcp_of(p);
-            let fp: BTreeMap<&String, String> = vars
-                .iter()
-                .map(|(k, v)| (k, api::fingerprint(key, v)))
-                .collect();
             let mut parts = vec![];
             if !vars.is_empty() {
                 parts.push(format!("{} variable(s)", vars.len()));
@@ -209,7 +283,7 @@ pub fn profile_options(profiles: &BTreeMap<String, Value>, key: &[u8]) -> Vec<Pr
                 name: name.clone(),
                 description: p["description"].as_str().unwrap_or_default().into(),
                 summary: parts.join(" · "),
-                fingerprints: serde_json::to_string(&fp).unwrap_or_else(|_| "{}".into()),
+                fingerprints: fingerprints(&vars, key),
             }
         })
         .collect()
@@ -227,6 +301,8 @@ impl AgentsPage {
             provider: String::new(),
             model: String::new(),
             description: String::new(),
+            subscription: String::new(),
+            subscription_missing: false,
             profiles: vec![],
             missing_profiles: vec![],
             activity: Activity::default(),
@@ -244,6 +320,7 @@ struct AgentsPage {
     runtimes: Vec<RuntimeRow>,
     agents: Vec<AgentRow>,
     profiles: Vec<ProfileOption>,
+    subscriptions: Vec<SubscriptionOption>,
     error: Option<String>,
 }
 
@@ -457,11 +534,12 @@ async fn list(
     let now = time::OffsetDateTime::now_utc();
     let mut agents: Vec<AgentRow> = vec![];
     for (ag, (env, tasks)) in own.into_iter().zip(details) {
-        let profiles = env
-            .as_ref()
-            .and_then(|e| e.get(PROFILE_VAR))
-            .map(|v| split_profiles(v))
-            .unwrap_or_default();
+        let (subscription, profiles) = split_chain(
+            env.as_ref()
+                .and_then(|e| e.get(PROFILE_VAR))
+                .map(|v| split_profiles(v))
+                .unwrap_or_default(),
+        );
         let activity = match &tasks {
             Ok(t) => activity_of(t.first(), now),
             Err(e) => Activity {
@@ -477,6 +555,9 @@ async fn list(
                 .filter(|p| !stored.contains_key(*p))
                 .cloned()
                 .collect(),
+            subscription_missing: !subscription.is_empty()
+                && !stored.contains_key(&crate::subscriptions::entry_name(&subscription)),
+            subscription,
             profiles,
             activity,
             runtime: rt
@@ -495,6 +576,7 @@ async fn list(
     Ok(page(AgentsPage {
         csrf: Some(user.csrf.clone()),
         profiles: profile_options(&stored, user.csrf.as_bytes()),
+        subscriptions: subscription_options(&stored, user.csrf.as_bytes()),
         user,
         workspaces: workspaces
             .iter()
@@ -522,7 +604,11 @@ struct AgentForm {
     csrf: String,
     ws: String,
     name: String,
+    /// Only read on create: the CLI of an agent never changes.
+    #[serde(default)]
     runtime_id: String,
+    #[serde(default)]
+    subscription: String,
     #[serde(default)]
     model: String,
     #[serde(default)]
@@ -539,6 +625,7 @@ impl AgentForm {
     fn picked(&self, stored: &BTreeMap<String, Value>) -> Vec<String> {
         stored
             .keys()
+            .filter(|n| crate::secrets::is_profile(n))
             .filter(|n| self.extra.contains_key(&format!("profile:{n}")))
             .cloned()
             .collect()
@@ -572,23 +659,57 @@ fn urlencode(s: &str) -> String {
         .collect()
 }
 
-/// Checks the picked profiles: none may clash with another.
-async fn picked_profiles(
-    st: &AppState,
-    a: &Account,
-    f: &AgentForm,
-) -> Result<Result<Vec<String>, String>, AppError> {
-    let stored = crate::secrets::load_profiles(st, &a.name_any()).await?;
-    let picked = f.picked(&stored);
-    let clash = collisions(&picked, &stored);
-    Ok(if clash.is_empty() {
-        Ok(picked)
+/// The agent's chain (subscription, then profiles), checked: the subscription must exist and be
+/// for the agent's CLI (`provider`), and no two entries may clash.
+pub fn checked_chain(
+    stored: &BTreeMap<String, Value>,
+    subscription: &str,
+    picked: &[String],
+    provider: &str,
+) -> Result<Vec<String>, String> {
+    let subscription = subscription.trim();
+    if !subscription.is_empty() {
+        let found = crate::subscriptions::subscriptions_of(stored)
+            .into_iter()
+            .find(|s| s.name == subscription);
+        match found {
+            None => return Err(format!("Subscription {subscription} does not exist.")),
+            Some(s) if s.harness != provider => {
+                return Err(format!(
+                    "Subscription {subscription} is for {}, not for this agent's CLI ({}).",
+                    s.harness_label(),
+                    crate::subscriptions::harness_label(provider)
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    let chain = chain(subscription, picked);
+    let clash = collisions(&chain, stored);
+    if clash.is_empty() {
+        Ok(chain)
     } else {
         Err(format!(
-            "Not saved: these agent profiles set the same variable to different values: {}.",
+            "Not saved: these set the same variable to different values: {}.",
             clash.join(", ")
         ))
-    })
+    }
+}
+
+/// Provider (CLI) of a runtime of the workspace.
+async fn provider_of(
+    c: &Client,
+    server: &str,
+    ws: &str,
+    runtime: &str,
+) -> Result<String, AppError> {
+    Ok(c.my_runtimes(ws)
+        .await
+        .map_err(|e| multica_err(server, e))?
+        .into_iter()
+        .find(|r| r.id == runtime)
+        .map(|r| r.provider)
+        .unwrap_or_default())
 }
 
 async fn create(
@@ -607,14 +728,17 @@ async fn create(
     if !fleet_runtimes(&st, &a).await?.contains_key(&f.runtime_id) {
         return Ok(back(&f.ws, Some("Pick a runtime of one of your machines.")));
     }
-    let picked = match picked_profiles(&st, &a, &f).await? {
+    let server = st.0.config.multica_server_url.clone();
+    let c = client(&st, &a).await?;
+    let stored = crate::secrets::load_profiles(&st, &a.name_any()).await?;
+    let provider = provider_of(&c, &server, &f.ws, &f.runtime_id).await?;
+    let chain = match checked_chain(&stored, &f.subscription, &f.picked(&stored), &provider) {
         Ok(p) => p,
         Err(e) => return Ok(back(&f.ws, Some(&e))),
     };
-    let c = client(&st, &a).await?;
     let mut env = BTreeMap::new();
-    if !picked.is_empty() {
-        env.insert(PROFILE_VAR.to_string(), picked.join(","));
+    if !chain.is_empty() {
+        env.insert(PROFILE_VAR.to_string(), chain.join(","));
     }
     let new = NewAgent {
         name: f.name.trim().into(),
@@ -637,10 +761,7 @@ async fn create(
                 .await;
             Ok(back(&f.ws, None))
         }
-        Err(e) => Ok(back(
-            &f.ws,
-            Some(&multica_err(&st.0.config.multica_server_url, e).1),
-        )),
+        Err(e) => Ok(back(&f.ws, Some(&multica_err(&server, e).1))),
     }
 }
 
@@ -668,19 +789,18 @@ async fn update(
     let Some(current) = current.filter(|ag| fleet.contains_key(&ag.runtime_id)) else {
         return Ok(back(&f.ws, Some("No such agent on your machines.")));
     };
-    if !fleet.contains_key(&f.runtime_id) {
-        return Ok(back(&f.ws, Some("Pick a runtime of one of your machines.")));
-    }
     if f.name.trim().is_empty() {
         return Ok(back(&f.ws, Some("Name the agent.")));
     }
-    let picked = match picked_profiles(&st, &a, &f).await? {
+    // the CLI (runtime) is fixed at creation; subscription, model and profiles may change
+    let stored = crate::secrets::load_profiles(&st, &a.name_any()).await?;
+    let provider = provider_of(&c, &server, &f.ws, &current.runtime_id).await?;
+    let picked = match checked_chain(&stored, &f.subscription, &f.picked(&stored), &provider) {
         Ok(p) => p,
         Err(e) => return Ok(back(&f.ws, Some(&e))),
     };
     let patch = json!({
         "name": f.name.trim(),
-        "runtime_id": f.runtime_id,
         "model": f.model.trim(),
         "description": f.description.trim(),
     });
@@ -970,6 +1090,61 @@ mod tests {
     fn urls_and_profile_lists() {
         assert_eq!(urlencode("a b&c"), "a%20b%26c");
         assert_eq!(split_profiles(" a, b,,a ,c"), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn subscription_chain() {
+        let stored = BTreeMap::from([
+            (
+                "sub_max".to_string(),
+                json!({"harness": "claude", "vars": {"CLAUDE_CODE_OAUTH_TOKEN": "t1"}}),
+            ),
+            (
+                "sub_team".to_string(),
+                json!({"harness": "codex", "vars": {"OPENAI_API_KEY": "k"}}),
+            ),
+            (
+                "gh".to_string(),
+                json!({"vars": {"CLAUDE_CODE_OAUTH_TOKEN": "t2", "GH_TOKEN": "g"}}),
+            ),
+            ("docs".to_string(), json!({"vars": {"X": "1"}})),
+        ]);
+        assert_eq!(
+            checked_chain(&stored, "max", &["docs".into()], "claude").unwrap(),
+            ["sub_max", "docs"]
+        );
+        assert_eq!(
+            checked_chain(&stored, "", &["gh".into()], "codex").unwrap(),
+            ["gh"]
+        );
+        assert!(
+            checked_chain(&stored, "team", &[], "claude")
+                .unwrap_err()
+                .contains("is for Codex")
+        );
+        assert!(
+            checked_chain(&stored, "nope", &[], "claude")
+                .unwrap_err()
+                .contains("does not exist")
+        );
+        let clash = checked_chain(&stored, "max", &["gh".into()], "claude").unwrap_err();
+        assert!(
+            clash.contains("CLAUDE_CODE_OAUTH_TOKEN (subscription max ≠ gh)"),
+            "{clash}"
+        );
+        assert_eq!(
+            split_chain(split_profiles("sub_max,docs,sub_other,gh")),
+            (
+                "max".to_string(),
+                vec!["docs".to_string(), "gh".to_string()]
+            )
+        );
+        // profiles and subscriptions are offered separately
+        assert_eq!(profile_options(&stored, b"k").len(), 2);
+        let subs = subscription_options(&stored, b"k");
+        assert_eq!(subs.len(), 2);
+        assert_eq!(subs[0].label, "subscription max");
+        assert!(!subs[0].fingerprints.contains("t1"));
     }
 
     #[test]
