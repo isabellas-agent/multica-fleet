@@ -330,7 +330,6 @@ pub struct MachineForm {
     pub csrf: String,
     #[serde(default)]
     pub name: String,
-    pub display_name: String,
     pub profile: String,
 }
 
@@ -339,7 +338,6 @@ impl MachineForm {
         Self {
             csrf: String::new(),
             name: m.name_any(),
-            display_name: m.spec.display_name.clone(),
             profile: m.spec.profile.clone(),
         }
     }
@@ -359,22 +357,21 @@ pub fn valid_quantity(q: &str) -> bool {
     api::config::parse_quantity(q).is_some()
 }
 
-/// Checks the form and builds the spec. `current` keeps fields this form does not edit (paused).
-/// `profiles` = names the user may pick.
+/// Checks the form and builds the spec. `current` keeps fields this form does not edit (paused,
+/// display name). A new machine's display name — its runtime name in Multica — is its name: one
+/// field for both. `profiles` = names the user may pick.
 pub fn spec_from_form(
     f: &MachineForm,
     current: Option<&MachineSpec>,
     profiles: &[String],
 ) -> Result<MachineSpec, String> {
-    let display_name = f.display_name.trim();
-    if display_name.is_empty() || display_name.len() > 64 {
-        return Err("Display name: 1–64 characters.".into());
-    }
     if !profiles.iter().any(|p| p == f.profile.trim()) {
         return Err("Pick one of the listed machine profiles.".into());
     }
     let mut spec = current.cloned().unwrap_or_default();
-    spec.display_name = display_name.to_string();
+    if current.is_none() || spec.display_name.is_empty() {
+        spec.display_name = f.name.trim().to_string();
+    }
     spec.profile = f.profile.trim().to_string();
     Ok(spec)
 }
@@ -762,7 +759,6 @@ mod tests {
         MachineForm {
             csrf: "x".into(),
             name: "web".into(),
-            display_name: " Web box ".into(),
             profile: "default".into(),
         }
     }
@@ -788,8 +784,17 @@ mod tests {
             paused: true,
             ..Default::default()
         };
+        let s = spec_from_form(&form(), None, &p).unwrap();
+        assert_eq!(
+            s.display_name, "web",
+            "a new machine's runtime name is its name"
+        );
+        let cur = MachineSpec {
+            display_name: "Web box".into(),
+            ..cur
+        };
         let s = spec_from_form(&form(), Some(&cur), &p).unwrap();
-        assert_eq!(s.display_name, "Web box");
+        assert_eq!(s.display_name, "Web box", "kept when editing");
         assert_eq!(s.profile, "default");
         assert!(s.paused);
         let err = |f: MachineForm| spec_from_form(&f, None, &p).unwrap_err();
@@ -799,13 +804,6 @@ mod tests {
                 ..form()
             })
             .contains("profile")
-        );
-        assert!(
-            err(MachineForm {
-                display_name: " ".into(),
-                ..form()
-            })
-            .contains("Display")
         );
     }
 

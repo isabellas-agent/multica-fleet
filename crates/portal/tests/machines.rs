@@ -105,7 +105,7 @@ fn post(uri: &str, s: &Session, form: &str) -> Request<Body> {
         .unwrap()
 }
 
-const FORM: &str = "display_name=Web&profile=default";
+const FORM: &str = "profile=default";
 
 #[tokio::test]
 async fn list_shows_rows_and_actions() {
@@ -170,7 +170,7 @@ async fn create_validates_and_applies() {
     // everything else comes from the profile
     assert_eq!(
         m["spec"],
-        json!({"displayName": "Web", "profile": "default", "paused": false})
+        json!({"displayName": "dev", "profile": "default", "paused": false})
     );
 
     // bad CSRF
@@ -211,7 +211,7 @@ async fn edit_and_actions() {
     let s = alice();
     let (st, _, body) = call(app(&k.uri()), get("/machines/web/edit", &s)).await;
     assert_eq!(st, StatusCode::OK);
-    assert!(body.contains(r#"value="web box""#));
+    assert!(body.contains("Name: <code>web</code>") && !body.contains(r#"name="display_name""#));
     assert_eq!(
         call(app(&k.uri()), get("/machines/nope/edit", &s)).await.0,
         StatusCode::NOT_FOUND

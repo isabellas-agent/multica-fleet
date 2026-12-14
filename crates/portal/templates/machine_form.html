@@ -17,13 +17,12 @@
   <section class="card">
     <div class="card-body form-grid">
       {% if !editing %}
-      <label>Name <small>lowercase, used in Kubernetes; cannot be changed</small>
-        <input name="name" value="{{ form.name }}" required maxlength="30" pattern="[a-z]([a-z0-9-]*[a-z0-9])?" placeholder="devbox">
+      <label class="full">Name <small>lowercase letters, digits and -; also the runtime name in Multica; cannot be changed</small>
+        <input name="name" value="{{ form.name }}" required maxlength="30" pattern="[a-z]([a-z0-9-]*[a-z0-9])?">
       </label>
+      {% else %}
+      <p class="full">Name: <code>{{ form.name }}</code> <small class="hint">(also its runtime name in Multica; cannot be changed)</small></p>
       {% endif %}
-      <label>Display name <small>runtime name in Multica</small>
-        <input name="display_name" value="{{ form.display_name }}" required maxlength="64">
-      </label>
     </div>
   </section>
   <section class="card">
