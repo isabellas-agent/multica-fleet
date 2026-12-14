@@ -79,6 +79,8 @@ pub struct NewAccount<'a> {
     pub subject: &'a str,
     pub email: &'a str,
     pub multica_user_id: &'a str,
+    /// OIDC groups of the current login.
+    pub groups: &'a [String],
 }
 
 fn labels(n: &NewAccount) -> BTreeMap<String, String> {
@@ -99,6 +101,7 @@ pub fn desired_account(n: &NewAccount) -> Account {
                 issuer: n.issuer.into(),
                 subject: n.subject.into(),
                 email: (!n.email.is_empty()).then(|| n.email.to_string()),
+                groups: n.groups.to_vec(),
             },
             multica: MulticaLink {
                 user_id: n.multica_user_id.into(),
@@ -133,6 +136,36 @@ pub fn key_secret(n: &NewAccount, key: &str) -> Secret {
 
 fn ssa() -> PatchParams {
     PatchParams::apply(MANAGER).force()
+}
+
+/// Records the login's groups on its account (server-side apply of the portal's fields, built
+/// from the account itself), when they changed. The controller resolves the account's MCP
+/// servers with them.
+pub async fn sync_groups(
+    client: &kube::Client,
+    account: &Account,
+    groups: &[String],
+) -> Result<bool, kube::Error> {
+    let mut sorted = groups.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    if account.spec.owner.groups == sorted {
+        return Ok(false);
+    }
+    let name = account.name_any();
+    let o = &account.spec.owner;
+    let n = NewAccount {
+        name: &name,
+        issuer: &o.issuer,
+        subject: &o.subject,
+        email: o.email.as_deref().unwrap_or_default(),
+        multica_user_id: &account.spec.multica.user_id,
+        groups: &sorted,
+    };
+    Api::<Account>::all(client.clone())
+        .patch(&name, &ssa(), &Patch::Apply(&desired_account(&n)))
+        .await?;
+    Ok(true)
 }
 
 /// The account of a login identity, if any.
@@ -230,11 +263,13 @@ mod tests {
             subject: "s1",
             email: "a@x",
             multica_user_id: "u-1",
+            groups: &["dev".to_string()],
         };
         let a = desired_account(&n);
         assert_eq!(a.spec.multica.key_secret_ref.name, "key-alice-abc123");
         assert_eq!(a.spec.multica.key_secret_ref.namespace, "fleet-system");
         assert!(a.spec.limits.is_none() && a.spec.shell.is_none());
+        assert_eq!(a.spec.owner.groups, ["dev"]);
         let l = a.metadata.labels.as_ref().unwrap();
         assert_eq!(l[OWNER_LABEL], owner_hash("https://id", "s1"));
         assert_eq!(l[MULTICA_USER_LABEL], "u-1");

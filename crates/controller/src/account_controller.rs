@@ -11,7 +11,7 @@ use k8s_openapi::api::networking::v1::NetworkPolicy;
 use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams};
 use kube::runtime::controller::{Action, Controller};
 use kube::runtime::finalizer::{Event, finalizer};
-use kube::runtime::watcher;
+use kube::runtime::{WatchStreamExt, watcher};
 use kube::{Resource, ResourceExt};
 use serde_json::json;
 use tracing::{info, warn};
@@ -30,8 +30,9 @@ pub enum Error {
     Finalizer(#[source] Box<kube::runtime::finalizer::Error<Error>>),
 }
 
-/// Tokens and env profiles the portal keeps in `fleet-system`: copied into the account namespace;
-/// copies whose source is gone are deleted.
+/// Agent profiles (and legacy token sets) the portal keeps in `fleet-system`: copied into the
+/// account namespace, with the profiles' MCP servers resolved from the `McpServer`s in
+/// `fleet-system`; copies whose source is gone are deleted.
 async fn sync_copies(account: &Account, ctx: &Ctx, ns: &str) -> Result<(), Error> {
     let name = account.name_any();
     let sources = Api::<Secret>::namespaced(ctx.client.clone(), SYSTEM_NAMESPACE)
@@ -42,7 +43,11 @@ async fn sync_copies(account: &Account, ctx: &Ctx, ns: &str) -> Result<(), Error
         )))
         .await?
         .items;
-    let wanted = copies(account, &sources);
+    let servers = Api::<api::McpServer>::namespaced(ctx.client.clone(), SYSTEM_NAMESPACE)
+        .list(&ListParams::default())
+        .await?
+        .items;
+    let wanted = copies(account, &sources, &servers);
     let target = Api::<Secret>::namespaced(ctx.client.clone(), ns);
     for s in &wanted {
         target
@@ -80,6 +85,15 @@ pub async fn run(ctx: Arc<Ctx>) {
                     .get(api::ACCOUNT_LABEL)
                     .map(|a| kube::runtime::reflector::ObjectRef::<Account>::new(a))
             },
+        )
+        // an admin changed an MCP server: every account's agent profiles are resolved again
+        .reconcile_all_on(
+            watcher(
+                Api::<api::McpServer>::namespaced(client.clone(), SYSTEM_NAMESPACE),
+                watcher::Config::default(),
+            )
+            .touched_objects()
+            .filter_map(|r| async move { r.ok().map(|_| ()) }),
         )
         // collapse the burst after creation (finalizer, status, owned objects, quota status)
         .with_config(crate::controller_config())

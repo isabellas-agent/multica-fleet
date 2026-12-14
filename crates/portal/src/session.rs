@@ -25,6 +25,9 @@ pub struct Session {
     pub email: String,
     pub name: String,
     pub admin: bool,
+    /// OIDC groups of the login (decide which MCP servers the user may pick).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<String>,
     pub csrf: String,
     /// Unix seconds.
     pub expires: u64,
@@ -89,6 +92,7 @@ impl Session {
             email: email.into(),
             name: name.into(),
             admin,
+            groups: vec![],
             csrf: random_token(),
             expires: now() + ttl.as_secs(),
         }

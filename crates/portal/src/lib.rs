@@ -318,6 +318,7 @@ async fn account_key(
         subject: &user.subject,
         email: &user.email,
         multica_user_id: &me.id,
+        groups: &user.groups,
     };
     account::save(&p.kube, &new, key)
         .await
@@ -473,7 +474,20 @@ async fn auth_callback(
     match st.0.oidc.finish(p, pending, code).await {
         Ok(who) => {
             tracing::info!(provider = %id, subject = %who.subject, admin = who.admin, "login");
-            let s = Session::new(&id, &who.subject, &who.email, &who.name, who.admin, cfg.ttl);
+            let mut s = Session::new(&id, &who.subject, &who.email, &who.name, who.admin, cfg.ttl);
+            s.groups = who.groups.clone();
+            s.groups.sort();
+            s.groups.dedup();
+            // keep the account's groups current: they decide its MCP servers
+            match st.0.account_of(&s).await {
+                Ok(Some(a)) => {
+                    if let Err(e) = account::sync_groups(&st.0.kube, &a, &s.groups).await {
+                        tracing::warn!(error = %e, "recording the login's groups failed");
+                    }
+                }
+                Ok(None) => {}
+                Err(_) => tracing::warn!("account lookup at login failed"),
+            }
             st.0.audit
                 .record(audit::Audit::event(
                     &s,

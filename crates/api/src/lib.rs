@@ -6,12 +6,14 @@ pub mod account;
 pub mod common;
 pub mod config;
 pub mod machine;
+pub mod mcp;
 pub mod profile;
 
 pub use account::{Account, AccountSpec, AccountStatus};
 pub use common::*;
 pub use config::Config;
 pub use machine::{Machine, MachinePhase, MachineSpec, MachineStatus};
+pub use mcp::{McpServer, McpServerSpec};
 pub use profile::{MachineProfile, MachineProfileSpec, SandboxMode};
 
 use kube::CustomResourceExt;
@@ -21,11 +23,16 @@ pub const KNOWN_CLIS: [&str; 5] = ["claude", "codex", "opencode", "pi", "omp"];
 
 /// All CRDs as one multi-document YAML (used by `crdgen` and the Helm chart).
 pub fn crds_yaml() -> String {
-    [Account::crd(), Machine::crd(), MachineProfile::crd()]
-        .iter()
-        .map(|crd| serde_yaml::to_string(crd).expect("CRD serializes"))
-        .collect::<Vec<_>>()
-        .join("---\n")
+    [
+        Account::crd(),
+        Machine::crd(),
+        MachineProfile::crd(),
+        McpServer::crd(),
+    ]
+    .iter()
+    .map(|crd| serde_yaml::to_string(crd).expect("CRD serializes"))
+    .collect::<Vec<_>>()
+    .join("---\n")
 }
 
 #[cfg(test)]
@@ -43,6 +50,12 @@ mod tests {
         assert_eq!(Machine::crd().spec.scope, "Namespaced");
         assert_eq!(MachineProfile::crd().spec.scope, "Namespaced");
         assert_eq!(MachineProfile::crd().spec.names.plural, "machineprofiles");
+        let mcp = McpServer::crd();
+        assert_eq!(mcp.spec.names.plural, "mcpservers");
+        assert_eq!(
+            (mcp.spec.group.as_str(), mcp.spec.scope.as_str()),
+            (GROUP, "Namespaced")
+        );
         for crd in [Account::crd(), Machine::crd(), MachineProfile::crd()] {
             assert_eq!(crd.spec.group, GROUP);
             assert_eq!(crd.spec.versions[0].name, VERSION);
@@ -58,9 +71,9 @@ mod tests {
     }
 
     #[test]
-    fn crds_yaml_has_three_documents() {
+    fn crds_yaml_has_four_documents() {
         let docs = crds_yaml();
-        assert_eq!(docs.matches("kind: CustomResourceDefinition").count(), 3);
+        assert_eq!(docs.matches("kind: CustomResourceDefinition").count(), 4);
     }
 
     // The examples from the plan (main.typ, Custom resources) must parse.

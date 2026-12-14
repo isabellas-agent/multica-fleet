@@ -45,6 +45,10 @@ pub struct Owner {
     pub subject: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
+    /// OIDC groups at the last login (written by the portal); decide which `McpServer`s the
+    /// account's agent profiles may use.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<String>,
 }
 
 /// Link to the user's Multica identity.

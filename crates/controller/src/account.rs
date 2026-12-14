@@ -251,6 +251,7 @@ mod copy_tests {
                 src("alice", true, Some("Bad_Name")),
                 src("alice", true, Some("gh-token")),
             ],
+            &[],
         );
         let names: Vec<_> = c.iter().map(|s| s.metadata.name.clone().unwrap()).collect();
         assert_eq!(names, ["gh-token", "env-profiles"]);
@@ -260,6 +261,31 @@ mod copy_tests {
             "true"
         );
         assert_eq!(c[0].data.as_ref().unwrap()["K"].0, b"v");
+    }
+
+    #[test]
+    fn agent_profiles_get_their_mcp_servers() {
+        let servers = [
+            api::McpServer::new(
+                "gitea",
+                serde_yaml::from_str("command: gitea-mcp\ngroups: [dev]").unwrap(),
+            ),
+            api::McpServer::new("docs", serde_yaml::from_str("url: https://d").unwrap()),
+        ];
+        let doc = br#"{"description":"","vars":{"T":"x"},"mcpServers":["gitea","docs"]}"#;
+        let data = BTreeMap::from([
+            ("p.json".to_string(), ByteString(doc.to_vec())),
+            ("junk.json".to_string(), ByteString(b"{oops".to_vec())),
+        ]);
+        let out = resolve_profiles(Some(&data), &servers, &["dev".into()]);
+        assert_eq!(out.len(), 1);
+        let p: serde_json::Value = serde_json::from_slice(&out["p.json"].0).unwrap();
+        assert_eq!(p["mcp"]["gitea"]["command"], "gitea-mcp");
+        assert_eq!(p["mcp"]["docs"]["url"], "https://d");
+        assert!(p.get("mcpServers").is_none());
+        let out = resolve_profiles(Some(&data), &servers, &[]);
+        let p: serde_json::Value = serde_json::from_slice(&out["p.json"].0).unwrap();
+        assert!(p["mcp"].get("gitea").is_none());
     }
 }
 
@@ -352,9 +378,27 @@ fn reserved(name: &str) -> bool {
     name == KEY_SECRET || name.ends_with("-fleet-agent")
 }
 
-/// Copies of the account's Secrets in `fleet-system` marked with [`api::COPY_LABEL`] (tokens, env
-/// profiles), named by [`api::COPY_AS_ANNOTATION`]. Invalid or reserved names are skipped.
-pub fn copies(account: &Account, sources: &[Secret]) -> Vec<Secret> {
+/// The agent profiles Secret as machines read it: every `<profile>.json` with its MCP server names
+/// resolved from the `McpServer`s the account may use ([`api::mcp::resolve_profile`]).
+pub fn resolve_profiles(
+    data: Option<&BTreeMap<String, ByteString>>,
+    servers: &[api::McpServer],
+    groups: &[String],
+) -> BTreeMap<String, ByteString> {
+    data.into_iter()
+        .flatten()
+        .filter_map(|(k, v)| {
+            let doc: serde_json::Value = serde_json::from_slice(&v.0).ok()?;
+            let out = api::mcp::resolve_profile(&doc, servers, groups);
+            Some((k.clone(), ByteString(out.to_string().into_bytes())))
+        })
+        .collect()
+}
+
+/// Copies of the account's Secrets in `fleet-system` marked with [`api::COPY_LABEL`] (agent
+/// profiles, legacy token sets), named by [`api::COPY_AS_ANNOTATION`]. Invalid or reserved names
+/// are skipped. The agent profiles get their MCP servers resolved ([`resolve_profiles`]).
+pub fn copies(account: &Account, sources: &[Secret], servers: &[api::McpServer]) -> Vec<Secret> {
     let acc = account.metadata.name.clone().unwrap_or_default();
     let mut out: Vec<Secret> = vec![];
     for src in sources {
@@ -390,10 +434,19 @@ pub fn copies(account: &Account, sources: &[Secret]) -> Vec<Secret> {
         meta.labels
             .get_or_insert_with(Default::default)
             .insert(api::COPIED_LABEL.into(), "true".into());
+        let data = if target == api::ENV_PROFILES_SECRET {
+            Some(resolve_profiles(
+                src.data.as_ref(),
+                servers,
+                &account.spec.owner.groups,
+            ))
+        } else {
+            src.data.clone()
+        };
         out.push(Secret {
             metadata: meta,
             type_: Some("Opaque".into()),
-            data: src.data.clone(),
+            data,
             ..Default::default()
         });
     }
