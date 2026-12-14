@@ -1,0 +1,2 @@
+<datalist id="models-{{ list }}">{% for m in models %}<option value="{{ m.id }}" label="{{ m.label }}{% if m.default %} (default){% endif %}"></option>{% endfor %}</datalist>
+{% if !hint.is_empty() %}<small class="hint error">{{ hint }}</small>{% else %}<small class="hint">{{ models.len() }} model(s) offered by the CLI</small>{% endif %}

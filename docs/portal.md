@@ -72,8 +72,12 @@ heartbeat; the daemon runs the CLI's own discovery (Claude Code's `list_models`,
 `pi --list-models`, Codex, …) and reports the catalog back. Nothing is hardcoded and no
 configuration is needed; the server caches the catalog per runtime.
 
-The page renders the result as an `<input list=…>` with a `<datalist>` per agent (and one union
-list for the "new agent" form, where the runtime is picked in the same form). It stays a free-text
+The discovery is a round trip through the machine's daemon (up to a few seconds), so the agents
+page never waits for it: each form's `<datalist>` is fetched from `GET /agents/models` the first time
+its dialog opens (one list per agent's runtime, a union over all runtimes for the "new agent" form,
+where the runtime is picked in the same form). The page itself only runs the cheap lookups, in
+parallel: key + workspaces, machines and profiles, then runtimes and agents, then each agent's env
+and latest task. It stays a free-text
 field on purpose: empty = the CLI's default, and an id that is not listed can still be typed. A
 runtime that is offline, has no model selection (`supported: false`) or whose discovery failed
 shows the reason next to the field instead of a picker; the rest of the page still works.

@@ -7,6 +7,7 @@
     var d = document.getElementById(id);
     if (d && typeof d.showModal === 'function' && !d.open) {
       d.showModal();
+      loadOnce(d);
       var first = d.querySelector('input:not([type=hidden]), select, textarea');
       if (first) first.focus();
     }
@@ -48,6 +49,24 @@
         .then(function () { setTimeout(tick, 5000); });
     };
     tick();
+  }
+
+  // Parts of a dialog with data-load-once="<url>" (the model list of an agent form) are fetched
+  // the first time the dialog opens, so the page itself never waits for them.
+  function loadOnce(d) {
+    d.querySelectorAll('[data-load-once]').forEach(function (el) {
+      if (el.dataset.loaded === '1') return;
+      el.dataset.loaded = '1';
+      fetch(el.getAttribute('data-load-once'), { credentials: 'same-origin', headers: { 'Accept': 'text/html' } })
+        .then(function (r) { return r.ok ? r.text() : Promise.reject(new Error('HTTP ' + r.status)); })
+        .then(function (html) { el.innerHTML = html; })
+        .catch(function (err) {
+          el.dataset.loaded = '';
+          var hint = el.querySelector('small') || el.appendChild(document.createElement('small'));
+          hint.className = 'hint error';
+          hint.textContent = 'Model list unavailable: ' + err.message;
+        });
+    });
   }
 
   document.addEventListener('submit', function (e) {

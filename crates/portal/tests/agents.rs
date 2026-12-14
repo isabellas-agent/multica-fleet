@@ -241,13 +241,50 @@ async fn agents_on_own_machines() {
         "{body}"
     );
     assert!(!body.contains(r#":&#34;1&#34;"#));
-    // the model picker lists what the CLI reported, not a hardcoded catalogue
+    // the page does not wait for model discovery: each form loads its list when it opens
     assert!(body.contains(r#"list="models-ag-1""#), "{body}");
+    assert!(body.contains(r#"list="models-new""#), "{body}");
+    assert!(
+        body.contains("data-load-once=\"/agents/models?ws=ws-1&runtime=rt-1&list=ag-1\""),
+        "{body}"
+    );
+    let discovered = |reqs: Vec<wiremock::Request>| {
+        reqs.iter()
+            .filter(|r| r.url.path().ends_with("/models"))
+            .count()
+    };
+    assert_eq!(discovered(m.received_requests().await.unwrap()), 0);
+    // the model picker lists what the CLI reported, not a hardcoded catalogue
+    let models = |q: &str| {
+        Request::get(format!("/agents/models?{q}"))
+            .header(header::COOKIE, cookie(&s))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let (st, _, body) = call(
+        app(&k.uri(), &m.uri()),
+        models("ws=ws-1&runtime=rt-1&list=ag-1"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(body.contains(r#"<datalist id="models-ag-1">"#), "{body}");
     assert!(
         body.contains(r#"<option value="claude-opus-5-5" label="Claude Opus 5.5 (default)">"#),
         "{body}"
     );
-    assert!(body.contains(r#"list="models-new""#), "{body}");
+    // another daemon's runtime, or a list id that is not an id: refused
+    let (st, _, _) = call(
+        app(&k.uri(), &m.uri()),
+        models("ws=ws-1&runtime=rt-9&list=x"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _, _) = call(
+        app(&k.uri(), &m.uri()),
+        models("ws=ws-1&runtime=rt-1&list=%22x"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
 
     // the activity dialog's content: escaped transcript of the latest run
     let get = Request::get("/agents/ag-1/activity?ws=ws-1")

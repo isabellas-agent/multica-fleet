@@ -8,6 +8,8 @@
 //!   values, never the values) and the server refuses to save it.
 //! - Each agent shows what it is doing (its latest run from Multica); "Activity" opens the live
 //!   transcript of that run.
+//! - The page renders without waiting for model discovery (a round trip through every machine's
+//!   daemon); a form's model list is loaded when its dialog opens (`/agents/models`).
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
@@ -36,6 +38,7 @@ pub fn routes() -> Router<AppState> {
         .route("/agents", get(list).post(create))
         .route("/agents/{id}", post(update))
         .route("/agents/{id}/activity", get(activity))
+        .route("/agents/models", get(models))
 }
 
 /// Env var that selects the agent profiles of an agent's tasks (comma separated, in order).
@@ -167,10 +170,6 @@ pub struct AgentRow {
     /// Picked profiles that no longer exist.
     pub missing_profiles: Vec<String>,
     pub activity: Activity,
-    /// Models of the agent's runtime (discovered through Multica).
-    pub models: Vec<ModelEntry>,
-    pub models_supported: bool,
-    pub models_error: String,
 }
 
 impl AgentRow {
@@ -230,9 +229,6 @@ impl AgentsPage {
             profiles: vec![],
             missing_profiles: vec![],
             activity: Activity::default(),
-            models: vec![],
-            models_supported: false,
-            models_error: String::new(),
         }
     }
 }
@@ -247,10 +243,6 @@ struct AgentsPage {
     runtimes: Vec<RuntimeRow>,
     agents: Vec<AgentRow>,
     profiles: Vec<ProfileOption>,
-    /// Union over all runtimes, for the "new agent" form (the runtime is picked in the same form).
-    model_options: Vec<ModelEntry>,
-    /// Why the picker has no models (empty when it has some).
-    models_hint: String,
     error: Option<String>,
 }
 
@@ -417,9 +409,20 @@ async fn list(
         Ok(a) => a,
         Err(r) => return Ok(r),
     };
-    let c = client(&st, &a).await?;
     let server = st.0.config.multica_server_url.clone();
-    let workspaces = c.workspaces().await.map_err(|e| multica_err(&server, e))?;
+    // independent lookups in parallel: the Multica key + workspaces, the machines, the profiles
+    let name = a.name_any();
+    let (workspaces, machines, stored) = tokio::join!(
+        async {
+            let c = client(&st, &a).await?;
+            let w = c.workspaces().await.map_err(|e| multica_err(&server, e))?;
+            Ok::<_, AppError>((c, w))
+        },
+        fleet_runtimes(&st, &a),
+        crate::secrets::load_profiles(&st, &name),
+    );
+    let (c, workspaces) = workspaces?;
+    let (machines, stored) = (machines?, stored?);
     let Some(ws) =
         q.ws.filter(|w| workspaces.iter().any(|x| &x.id == w))
             .or_else(|| workspaces.first().map(|w| w.id.clone()))
@@ -429,31 +432,13 @@ async fn list(
             "You are not a member of any Multica workspace.".into(),
         ));
     };
-    let machines = fleet_runtimes(&st, &a).await?;
-    let runtimes: Vec<_> = c
-        .my_runtimes(&ws)
-        .await
+    let (runtimes, all_agents) = tokio::join!(c.my_runtimes(&ws), c.agents(&ws));
+    let runtimes: Vec<_> = runtimes
         .map_err(|e| multica_err(&server, e))?
         .into_iter()
         .filter(|r| machines.contains_key(&r.id))
         .collect();
-    // Ask every online runtime's daemon for the CLI's model list (in parallel, cached by Multica).
-    let discoveries = join_all(
-        runtimes
-            .iter()
-            .map(|r| discover_models(&c, &ws, &r.id, r.status == "online")),
-    )
-    .await;
-    let disc: HashMap<String, ModelDiscovery> = runtimes
-        .iter()
-        .zip(discoveries)
-        .map(|(r, d)| (r.id.clone(), d))
-        .collect();
-    let stored = crate::secrets::load_profiles(&st, &a.name_any()).await?;
-
-    let own: Vec<_> = c
-        .agents(&ws)
-        .await
+    let own: Vec<_> = all_agents
         .map_err(|e| multica_err(&server, e))?
         .into_iter()
         .filter(|ag| machines.contains_key(&ag.runtime_id)) // only agents on this account's machines
@@ -485,7 +470,6 @@ async fn list(
             },
         };
         let rt = runtimes.iter().find(|r| r.id == ag.runtime_id);
-        let d = disc.get(&ag.runtime_id).cloned().unwrap_or_default();
         agents.push(AgentRow {
             missing_profiles: profiles
                 .iter()
@@ -494,9 +478,6 @@ async fn list(
                 .collect(),
             profiles,
             activity,
-            models: d.models,
-            models_supported: d.supported,
-            models_error: d.error,
             runtime: rt
                 .map(|r| r.custom_name.clone().unwrap_or_else(|| r.name.clone()))
                 .unwrap_or_default(),
@@ -510,20 +491,6 @@ async fn list(
         });
     }
     agents.sort_by_key(|a| a.name.to_lowercase());
-    let all_lists: Vec<&[ModelEntry]> = disc
-        .values()
-        .filter(|d| d.supported)
-        .map(|d| d.models.as_slice())
-        .collect();
-    let model_options = union_models(&all_lists);
-    let models_hint = if model_options.is_empty() {
-        disc.values()
-            .find(|d| !d.error.is_empty())
-            .map(|d| format!("Model list unavailable: {}", d.error))
-            .unwrap_or_default()
-    } else {
-        String::new()
-    };
     Ok(page(AgentsPage {
         csrf: Some(user.csrf.clone()),
         profiles: profile_options(&stored, user.csrf.as_bytes()),
@@ -544,8 +511,6 @@ async fn list(
             .collect(),
         ws,
         agents,
-        model_options,
-        models_hint,
         error: q.error,
     })?
     .into_response())
@@ -903,6 +868,91 @@ async fn activity(
         },
     };
     Ok(Html(partial.render()?).into_response())
+}
+
+#[derive(Deserialize)]
+struct ModelsQuery {
+    ws: String,
+    /// The agent's runtime; empty = every runtime (the "new agent" form).
+    #[serde(default)]
+    runtime: String,
+    /// Form id the `<datalist id="models-…">` belongs to.
+    list: String,
+}
+
+#[derive(Template)]
+#[template(path = "_agent_models.html")]
+struct ModelsPartial {
+    list: String,
+    models: Vec<ModelEntry>,
+    hint: String,
+}
+
+/// The model list of a form, loaded when its dialog opens: asks the runtime's CLI (through
+/// Multica and the machine's daemon) which models it offers. Never blocks the page itself.
+async fn models(
+    State(st): State<AppState>,
+    User(user): User,
+    Query(q): Query<ModelsQuery>,
+) -> Result<Response, AppError> {
+    if q.list.is_empty()
+        || !q
+            .list
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+    {
+        return Err(AppError(StatusCode::BAD_REQUEST, "bad list id".into()));
+    }
+    let a = match account(&st, &user).await? {
+        Ok(a) => a,
+        Err(r) => return Ok(r),
+    };
+    let server = st.0.config.multica_server_url.clone();
+    let (c, fleet) = tokio::join!(client(&st, &a), fleet_runtimes(&st, &a));
+    let (c, fleet) = (c?, fleet?);
+    if !q.runtime.is_empty() && !fleet.contains_key(&q.runtime) {
+        return Err(AppError(
+            StatusCode::NOT_FOUND,
+            "No such runtime on your machines.".into(),
+        ));
+    }
+    let runtimes: Vec<_> = c
+        .my_runtimes(&q.ws)
+        .await
+        .map_err(|e| multica_err(&server, e))?
+        .into_iter()
+        .filter(|r| fleet.contains_key(&r.id) && (q.runtime.is_empty() || r.id == q.runtime))
+        .collect();
+    let found = join_all(
+        runtimes
+            .iter()
+            .map(|r| discover_models(&c, &q.ws, &r.id, r.status == "online")),
+    )
+    .await;
+    let lists: Vec<&[ModelEntry]> = found
+        .iter()
+        .filter(|d| d.supported)
+        .map(|d| d.models.as_slice())
+        .collect();
+    let models = union_models(&lists);
+    let hint = if !models.is_empty() {
+        String::new()
+    } else if let Some(d) = found.iter().find(|d| !d.error.is_empty()) {
+        format!("Model list unavailable: {}", d.error)
+    } else if runtimes.is_empty() {
+        "Model list unavailable: no runtime".into()
+    } else {
+        "This CLI has no model selection; leave it empty.".into()
+    };
+    Ok(Html(
+        ModelsPartial {
+            list: q.list,
+            models,
+            hint,
+        }
+        .render()?,
+    )
+    .into_response())
 }
 
 #[cfg(test)]
