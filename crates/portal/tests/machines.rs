@@ -367,15 +367,9 @@ async fn agent_profiles() {
     assert_eq!(st, StatusCode::OK, "{body}");
     assert!(body.contains(r#"name="mcp:docs""#), "{body}");
     assert!(!body.contains(r#"name="mcp:gitea""#));
-    // the old token set is offered for moving; its value is never shown
-    assert!(body.contains("/agent-profiles/import/github") && body.contains("GH_TOKEN"));
-    assert!(!body.contains("dA=="));
-    // the old pages redirect
-    let (st, loc, _) = call(app(&k.uri()), get("/tokens", &s)).await;
-    assert_eq!(
-        (st, loc.as_deref()),
-        (StatusCode::SEE_OTHER, Some("/agent-profiles"))
-    );
+    // no Claude token form and no old token sets any more; variables use the key/value editor
+    assert!(!body.contains("claude-token") && !body.contains("/agent-profiles/import/"));
+    assert!(body.contains("data-kv"));
 
     // reserved variables and MCP servers of other groups are refused
     let (st, _, body) = call(
@@ -432,44 +426,6 @@ async fn agent_profiles() {
     )
     .await;
     assert_eq!(st, StatusCode::SEE_OTHER);
-
-    // Claude token: checked, saved into profile "claude"
-    let (st, _, body) = call(
-        app(&k.uri()),
-        post("/agent-profiles/claude-token", &s, "token=ghp_nope"),
-    )
-    .await;
-    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(body.contains("not a Claude token"));
-    let (st, _, body) = call(
-        app(&k.uri()),
-        post(
-            "/agent-profiles/claude-token",
-            &s,
-            "token=sk-ant-oat01-abcdef0123456789%0Aabc",
-        ),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK, "{body}");
-    assert!(body.contains("saved in agent profile"));
-    let applied = common::applied(&k).await;
-    let claude = decode(&applied.last().unwrap().1["data"]["claude.json"]);
-    assert_eq!(
-        claude["vars"]["CLAUDE_CODE_OAUTH_TOKEN"],
-        json!("sk-ant-oat01-abcdef0123456789abc")
-    );
-
-    // moving the old token set: profile written, token set deleted
-    let (st, _, _) = call(app(&k.uri()), post("/agent-profiles/import/github", &s, "")).await;
-    assert_eq!(st, StatusCode::SEE_OTHER);
-    let applied = common::applied(&k).await;
-    let n = applied.len();
-    let github = decode(&applied[n - 2].1["data"]["github.json"]);
-    assert_eq!(github["vars"]["GH_TOKEN"], json!("t"));
-    assert_eq!(
-        applied[n - 1].0,
-        "DELETE /api/v1/namespaces/fleet-system/secrets/tok-alice-1-github"
-    );
 }
 
 #[tokio::test]

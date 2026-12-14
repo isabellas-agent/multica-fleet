@@ -15,7 +15,7 @@ design plan. The step-by-step history is in the git log.
 | Pause / resume | done | StatefulSet replicas 0/1; volumes stay |
 | Deletion | done | Three-step finalizer: drain + delete StatefulSet → wait for pod → delete runtimes in Multica (recorded + by `device_info`); steps that are not done return `Error::CleanupPending` so the finalizer is not removed early (R3) |
 | Storage | done | Controller-owned PVCs (growable), `Retain`/`Delete`, release annotation + automatic expiry of kept volumes, "delete now" in the portal (R4) |
-| Agent profiles | done | One Secret with `<name>.json` (`vars`, `mcpServers`), mounted into every machine; an agent picks none, one or several (`AGENT_ENV_PROFILE=a,b`), merged per task; tokens/API keys live here (token sets are gone, importable) |
+| Agent profiles | done | One Secret with `<name>.json` (`vars`, `mcpServers`), mounted into every machine; an agent picks none, one or several (`AGENT_ENV_PROFILE=a,b`), merged per task; tokens/API keys live here (old token sets are no longer read) |
 | MCP servers | done | Declarative `McpServer` in `fleet-system` with OIDC `groups`; the controller resolves profile references; the portal only lists them |
 | Machine image | done | `images/machine` built from public bases; daemon log in the pod output, no misleading login hint (R1/F6); sandbox, Docker, Nix, CLIs |
 | fleet-agent | done | Token auth, daemon status, drain, disk usage, PTY terminal, file upload |
@@ -23,7 +23,7 @@ design plan. The step-by-step history is in the git log.
 | Portal machines | done | List/live SSE, create/edit dialog (name + machine profile), pause/resume, delete, detail page with running tasks and runtimes, upload, disk, terminal, kept volumes, readable quota errors |
 | Portal agents | done | List with live activity, create/edit dialog with agent profiles and live collision check, activity dialog, model picker from the CLI's real model list (Multica model-discovery API → daemon → CLI) |
 | Portal profiles | done | Read-only declarative `MachineProfile`s with validity and usage |
-| Portal agent profiles | done | Write-only values, visible MCP servers, Claude login token, token-set import, audit |
+| Portal agent profiles | done | Plain variables (values visible, key/value or text editor), visible MCP servers, audit |
 | Admin page | done | Accounts/limits/shell, all machines, capacity per node, profiles, MCP servers |
 | Audit log | done | JSONL + log, own admin page with filters, retention, all security-relevant actions |
 | Usage page | done | Ported from the multica-agent-runtime web UI: collectors run on the machine (`agents_info.py`), `fleet-agent` `/v1/usage`, portal renders Claude Code usage + plan limits and OpenCode Go windows |

@@ -69,7 +69,7 @@
       <td>{% if p.docker %}yes{% else %}no{% endif %}</td><td>{{ p.sandbox }}</td>
       <td>{% match p.valid %}{% when Ok with (_v) %}<span class="badge ok">usable</span>{% when Err with (e) %}<span class="badge bad">invalid</span><small class="cell-sub error">{{ e }}</small>{% endmatch %}</td>
       <td>{% if p.used_by.is_empty() %}<span class="hint">–</span>{% else %}used by: {{ p.used_by.join(", ") }}{% endif %}</td></tr>
-    {% else %}<tr><td colspan="7" class="empty">No machine profiles; users need at least one (see <a href="/profiles">Machine profiles</a> for an example).</td></tr>{% endfor %}
+    {% else %}<tr><td colspan="7" class="empty">No machine profiles; users need at least one (see <code>docs/operations.md</code>).</td></tr>{% endfor %}
     </tbody>
   </table>
   </div>
@@ -90,7 +90,6 @@
     </tbody>
   </table>
   </div>
-  <div class="card-body"><details class="profile"><summary class="hint">Example <code>McpServer</code></summary><pre>{{ mcp_example }}</pre></details></div>
 </section>
 
 <section class="card">

@@ -366,3 +366,30 @@ progress.meter.meter-full::-moz-progress-bar { background: var(--bad); }
 }
 .model-picker { display: block; }
 .model-picker select { width: 100%; }
+
+/* key/value editor for environment variables (portal.js builds the rows) */
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.kv-editor { display: grid; gap: .45rem; }
+.kv-head { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
+.kv-label { font-weight: 600; }
+.kv-text { display: grid; gap: .3rem; }
+.kv-rows { display: grid; gap: .4rem; }
+.kv-row { display: grid; grid-template-columns: minmax(8rem, 2fr) minmax(10rem, 3fr) auto; gap: .4rem; align-items: center; }
+.kv-row input { font-family: var(--mono); font-size: .86rem; }
+.kv-row .icon-button { font-size: 1.2rem; }
+.kv-add { justify-self: start; }
+.link-button { background: none; border: 0; box-shadow: none; padding: 0; color: var(--accent); font-weight: 500; cursor: pointer; }
+.link-button:hover { background: none; border: 0; color: var(--accent-hover); text-decoration: underline; }
+
+/* loading: spinner, busy buttons, page progress bar, timeout errors */
+@keyframes spin { to { transform: rotate(360deg); } }
+.spinner { display: inline-block; width: 1em; height: 1em; vertical-align: -.15em; border: 2px solid color-mix(in srgb, currentColor 25%, transparent); border-top-color: currentColor; border-radius: 50%; animation: spin .7s linear infinite; margin-right: .4em; }
+.loading { color: var(--muted); display: flex; align-items: center; gap: .1rem; }
+button.busy { position: relative; color: transparent !important; pointer-events: none; }
+button.busy::after { content: ""; position: absolute; inset: 0; margin: auto; width: 1em; height: 1em; border: 2px solid rgb(255 255 255 / 40%); border-top-color: #fff; border-radius: 50%; animation: spin .7s linear infinite; }
+button.secondary.busy::after { border-color: color-mix(in srgb, var(--text) 25%, transparent); border-top-color: var(--text); }
+@keyframes progress { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+.page-progress { position: fixed; top: 0; left: 0; right: 0; height: 3px; overflow: hidden; z-index: 100; pointer-events: none; }
+.page-progress::before { content: ""; display: block; width: 40%; height: 100%; background: var(--accent); animation: progress 1.1s ease-in-out infinite; }
+.htmx-request .htmx-indicator, .htmx-request.htmx-indicator { opacity: 1; }
+.htmx-indicator { opacity: 0; transition: opacity .2s; }

@@ -129,7 +129,98 @@
     if (e.target.matches('input[data-vars]')) checkCollisions(e.target.form);
   });
 
+
+  // --- environment variable editor --------------------------------------------------------------
+  // [data-kv] wraps a textarea of KEY=value lines (the form value). It is shown as editable
+  // key/value rows; "Edit as text" switches to the textarea and back. The textarea is kept in sync,
+  // so the form posts the same text in both modes (and works without JavaScript).
+  function kvParse(text) {
+    var rows = [];
+    text.split('\n').forEach(function (line) {
+      if (!line.trim() || /^\s*#/.test(line)) return;
+      var i = line.indexOf('=');
+      rows.push(i < 0 ? [line.trim(), ''] : [line.slice(0, i).trim(), line.slice(i + 1).replace(/\r$/, '')]);
+    });
+    return rows;
+  }
+  function kvSync(ed) {
+    var lines = [];
+    ed.querySelectorAll('.kv-row').forEach(function (row) {
+      var k = row.querySelector('[data-k]').value.trim();
+      var v = row.querySelector('[data-v]').value;
+      if (k || v) lines.push(k + '=' + v);
+    });
+    ed.querySelector('textarea').value = lines.join('\n');
+  }
+  function kvRow(ed, k, v) {
+    var row = document.createElement('div');
+    row.className = 'kv-row';
+    var key = document.createElement('input');
+    key.setAttribute('data-k', '');
+    key.placeholder = 'NAME';
+    key.autocomplete = 'off';
+    key.spellcheck = false;
+    key.setAttribute('aria-label', 'Variable name');
+    key.value = k;
+    var val = document.createElement('input');
+    val.setAttribute('data-v', '');
+    val.placeholder = 'value';
+    val.autocomplete = 'off';
+    val.spellcheck = false;
+    val.setAttribute('aria-label', 'Value');
+    val.value = v;
+    var del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'icon-button';
+    del.title = 'Remove';
+    del.setAttribute('aria-label', 'Remove variable');
+    del.textContent = '×';
+    del.addEventListener('click', function () { row.remove(); kvSync(ed); });
+    row.appendChild(key); row.appendChild(val); row.appendChild(del);
+    return row;
+  }
+  function kvShowRows(ed) {
+    var box = ed.querySelector('[data-kv-rows]');
+    box.innerHTML = '';
+    kvParse(ed.querySelector('textarea').value).forEach(function (kv) { box.appendChild(kvRow(ed, kv[0], kv[1])); });
+    box.appendChild(kvRow(ed, '', ''));
+    var add = document.createElement('button');
+    add.type = 'button';
+    add.className = 'secondary kv-add';
+    add.textContent = '+ Add variable';
+    add.addEventListener('click', function () { var r = kvRow(ed, '', ''); box.insertBefore(r, add); r.querySelector('input').focus(); });
+    box.appendChild(add);
+    box.hidden = false;
+    ed.querySelector('.kv-text').hidden = true;
+    ed.querySelector('[data-kv-toggle]').textContent = 'Edit as text';
+    ed.dataset.mode = 'rows';
+  }
+  function kvShowText(ed) {
+    kvSync(ed);
+    ed.querySelector('[data-kv-rows]').hidden = true;
+    ed.querySelector('.kv-text').hidden = false;
+    ed.querySelector('[data-kv-toggle]').textContent = 'Edit as rows';
+    ed.dataset.mode = 'text';
+  }
+  function kvInit(ed) {
+    if (ed.dataset.mode) return;
+    var toggle = ed.querySelector('[data-kv-toggle]');
+    toggle.hidden = false;
+    toggle.addEventListener('click', function () {
+      if (ed.dataset.mode === 'rows') { kvShowText(ed); ed.querySelector('textarea').focus(); }
+      else {
+        var text = ed.querySelector('textarea').value;
+        if (/^\s*#/m.test(text) && !window.confirm('Comment lines are dropped in the row view. Continue?')) return;
+        kvShowRows(ed);
+      }
+    });
+    ed.addEventListener('input', function (e) { if (e.target.matches('[data-k], [data-v]')) kvSync(ed); });
+    // comments only survive in the text view
+    if (/^\s*#/m.test(ed.querySelector('textarea').value)) kvShowText(ed); else kvShowRows(ed);
+  }
+
   function init() {
+    document.querySelectorAll('[data-kv]').forEach(kvInit);
     document.querySelectorAll('form').forEach(function (f) {
       if (f.querySelector('input[data-vars]')) checkCollisions(f);
     });

@@ -88,13 +88,13 @@
   </section>
 
   <section class="card">
-    <div class="card-header"><div><h2>Upload a file</h2><p class="hint">Into the home of <code>agent</code>, e.g. a CLI credentials file. At most 1 MiB; readable only by <code>agent</code>.</p></div></div>
+    <div class="card-header"><div><h2>Upload a file</h2><p class="hint">Into the home of <code>agent</code>. At most 1 MiB; readable only by <code>agent</code>.</p></div></div>
     <div class="card-body">
       <form method="post" action="/machines/{{ row.name }}/files" enctype="multipart/form-data" class="stack">
         <input type="hidden" name="csrf" value="{{ user.csrf }}">
         <div class="form-grid">
           <label>File <input type="file" name="file" required></label>
-          <label>Path below home <small>empty = file name</small><input name="path" placeholder=".codex/auth.json"></label>
+          <label>Path below home <small>empty = file name</small><input name="path"></label>
         </div>
         <div class="form-actions"><button type="submit">Upload</button></div>
       </form>

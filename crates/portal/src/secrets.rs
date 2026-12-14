@@ -6,11 +6,9 @@
 //! Storage: one Secret `envp-<account>` in `fleet-system` (the portal's only Secret namespace), one
 //! key `<profile>.json` per profile: `{"description", "vars", "mcpServers": [names]}`. The
 //! controller copies it into `fleet-<account>` as `env-profiles` and resolves the MCP server names
-//! from the `McpServer` resources the account may use (`api::mcp`). Variable values are
-//! write-only in the UI. MCP servers cannot be configured here, only picked.
-//!
-//! Legacy token sets (`tok-<account>-<name>`, formerly attached to machines) are listed so they can
-//! be moved into a profile.
+//! from the `McpServer` resources the account may use (`api::mcp`). Variables are plain
+//! environment variables: their values are shown and edited like any other setting. MCP servers
+//! cannot be configured here, only picked.
 
 use std::collections::BTreeMap;
 
@@ -41,20 +39,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/agent-profiles", get(profiles_page).post(profile_save))
         .route("/agent-profiles/{name}/delete", post(profile_delete))
-        .route("/agent-profiles/claude-token", post(claude_token))
-        .route("/agent-profiles/import/{set}", post(import_token_set))
-        // the two pages this one replaces
-        .route(
-            "/agent-envs",
-            get(|| async { Redirect::to("/agent-profiles") }),
-        )
-        .route("/tokens", get(|| async { Redirect::to("/agent-profiles") }))
 }
-
-/// Profile the "Claude subscription token" form writes.
-pub const CLAUDE_PROFILE: &str = "claude";
-/// Variable Claude Code reads a `claude setup-token` token from.
-pub const CLAUDE_TOKEN_VAR: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 
 // ------------------------------------------------------------------ pure parts
 
@@ -67,7 +52,7 @@ pub fn valid_name(n: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-fn valid_var(k: &str) -> bool {
+pub fn valid_var(k: &str) -> bool {
     (1..=128).contains(&k.len())
         && k.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
         && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
@@ -102,38 +87,31 @@ pub fn reserved_var(k: &str) -> bool {
         .contains(&k)
 }
 
-/// `KEY=value` lines. A bare `KEY` keeps its current value (values are not shown again).
-pub fn parse_vars(
-    text: &str,
-    current: &BTreeMap<String, String>,
-) -> Result<BTreeMap<String, String>, String> {
+/// `KEY=value` lines (blank lines and `#` comments are skipped).
+pub fn parse_vars(text: &str) -> Result<BTreeMap<String, String>, String> {
     let mut out = BTreeMap::new();
     for (i, line) in text.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
+        let line = line.trim_start();
+        if line.trim().is_empty() || line.starts_with('#') {
             continue;
         }
-        let (k, v) = match line.split_once('=') {
-            Some((k, v)) => (k.trim(), Some(v.to_string())),
-            None => (line, None),
+        let Some((k, v)) = line.split_once('=') else {
+            return Err(format!("Line {}: write {}=value.", i + 1, line.trim()));
         };
+        let k = k.trim();
         if !valid_var(k) {
             return Err(format!("Line {}: {k:?} is not a variable name.", i + 1));
         }
         if reserved_var(k) {
             return Err(format!("Line {}: {k} is set by the machine itself.", i + 1));
         }
-        let v = match v {
-            Some(v) => v,
-            None => current
-                .get(k)
-                .cloned()
-                .ok_or_else(|| format!("Line {}: {k} has no value yet; write {k}=value.", i + 1))?,
-        };
+        let v = v.trim_end_matches('\r');
         if v.len() > 16 * 1024 || v.contains('\0') {
             return Err(format!("Line {}: value of {k} is too long.", i + 1));
         }
-        out.insert(k.to_string(), v);
+        if out.insert(k.to_string(), v.to_string()).is_some() {
+            return Err(format!("Line {}: {k} is set twice.", i + 1));
+        }
     }
     if out.len() > 200 {
         return Err("At most 200 variables per profile.".into());
@@ -141,8 +119,12 @@ pub fn parse_vars(
     Ok(out)
 }
 
-pub fn token_secret_name(account: &str, name: &str) -> String {
-    format!("tok-{account}-{name}")
+/// `KEY=value` lines of a variable map (the form's text).
+pub fn vars_text(vars: &BTreeMap<String, String>) -> String {
+    vars.iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub fn env_profiles_secret_name(account: &str) -> String {
@@ -229,39 +211,6 @@ pub fn profile_value(description: &str, vars: &BTreeMap<String, String>, mcp: &[
     json!({"description": description.trim(), "vars": vars, PROFILE_REFS: mcp})
 }
 
-/// A `claude setup-token` token (`sk-ant-…`); whitespace from copying out of a terminal (line
-/// wraps) and a `CLAUDE_CODE_OAUTH_TOKEN=` prefix are removed.
-pub fn clean_claude_token(raw: &str) -> Option<String> {
-    let t: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
-    let t = t
-        .strip_prefix(&format!("{CLAUDE_TOKEN_VAR}="))
-        .unwrap_or(&t)
-        .to_string();
-    (t.starts_with("sk-ant-")
-        && (20..=512).contains(&t.len())
-        && t.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
-    .then_some(t)
-}
-
-/// Merges `extra` into a profile's variables; a variable both set to different values is a
-/// conflict (returned by name).
-pub fn merge_vars(
-    into: &mut BTreeMap<String, String>,
-    extra: &BTreeMap<String, String>,
-) -> Result<(), Vec<String>> {
-    let clash: Vec<String> = extra
-        .iter()
-        .filter(|(k, v)| into.get(*k).is_some_and(|cur| cur != *v))
-        .map(|(k, _)| k.clone())
-        .collect();
-    if !clash.is_empty() {
-        return Err(clash);
-    }
-    into.extend(extra.iter().map(|(k, v)| (k.clone(), v.clone())));
-    Ok(())
-}
-
 // ------------------------------------------------------------------ MCP servers
 
 /// An MCP server as users see it.
@@ -336,33 +285,6 @@ fn csrf_check(user: &Session, token: &str) -> Result<(), AppError> {
     }
 }
 
-/// Legacy token sets of the account: (name, variable names).
-pub async fn token_sets(
-    st: &AppState,
-    account: &str,
-) -> Result<Vec<(String, Vec<String>)>, AppError> {
-    let list = api_(st)
-        .list(&ListParams::default().labels(&format!(
-            "{ACCOUNT_LABEL}={account},fleet.niki-on-github.github.io/kind=token"
-        )))
-        .await
-        .map_err(AppError::kube)?;
-    let prefix = format!("tok-{account}-");
-    let mut out: Vec<_> = list
-        .items
-        .iter()
-        .filter_map(|s| {
-            let name = s.name_any().strip_prefix(&prefix)?.to_string();
-            Some((
-                name,
-                s.data.clone().unwrap_or_default().into_keys().collect(),
-            ))
-        })
-        .collect();
-    out.sort();
-    Ok(out)
-}
-
 pub async fn load_profiles(st: &AppState, acc: &str) -> Result<BTreeMap<String, Value>, AppError> {
     let s = api_(st)
         .get_opt(&env_profiles_secret_name(acc))
@@ -404,7 +326,7 @@ pub struct ProfileView {
     pub name: String,
     pub description: String,
     pub var_names: Vec<String>,
-    /// Textarea content: one `KEY` per line (values are write-only).
+    /// Textarea content: `KEY=value` lines.
     pub vars_text: String,
     pub mcp: Vec<String>,
     /// MCP servers this profile names that the user can no longer use.
@@ -433,7 +355,7 @@ fn view(name: &str, p: &Value, visible: &[McpView]) -> ProfileView {
     ProfileView {
         name: name.into(),
         description: p["description"].as_str().unwrap_or_default().into(),
-        vars_text: vars.keys().cloned().collect::<Vec<_>>().join("\n"),
+        vars_text: vars_text(&vars),
         var_names: vars.keys().cloned().collect(),
         mcp_gone: mcp
             .iter()
@@ -452,7 +374,6 @@ struct ProfilesPage {
     user: Session,
     profiles: Vec<ProfileView>,
     mcp: Vec<McpView>,
-    token_sets: Vec<(String, Vec<String>)>,
     /// The form to show again after an error (its dialog opens on load).
     form: ProfileView,
     /// `true`: the failed form edited an existing profile.
@@ -490,7 +411,6 @@ async fn render(
         status,
         page(ProfilesPage {
             csrf: Some(user.csrf.clone()),
-            token_sets: token_sets(st, &acc).await?,
             user,
             profiles,
             mcp,
@@ -556,7 +476,6 @@ async fn profile_save(
         .map(String::from)
         .collect();
     let mut profiles = load_profiles(&st, &acc).await?;
-    let current = profiles.get(&name).map(vars_of).unwrap_or_default();
     let visible = visible_mcp(&all_mcp(&st).await?, &user.groups);
     let result = if !valid_name(&name) {
         Err("Name: lowercase letters, digits and -, at most 30.".to_string())
@@ -570,7 +489,7 @@ async fn profile_save(
     {
         Err(format!("MCP server {bad} is not available to you."))
     } else {
-        parse_vars(&f.vars, &current)
+        parse_vars(&f.vars)
     };
     let vars = match result {
         Ok(v) => v,
@@ -637,147 +556,19 @@ async fn profile_delete(
     Ok(Redirect::to("/agent-profiles").into_response())
 }
 
-#[derive(Deserialize)]
-struct ClaudeTokenForm {
-    csrf: String,
-    token: String,
-}
-
-/// `claude setup-token` only prints a token: store it in agent profile `claude`
-/// (`CLAUDE_CODE_OAUTH_TOKEN`, other variables kept). Agents use it once they pick the profile.
-async fn claude_token(
-    State(st): State<AppState>,
-    User(user): User,
-    Form(f): Form<ClaudeTokenForm>,
-) -> Result<Response, AppError> {
-    csrf_check(&user, &f.csrf)?;
-    let a = match account(&st, &user).await? {
-        Ok(a) => a,
-        Err(r) => return Ok(r),
-    };
-    let Some(token) = clean_claude_token(&f.token) else {
-        let shown = Shown {
-            error: Some(
-                "That is not a Claude token: paste the sk-ant-… value that `claude setup-token` printed."
-                    .into(),
-            ),
-            ..plain()
-        };
-        return render(&st, user, &a, shown).await;
-    };
-    let acc = a.name_any();
-    let mut profiles = load_profiles(&st, &acc).await?;
-    let existing = profiles.get(CLAUDE_PROFILE).cloned();
-    let mut vars = existing.as_ref().map(vars_of).unwrap_or_default();
-    vars.insert(CLAUDE_TOKEN_VAR.into(), token);
-    let description = existing
-        .as_ref()
-        .and_then(|p| p["description"].as_str().map(String::from))
-        .unwrap_or_else(|| "Claude subscription token".into());
-    let mcp = existing.as_ref().map(mcp_of).unwrap_or_default();
-    profiles.insert(
-        CLAUDE_PROFILE.into(),
-        profile_value(&description, &vars, &mcp),
-    );
-    save_profiles(&st, &acc, &profiles).await?;
-    st.0.audit
-        .record(crate::audit::Audit::event(
-            &user,
-            "agent-profile.save",
-            &format!("{acc}/{CLAUDE_PROFILE}"),
-            CLAUDE_TOKEN_VAR,
-        ))
-        .await;
-    let shown = Shown {
-        notice: Some(
-            "Claude token saved in agent profile \"claude\". Pick that profile for your Claude agents on the Agents page; running machines see the change within about a minute."
-                .into(),
-        ),
-        ..plain()
-    };
-    render(&st, user, &a, shown).await
-}
-
-/// Moves a legacy token set into the agent profile of the same name (variables merged; a variable
-/// set to different values in both is refused) and deletes the token set.
-async fn import_token_set(
-    State(st): State<AppState>,
-    User(user): User,
-    Path(set): Path<String>,
-    Form(f): Form<CsrfOnly>,
-) -> Result<Response, AppError> {
-    csrf_check(&user, &f.csrf)?;
-    let a = match account(&st, &user).await? {
-        Ok(a) => a,
-        Err(r) => return Ok(r),
-    };
-    let acc = a.name_any();
-    if !valid_name(&set) {
-        return Err(AppError(StatusCode::NOT_FOUND, "no such token set".into()));
-    }
-    let secret_name = token_secret_name(&acc, &set);
-    let Some(secret) = api_(&st)
-        .get_opt(&secret_name)
-        .await
-        .map_err(AppError::kube)?
-    else {
-        return Err(AppError(StatusCode::NOT_FOUND, "no such token set".into()));
-    };
-    let extra: BTreeMap<String, String> = secret_strings(&secret)
-        .into_iter()
-        .filter(|(k, _)| valid_var(k) && !reserved_var(k))
-        .collect();
-    let mut profiles = load_profiles(&st, &acc).await?;
-    let existing = profiles.get(&set).cloned();
-    let mut vars = existing.as_ref().map(vars_of).unwrap_or_default();
-    if let Err(clash) = merge_vars(&mut vars, &extra) {
-        let shown = Shown {
-            error: Some(format!(
-                "Agent profile {set} already sets {} to a different value; change it there first.",
-                clash.join(", ")
-            )),
-            ..plain()
-        };
-        return render(&st, user, &a, shown).await;
-    }
-    let description = existing
-        .as_ref()
-        .and_then(|p| p["description"].as_str().map(String::from))
-        .unwrap_or_else(|| format!("from token set {set}"));
-    let mcp = existing.as_ref().map(mcp_of).unwrap_or_default();
-    profiles.insert(set.clone(), profile_value(&description, &vars, &mcp));
-    save_profiles(&st, &acc, &profiles).await?;
-    match api_(&st)
-        .delete(&secret_name, &DeleteParams::default())
-        .await
-    {
-        Ok(_) => {}
-        Err(kube::Error::Api(e)) if e.code == 404 => {}
-        Err(e) => return Err(AppError::kube(e)),
-    }
-    st.0.audit
-        .record(crate::audit::Audit::event(
-            &user,
-            "token.import",
-            &format!("{acc}/{set}"),
-            extra.keys().cloned().collect::<Vec<_>>().join(","),
-        ))
-        .await;
-    Ok(Redirect::to("/agent-profiles").into_response())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn vars() {
-        let cur = BTreeMap::from([("GH_TOKEN".to_string(), "old".to_string())]);
-        let v = parse_vars("# c\nGH_TOKEN\nOPENAI_API_KEY = sk-1=2 \n\n", &cur).unwrap();
-        assert_eq!(v["GH_TOKEN"], "old");
-        assert_eq!(v["OPENAI_API_KEY"], " sk-1=2");
-        assert!(parse_vars("NEW", &cur).unwrap_err().contains("no value"));
-        assert!(parse_vars("1X=a", &cur).is_err());
+        let v = parse_vars("# c\nGH_TOKEN=\nOPENAI_API_KEY = sk-1=2 \r\n\n").unwrap();
+        assert_eq!(v["GH_TOKEN"], "");
+        assert_eq!(v["OPENAI_API_KEY"], " sk-1=2 ");
+        assert_eq!(parse_vars(&vars_text(&v)).unwrap(), v);
+        assert!(parse_vars("NEW").unwrap_err().contains("NEW=value"));
+        assert!(parse_vars("A=1\nA=2").unwrap_err().contains("twice"));
+        assert!(parse_vars("1X=a").is_err());
         for reserved in [
             "MULTICA_TOKEN=x",
             "AGENT_ENV_PROFILE=x",
@@ -785,9 +576,7 @@ mod tests {
             "AGENT_SANDBOX_X=1",
         ] {
             assert!(
-                parse_vars(reserved, &cur)
-                    .unwrap_err()
-                    .contains("machine itself"),
+                parse_vars(reserved).unwrap_err().contains("machine itself"),
                 "{reserved}"
             );
         }
@@ -814,7 +603,7 @@ mod tests {
         );
         let visible = visible_mcp(&[server], &[]);
         let v = view("gitea", &back["gitea"], &visible);
-        assert_eq!(v.vars_text, "GH_TOKEN"); // names only
+        assert_eq!(v.vars_text, "GH_TOKEN=t"); // values are shown
         assert_eq!(v.mcp_gone, ["gone"]);
         assert_eq!(v.mcp_needs, ["GITEA_TOKEN"]);
     }
@@ -832,21 +621,5 @@ mod tests {
         };
         assert_eq!(names(&[]), ["open"]);
         assert_eq!(names(&["dev".into()]), ["open", "dev"]);
-    }
-
-    #[test]
-    fn claude_tokens_and_merging() {
-        let t = "sk-ant-oat01-AbC_d-0123456789xyz";
-        assert_eq!(clean_claude_token(t).as_deref(), Some(t));
-        let wrapped = "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-AbC_d-01234\n56789xyz  ";
-        assert_eq!(clean_claude_token(wrapped).as_deref(), Some(t));
-        assert_eq!(clean_claude_token("ghp_123456789012345678901234"), None);
-        assert_eq!(clean_claude_token("sk-ant-oat01-a;rm -rf"), None);
-        let mut into = BTreeMap::from([("A".to_string(), "1".to_string())]);
-        let same = BTreeMap::from([("A".to_string(), "1".to_string()), ("B".into(), "2".into())]);
-        assert!(merge_vars(&mut into, &same).is_ok());
-        assert_eq!(into.len(), 2);
-        let other = BTreeMap::from([("A".to_string(), "x".to_string())]);
-        assert_eq!(merge_vars(&mut into, &other).unwrap_err(), ["A"]);
     }
 }

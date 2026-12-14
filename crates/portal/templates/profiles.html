@@ -41,15 +41,8 @@
 <section class="card">
   <div class="empty-state">
     <h3>No machine profiles yet</h3>
-    <p>Machines need at least one. {% if user.admin %}As an admin, apply one to the cluster, for example:{% else %}Ask an admin to add one.{% endif %}</p>
+    <p>Machines need at least one. {% if user.admin %}As an admin, apply a <code>MachineProfile</code> to <code>fleet-system</code> (see <code>docs/operations.md</code>).{% else %}Ask an admin to add one.{% endif %}</p>
   </div>
-  {% if user.admin %}<div class="card-body"><pre>{{ example }}</pre></div>{% endif %}
 </section>
 {% endfor %}
-{% if user.admin && !profiles.is_empty() %}
-<details class="profile">
-  <summary class="hint">Example <code>MachineProfile</code> (admins)</summary>
-  <pre>{{ example }}</pre>
-</details>
-{% endif %}
 {% endblock %}

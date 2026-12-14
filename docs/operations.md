@@ -31,8 +31,36 @@ operation:
 
 Agent profiles are per account and are managed in the UI; they end up in a Secret in `fleet-system`
 and are copied into `fleet-<account>` by the controller. MCP servers are `McpServer` resources in
-`fleet-system` (`kubectl -n fleet-system get mcpservers`; example on the Admin page); `spec.groups`
+`fleet-system` (`kubectl -n fleet-system get mcpservers`); `spec.groups`
 lists the OIDC groups that may use one (the provider's `groups` claim, refreshed at login).
+
+The web UI shows no example manifests (no credentials or placeholders in the UI). Examples:
+
+```yaml
+apiVersion: fleet.niki-on-github.github.io/v1alpha1
+kind: MachineProfile
+metadata: {name: default, namespace: fleet-system}
+spec:
+  description: Standard machine with Docker
+  image: ghcr.io/isabellas-agent/multica-fleet-machine:main
+  docker: {enabled: true}
+  sandbox: required
+  maxConcurrentTasks: 4
+  resources: {cpuLimit: "8", memoryLimit: 16Gi}
+  storage: {data: 100Gi}
+---
+apiVersion: fleet.niki-on-github.github.io/v1alpha1
+kind: McpServer
+metadata: {name: gitea, namespace: fleet-system}
+spec:
+  description: Gitea issues and pull requests
+  groups: [developers]                 # empty: every user
+  command: gitea-mcp                   # stdio; or url: https://... (http/sse)
+  args: [-t, stdio]
+  env:
+    GITEA_HOST: https://git.internal
+    GITEA_ACCESS_TOKEN: "${GITEA_TOKEN}"  # from the agent's profiles, per task
+```
 
 ## Upgrade
 

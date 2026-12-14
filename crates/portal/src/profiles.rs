@@ -95,28 +95,12 @@ pub async fn shared(st: &AppState) -> Result<Vec<MachineProfile>, AppError> {
     Ok(items)
 }
 
-/// Example a new installation can apply (shown when there are no profiles yet).
-pub fn example_yaml(cfg: &api::Config) -> String {
-    format!(
-        "apiVersion: fleet.niki-on-github.github.io/v1alpha1\n\
-         kind: MachineProfile\n\
-         metadata:\n  name: default\n  namespace: {SYSTEM_NAMESPACE}\n\
-         spec:\n  description: Standard machine with Docker\n  image: {}\n  \
-         docker: {{enabled: true}}\n  sandbox: required\n  \
-         maxConcurrentTasks: 4\n  \
-         resources: {{cpuLimit: \"8\", memoryLimit: 16Gi}}\n  \
-         storage: {{data: 100Gi}}\n",
-        cfg.machine_image
-    )
-}
-
 #[derive(Template)]
 #[template(path = "profiles.html")]
 struct ListPage {
     csrf: Option<String>,
     user: Session,
     profiles: Vec<ProfileRow>,
-    example: String,
 }
 
 async fn account(st: &AppState, user: &Session) -> Result<Result<Account, Response>, AppError> {
@@ -157,7 +141,6 @@ async fn list(State(st): State<AppState>, User(user): User) -> Result<Response, 
         csrf: Some(user.csrf.clone()),
         user,
         profiles,
-        example: example_yaml(&st.0.config),
     })?
     .into_response())
 }
@@ -193,12 +176,5 @@ mod tests {
         assert!(r.valid.is_ok());
         let bad = row(&profile("image: img:1\nruntimeClassName: runc"), &cfg());
         assert!(bad.valid.unwrap_err().contains("Kata"));
-    }
-
-    #[test]
-    fn example_is_a_valid_profile() {
-        let v: serde_yaml::Value = serde_yaml::from_str(&example_yaml(&cfg())).unwrap();
-        let spec: api::MachineProfileSpec = serde_yaml::from_value(v["spec"].clone()).unwrap();
-        assert!(api::profile::validate(&spec, &cfg()).is_ok());
     }
 }

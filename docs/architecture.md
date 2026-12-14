@@ -95,10 +95,9 @@ The portal writes Secrets only in `fleet-system` (its only Secret namespace): th
 (`key-<account>`) and the single agent profiles Secret (`envp-<account>`). The account controller
 copies it into `fleet-<account>` as `env-profiles`, resolving each profile's `mcpServers` names into
 MCP configuration from the `McpServer`s the owner's groups may use. Machines mount `env-profiles`.
-Old token sets (`tok-<account>-<name>`) are no longer attached to machines; the agent profiles page
-offers to import them into a profile.
+Old token sets (`tok-<account>-<name>`) are no longer read by the portal or attached to machines.
 
-Values are write-only in the UI.
+Values are plain environment variables: the UI shows and edits them.
 
 ### Agent profiles and the sandbox
 

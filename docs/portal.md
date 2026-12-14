@@ -14,7 +14,7 @@ the browser never talks to Kubernetes, and no page needs inline JavaScript or st
 | Agents | `/agents` | user | list of agents with what each is doing right now; create/edit in a dialog (runtime, model, agent profiles with live collision check); activity dialog (current task + its latest steps) |
 | Usage | `/usage` | user | usage windows of the configured provider plugins (see below) |
 | Machine profiles | `/profiles` | user | read-only list of the admin-managed `MachineProfile`s, validity, "used by", example YAML |
-| Agent profiles | `/agent-profiles` | user | named sets of variables (tokens/API keys included, values write-only) and MCP servers visible to the user's groups; Claude login token; import of old token sets (`/agent-envs` and `/tokens` redirect here) |
+| Agent profiles | `/agent-profiles` | user | named sets of environment variables (values shown and editable: key/value rows or one `KEY=value` text box, switchable) and MCP servers visible to the user's groups |
 | Account | `/account` | user | Multica key onboarding/replace, retention settings |
 | Audit log | `/audit` | admin | the whole audit log with filters (action, who) |
 | Admin | `/admin` | admin | all accounts (limits, shell), all machines (pause/delete), machine profiles, MCP servers (read-only, with an example), capacity per node |
@@ -51,8 +51,10 @@ agent whose profiles set one variable to different values. The dialog checks thi
 browser from per-variable fingerprints (HMAC of name+value with a per-session key — values never
 reach the browser) and the server checks again on save.
 
-The Claude login token (`claude setup-token`) is stored as `CLAUDE_CODE_OAUTH_TOKEN` in the profile
-`claude`; the usage page reads tokens from agent profiles too.
+Variables are ordinary environment variables: the edit dialog shows their values. The editor shows one
+row per variable (name, value, remove) and switches to a single text box with one `KEY=value` per
+line (`#` comments allowed there); without JavaScript only the text box is shown. The web UI shows
+no example credentials or example manifests (those are in `operations.md`).
 
 ## Agent activity
 
@@ -124,7 +126,7 @@ detail). Events go to the log (target `audit`) and, if `FLEET_PORTAL_AUDIT_DIR` 
 `FLEET_RETENTION_AUDIT_LOG` (default `90d`) are pruned when the day changes.
 
 Actions: `login`, `account.create`, `account.key.replace`, `machine.create/update/pause/resume/delete/upload`,
-`volume.delete`, `terminal.open/close`, `agent-profile.save/delete`, `token.import`, `agent.create/update`, `admin.account`, `admin.machine.pause/resume/delete`.
+`volume.delete`, `terminal.open/close`, `agent-profile.save/delete`, `agent.create/update`, `admin.account`, `admin.machine.pause/resume/delete`.
 
 The audit log has its own page (`/audit`, admins) with filters for action and actor and the newest
 500 events; the Admin page links to it instead of duplicating the table.
