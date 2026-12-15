@@ -7,7 +7,7 @@ pub mod common;
 pub mod config;
 pub mod machine;
 pub mod mcp;
-pub mod pi_provider;
+pub mod pi_shared_provider;
 pub mod profile;
 
 pub use account::{Account, AccountSpec, AccountStatus};
@@ -15,7 +15,7 @@ pub use common::*;
 pub use config::Config;
 pub use machine::{Machine, MachinePhase, MachineSpec, MachineStatus};
 pub use mcp::{McpServer, McpServerSpec};
-pub use pi_provider::{PiProvider, PiProviderSpec};
+pub use pi_shared_provider::{PiSharedProvider, PiSharedProviderSpec};
 pub use profile::{MachineProfile, MachineProfileSpec};
 
 use kube::CustomResourceExt;
@@ -30,7 +30,7 @@ pub fn crds_yaml() -> String {
         Machine::crd(),
         MachineProfile::crd(),
         McpServer::crd(),
-        PiProvider::crd(),
+        PiSharedProvider::crd(),
     ]
     .iter()
     .map(|crd| serde_yaml::to_string(crd).expect("CRD serializes"))
@@ -59,6 +59,9 @@ mod tests {
             (mcp.spec.group.as_str(), mcp.spec.scope.as_str()),
             (GROUP, "Namespaced")
         );
+        let provider = PiSharedProvider::crd();
+        assert_eq!(provider.spec.names.kind, "PiSharedProvider");
+        assert_eq!(provider.spec.names.plural, "pisharedproviders");
         for crd in [Account::crd(), Machine::crd(), MachineProfile::crd()] {
             assert_eq!(crd.spec.group, GROUP);
             assert_eq!(crd.spec.versions[0].name, VERSION);

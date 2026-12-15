@@ -8,7 +8,7 @@ can change while the machine runs):
   portal copy only if it is missing. After that the machine's file is the current one and is never
   overwritten (CLIs refresh their own token there; all agents of the subscription share the link).
 - `pi-providers`: generate `~/.pi/agent/models.json` and `~/.omp/agent/models.json` from the
-  admins' PiProvider resources (merged for the account's groups) so model discovery and tasks see
+  admins' PiSharedProvider resources (merged for the account's groups) so model discovery and tasks see
   the configured providers and models.
 """
 from __future__ import annotations

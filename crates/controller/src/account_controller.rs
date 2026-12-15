@@ -44,7 +44,8 @@ async fn sync_copies(account: &Account, ctx: &Ctx, ns: &str) -> Result<(), Error
         .await?
         .items;
     let server_api = Api::<api::McpServer>::namespaced(ctx.client.clone(), SYSTEM_NAMESPACE);
-    let provider_api = Api::<api::PiProvider>::namespaced(ctx.client.clone(), SYSTEM_NAMESPACE);
+    let provider_api =
+        Api::<api::PiSharedProvider>::namespaced(ctx.client.clone(), SYSTEM_NAMESPACE);
     let lp = ListParams::default();
     let (servers, pi_providers) = tokio::try_join!(server_api.list(&lp), provider_api.list(&lp))?;
     let wanted = copies(account, &sources, &servers.items, &pi_providers.items);
@@ -86,7 +87,7 @@ pub async fn run(ctx: Arc<Ctx>) {
                     .map(|a| kube::runtime::reflector::ObjectRef::<Account>::new(a))
             },
         )
-        // an admin changed an MCP server or Pi provider: every account's profiles are resolved again
+        // an admin changed an MCP server or Pi shared provider: every account's profiles are resolved again
         .reconcile_all_on(
             watcher(
                 Api::<api::McpServer>::namespaced(client.clone(), SYSTEM_NAMESPACE),
@@ -97,7 +98,7 @@ pub async fn run(ctx: Arc<Ctx>) {
         )
         .reconcile_all_on(
             watcher(
-                Api::<api::PiProvider>::namespaced(client.clone(), SYSTEM_NAMESPACE),
+                Api::<api::PiSharedProvider>::namespaced(client.clone(), SYSTEM_NAMESPACE),
                 watcher::Config::default(),
             )
             .touched_objects()

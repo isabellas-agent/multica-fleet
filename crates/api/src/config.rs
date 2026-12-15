@@ -19,9 +19,6 @@ pub struct Config {
     // Multica and login
     pub multica_server_url: String,
     pub multica_app_url: Option<String>,
-    /// Slug of the Multica workspace (`FLEET_MULTICA_WORKSPACE`, e.g. `homelab`): the onboarding
-    /// page links straight to `<app url>/<slug>/settings?tab=tokens`.
-    pub multica_workspace: Option<String>,
     pub portal_oidc_providers_file: Option<String>,
     pub portal_require_email_match: bool,
     /// File with ≥32 random bytes; fleet-agent tokens are derived from it (controller + portal).
@@ -123,17 +120,6 @@ impl Config {
         Ok(key)
     }
 
-    /// Where a user creates a Multica personal access key: the token settings of
-    /// `FLEET_MULTICA_WORKSPACE` in the Multica web app (`FLEET_MULTICA_APP_URL`), or the app
-    /// itself when no workspace is configured. `None` without an app URL.
-    pub fn multica_tokens_url(&self) -> Option<String> {
-        let app = self.multica_app_url.as_deref()?;
-        Some(match self.multica_workspace.as_deref() {
-            Some(ws) if !ws.is_empty() => format!("{app}/{ws}/settings?tab=tokens"),
-            _ => app.to_string(),
-        })
-    }
-
     /// Reads the process environment.
     pub fn from_env() -> Result<Self, ConfigError> {
         Self::from_vars(std::env::vars())
@@ -162,9 +148,6 @@ impl Config {
             multica_app_url: r
                 .opt("FLEET_MULTICA_APP_URL")
                 .map(|u| u.trim_end_matches('/').to_string()),
-            multica_workspace: r
-                .opt("FLEET_MULTICA_WORKSPACE")
-                .map(|w| w.trim_matches('/').to_string()),
             portal_oidc_providers_file: r.opt("FLEET_PORTAL_OIDC_PROVIDERS_FILE"),
             portal_require_email_match: r.bool("FLEET_PORTAL_REQUIRE_EMAIL_MATCH", true)?,
             agent_key_file: r.opt("FLEET_AGENT_KEY_FILE"),
@@ -392,25 +375,6 @@ mod tests {
         let mut all = vec![("FLEET_MULTICA_SERVER_URL", "http://multica:8080/")];
         all.extend_from_slice(vars);
         Config::from_vars(all.iter().map(|(k, v)| (k.to_string(), v.to_string())))
-    }
-
-    #[test]
-    fn multica_tokens_url() {
-        assert_eq!(cfg(&[]).unwrap().multica_tokens_url(), None);
-        let c = cfg(&[("FLEET_MULTICA_APP_URL", "https://multica.example/")]).unwrap();
-        assert_eq!(
-            c.multica_tokens_url().as_deref(),
-            Some("https://multica.example")
-        );
-        let c = cfg(&[
-            ("FLEET_MULTICA_APP_URL", "https://multica.example"),
-            ("FLEET_MULTICA_WORKSPACE", "homelab"),
-        ])
-        .unwrap();
-        assert_eq!(
-            c.multica_tokens_url().as_deref(),
-            Some("https://multica.example/homelab/settings?tab=tokens")
-        );
     }
 
     #[test]

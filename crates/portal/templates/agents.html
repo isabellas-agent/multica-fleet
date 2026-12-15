@@ -30,7 +30,6 @@
       <label class="full">Model <small>the models the chosen CLI offers</small>
         <span class="model-picker" data-models="/agents/models?ws={{ ws }}" data-runtime="{{ ag.runtime_id }}" data-current="{{ ag.model }}" data-thinking-current="{{ ag.thinking_level }}"><select name="model"><option value="">Default of the CLI</option>{% if !ag.model.is_empty() %}<option value="{{ ag.model }}" selected>{{ ag.model }}</option>{% endif %}</select><small class="hint loading"><span class="spinner" aria-hidden="true"></span> Loading the CLI's models…</small></span>
       </label>
-      <label class="full">Description <input name="description" value="{{ ag.description }}"></label>
       {% if !editing %}<label class="full">Instructions <textarea name="instructions" rows="3"></textarea></label>{% endif %}
     </div>
     <fieldset>
@@ -81,7 +80,7 @@
   {% else %}
   <ul class="item-list">
   {% for ag in agents %}
-    <li class="item agent">
+    <li class="item agent" id="agent-{{ ag.id }}">
       <div class="agent-avatar provider-{{ ag.provider }}" aria-hidden="true">{{ ag.name.chars().next().unwrap_or('?') }}</div>
       <div class="item-main">
         <div class="item-title"><strong>{{ ag.name }}</strong> <span class="state state-{{ ag.activity.state }}">{{ ag.activity.state }}</span></div>

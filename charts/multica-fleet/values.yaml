@@ -4,7 +4,6 @@
 multica:
   serverUrl: ""            # FLEET_MULTICA_SERVER_URL (required), e.g. http://multica-backend.multica.svc:8080
   appUrl: ""               # FLEET_MULTICA_APP_URL: Multica web app, e.g. https://multica.example
-  workspace: ""            # FLEET_MULTICA_WORKSPACE: workspace slug; onboarding links to <appUrl>/<workspace>/settings?tab=tokens
 
 portal:
   requireEmailMatch: true  # FLEET_PORTAL_REQUIRE_EMAIL_MATCH

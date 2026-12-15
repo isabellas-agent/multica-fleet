@@ -201,7 +201,6 @@ struct AccountPage {
     user: Session,
     account_name: String,
     multica_user: String,
-    tokens_url: Option<String>,
     error: Option<String>,
     saved: bool,
 }
@@ -213,7 +212,6 @@ struct AccountPage {
 struct OnboardingPage {
     csrf: Option<String>,
     user: Session,
-    tokens_url: Option<String>,
     require_email_match: bool,
     error: Option<String>,
 }
@@ -238,21 +236,18 @@ fn account_view(
     error: Option<String>,
     saved: bool,
 ) -> Result<Html<String>, AppError> {
-    let tokens_url = st.0.config.multica_tokens_url();
     match linked {
         Some((account_name, multica_user)) => page(AccountPage {
             csrf: Some(user.csrf.clone()),
             user,
             account_name,
             multica_user,
-            tokens_url,
             error,
             saved,
         }),
         None => page(OnboardingPage {
             csrf: Some(user.csrf.clone()),
             user,
-            tokens_url,
             require_email_match: st.0.config.portal_require_email_match,
             error,
         }),

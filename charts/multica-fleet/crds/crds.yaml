@@ -589,17 +589,17 @@ spec:
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
-  name: piproviders.fleet.niki-on-github.github.io
+  name: pisharedproviders.fleet.niki-on-github.github.io
 spec:
   group: fleet.niki-on-github.github.io
   names:
     categories:
     - fleet
-    kind: PiProvider
-    plural: piproviders
+    kind: PiSharedProvider
+    plural: pisharedproviders
     shortNames:
-    - fpp
-    singular: piprovider
+    - fpsp
+    singular: pisharedprovider
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
@@ -612,7 +612,7 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: Auto-generated derived type for PiProviderSpec via `CustomResource`
+        description: Auto-generated derived type for PiSharedProviderSpec via `CustomResource`
         properties:
           spec:
             properties:
@@ -695,7 +695,7 @@ spec:
             type: object
         required:
         - spec
-        title: PiProvider
+        title: PiSharedProvider
         type: object
     served: true
     storage: true

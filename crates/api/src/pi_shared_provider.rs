@@ -1,4 +1,4 @@
-//! `PiProvider`: a declarative model provider for Pi and Oh My Pi (OMP). Admins define them in
+//! `PiSharedProvider`: a declarative shared model provider for Pi and Oh My Pi (OMP). Admins define them in
 //! `fleet-system`, each assigned to one or more OIDC groups (empty: everyone). The controller
 //! merges all providers the account's groups may use into the `providers` map of Pi's/OMP's
 //! `models.json` and puts it into the account's agent-profiles Secret; the machine copies it to
@@ -16,15 +16,15 @@ use serde_json::{Map, Value, json};
 #[kube(
     group = "fleet.niki-on-github.github.io",
     version = "v1alpha1",
-    kind = "PiProvider",
+    kind = "PiSharedProvider",
     namespaced,
-    shortname = "fpp",
+    shortname = "fpsp",
     category = "fleet",
     printcolumn(name = "API", type_ = "string", json_path = ".spec.api"),
     printcolumn(name = "Groups", type_ = "string", json_path = ".spec.groups")
 )]
 #[serde(rename_all = "camelCase")]
-pub struct PiProviderSpec {
+pub struct PiSharedProviderSpec {
     /// One line shown to admins.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
@@ -80,7 +80,7 @@ pub struct PiCost {
 }
 
 /// Consistency check; an invalid provider is never handed to a machine.
-pub fn validate(s: &PiProviderSpec) -> Result<(), String> {
+pub fn validate(s: &PiSharedProviderSpec) -> Result<(), String> {
     if s.base_url.trim().is_empty() {
         return Err("baseUrl is required".into());
     }
@@ -109,12 +109,12 @@ pub fn validate(s: &PiProviderSpec) -> Result<(), String> {
 }
 
 /// A user in one of `groups` may use the provider (no groups: everyone).
-pub fn allowed(s: &PiProviderSpec, groups: &[String]) -> bool {
+pub fn allowed(s: &PiSharedProviderSpec, groups: &[String]) -> bool {
     s.groups.is_empty() || s.groups.iter().any(|g| groups.contains(g))
 }
 
 /// One provider entry in Pi's `models.json` shape.
-pub fn provider_config(_name: &str, s: &PiProviderSpec) -> Value {
+pub fn provider_config(_name: &str, s: &PiSharedProviderSpec) -> Value {
     let mut m = Map::new();
     m.insert("baseUrl".into(), json!(s.base_url.trim()));
     m.insert("api".into(), json!(s.api.trim()));
@@ -172,7 +172,7 @@ pub fn provider_config(_name: &str, s: &PiProviderSpec) -> Value {
 
 /// Merges all providers the account's groups may use into the Pi `models.json` document
 /// (`{"providers": {...}}`), sorted by resource name. `None` when none apply.
-pub fn resolve(providers: &[PiProvider], groups: &[String]) -> Option<Value> {
+pub fn resolve(providers: &[PiSharedProvider], groups: &[String]) -> Option<Value> {
     let mut out = Map::new();
     let mut list: Vec<_> = providers
         .iter()
@@ -190,8 +190,8 @@ pub fn resolve(providers: &[PiProvider], groups: &[String]) -> Option<Value> {
 mod tests {
     use super::*;
 
-    fn provider(name: &str, yaml: &str) -> PiProvider {
-        PiProvider::new(name, serde_yaml::from_str(yaml).unwrap())
+    fn provider(name: &str, yaml: &str) -> PiSharedProvider {
+        PiSharedProvider::new(name, serde_yaml::from_str(yaml).unwrap())
     }
 
     #[test]
@@ -236,7 +236,7 @@ groups: [dev]
             let p = provider("bad", bad);
             assert!(validate(&p.spec).is_err(), "{bad}");
         }
-        let empty = PiProvider::new("bad", PiProviderSpec::default());
+        let empty = PiSharedProvider::new("bad", PiSharedProviderSpec::default());
         assert!(validate(&empty.spec).is_err());
         let c = provider_config("g", &provider("g", yaml).spec);
         assert_eq!(c["compat"]["supportsDeveloperRole"], false);

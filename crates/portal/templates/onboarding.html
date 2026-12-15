@@ -13,8 +13,7 @@
       {% if let Some(e) = error %}<div class="alert alert-error" role="alert"><p>{{ e }}</p></div>{% endif %}
       <ol class="steps-list">
         <li><div><strong>Create a personal access key in Multica</strong>
-          {% if let Some(u) = tokens_url %}<p><a class="button secondary" href="{{ u }}" rel="noopener" target="_blank">Open Multica access tokens ↗</a></p>
-          {% else %}<p class="hint">In Multica: Settings → Tokens → create a personal access key.</p>{% endif %}</div></li>
+          <p class="hint">In Multica: Settings → Tokens → create a personal access key.</p></div></li>
         <li><div><strong>Paste it here</strong>
           {% if require_email_match %}<p class="hint">The key must belong to the Multica user {{ user.email }}.</p>{% endif %}
           <form method="post" action="/account/key" class="stack">

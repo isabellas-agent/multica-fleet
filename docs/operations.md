@@ -19,7 +19,7 @@ operation:
 
 | Value | Meaning |
 |---|---|
-| `multica.appUrl`, `multica.workspace` | Multica web app and workspace slug: the onboarding page links to `<appUrl>/<workspace>/settings?tab=tokens` to create a personal access key (no workspace: the app itself) |
+| `multica.appUrl` | Multica web app URL, passed to machines as `MULTICA_APP_URL` |
 | `portal.claudeLimitsUrl`, `portal.opencodeGoUrl` | endpoints the portal asks for subscription plan limits (defaults: Anthropic's OAuth usage, OpenCode Go usage); the portal needs HTTPS egress to them; `off` disables one |
 | `machine.maxMachinesPerUser` | `pods` quota per account and the portal's machine limit |
 | `machine.maximums.*` | per-machine CPU/memory/data maximum a user may pick |
@@ -36,15 +36,15 @@ and are copied into `fleet-<account>` by the controller. MCP servers are `McpSer
 `fleet-system` (`kubectl -n fleet-system get mcpservers`); `spec.groups`
 lists the OIDC groups that may use one (the provider's `groups` claim, refreshed at login).
 
-Pi and Oh My Pi model providers are `PiProvider` resources in `fleet-system`
-(`kubectl -n fleet-system get piproviders`). Each provider has `spec.groups` (empty = everyone),
+Pi and Oh My Pi model providers are `PiSharedProvider` resources in `fleet-system`
+(`kubectl -n fleet-system get pisharedproviders`). Each provider has `spec.groups` (empty = everyone),
 `baseUrl`, `api`, `apiKey` (may be `$LLM_API_KEY` / `${LLM_API_KEY}`, expanded by Pi from the pod
 environment — put the variable in the `MachineProfile` env or an agent profile), optional
 `compat`, and a hand-maintained `models` list (`id`, `name`, `reasoning`, `input`, `cost`,
 `contextWindow`, `maxTokens`). The controller merges all providers matching an account's groups
 into the `pi-providers` entry of the profiles Secret; `fleet-sync-profiles` writes the result to
 `~/.pi/agent/models.json` and `~/.omp/agent/models.json` on the machine, so the provider and its
-models appear in model discovery and tasks. Changing a `PiProvider` reconciles every account and
+models appear in model discovery and tasks. Changing a `PiSharedProvider` reconciles every account and
 reaches running machines within a few seconds. This takes precedence over the old hand-mounted
 `models.json` from `MachineProfile.spec.files` only when no such file mount shadows it.
 
@@ -75,7 +75,7 @@ spec:
     GITEA_ACCESS_TOKEN: "${GITEA_TOKEN}"  # from the agent's profiles, per task
 ---
 apiVersion: fleet.niki-on-github.github.io/v1alpha1
-kind: PiProvider
+kind: PiSharedProvider
 metadata: {name: gateway, namespace: fleet-system}
 spec:
   description: Internal LLM gateway

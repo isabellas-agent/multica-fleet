@@ -28,7 +28,6 @@
     <form method="post" action="/account/key" class="stack">
       <input type="hidden" name="csrf" value="{{ user.csrf }}">
       <label>Personal access key
-        {%- if let Some(u) = tokens_url %} <small><a href="{{ u }}" rel="noopener" target="_blank">create one in Multica ↗</a></small>{% endif %}
         <input type="password" name="key" required autocomplete="off" spellcheck="false" minlength="8" maxlength="512">
       </label>
       <div class="form-actions"><button type="submit">Save key</button></div>

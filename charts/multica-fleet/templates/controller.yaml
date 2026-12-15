@@ -15,7 +15,7 @@ rules:
     verbs: [get, list, watch, patch, update, delete]
   # MCP servers are declarative (kubectl / GitOps); the controller resolves agent profiles from them
   - apiGroups: [fleet.niki-on-github.github.io]
-    resources: [mcpservers, piproviders]
+    resources: [mcpservers, pisharedproviders]
     verbs: [get, list, watch]
   - apiGroups: [fleet.niki-on-github.github.io]
     resources: [accounts/status, machines/status, machineprofiles/status, accounts/finalizers, machines/finalizers]

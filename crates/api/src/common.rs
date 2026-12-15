@@ -30,7 +30,7 @@ pub const ENV_PROFILES_SECRET: &str = "env-profiles";
 /// read as a profile.
 pub const AGENTS_MAP_KEY: &str = "agents.map";
 /// Key in the env profiles Secret with the generated Pi/OMP `models.json` document
-/// (`{"providers": {...}}`), merged from the `PiProvider`s the account's groups may use.
+/// (`{"providers": {...}}`), merged from the `PiSharedProvider`s the account's groups may use.
 /// Not a `.json` key, so it is never read as a profile.
 pub const PI_PROVIDERS_KEY: &str = "pi-providers";
 

@@ -387,11 +387,11 @@ fn reserved(name: &str) -> bool {
 
 /// The agent profiles Secret as machines read it: every `<profile>.json` with its MCP server names
 /// resolved from the `McpServer`s the account may use ([`api::mcp::resolve_profile`]), plus the
-/// generated Pi/OMP model catalog (`pi-providers`) from the allowed `PiProvider`s.
+/// generated Pi/OMP model catalog (`pi-providers`) from the allowed `PiSharedProvider`s.
 pub fn resolve_profiles(
     data: Option<&BTreeMap<String, ByteString>>,
     servers: &[api::McpServer],
-    pi_providers: &[api::PiProvider],
+    pi_providers: &[api::PiSharedProvider],
     groups: &[String],
 ) -> BTreeMap<String, ByteString> {
     let mut out: BTreeMap<String, ByteString> = data
@@ -409,7 +409,7 @@ pub fn resolve_profiles(
             Some((k.clone(), ByteString(out.to_string().into_bytes())))
         })
         .collect();
-    if let Some(catalog) = api::pi_provider::resolve(pi_providers, groups) {
+    if let Some(catalog) = api::pi_shared_provider::resolve(pi_providers, groups) {
         out.insert(
             api::PI_PROVIDERS_KEY.into(),
             ByteString(catalog.to_string().into_bytes()),
@@ -425,7 +425,7 @@ pub fn copies(
     account: &Account,
     sources: &[Secret],
     servers: &[api::McpServer],
-    pi_providers: &[api::PiProvider],
+    pi_providers: &[api::PiSharedProvider],
 ) -> Vec<Secret> {
     let acc = account.metadata.name.clone().unwrap_or_default();
     let mut out: Vec<Secret> = vec![];

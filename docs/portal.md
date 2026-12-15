@@ -11,12 +11,12 @@ the browser never talks to Kubernetes, and no page needs inline JavaScript or st
 | Machines | `/` | user | list with live phase (SSE), create/edit (one name field — also the runtime name in Multica — + machine profile), pause/resume, delete, kept volumes |
 | Machine detail | `/machines/{name}` | user | state, "Running now" (the machine's active tasks), Multica runtimes, disk meters, machine profile facts, file upload, "Open shell" (only if shells are enabled for the user; CLI logins are on Subscriptions) |
 | Terminal | `/machines/{name}/terminal` | user (shell: per account/admin setting; login: allow-list, opened from Subscriptions) | xterm.js over a WebSocket proxied to `fleet-agent` |
-| Agents | `/agents` | user | list of agents with what each is doing right now; create/edit in a dialog (machine, then the CLI of that machine — both only at creation —, subscription of that CLI, model, agent profiles with live collision check); activity dialog (current task + its latest steps) |
+| Agents | `/agents` | user | list of agents with what each is doing right now; create/edit in a dialog (machine, then the CLI of that machine — both only at creation —, subscription of that CLI, model, agent profiles with live collision check); the agent's Multica description is generated and points back to its page here; activity dialog (current task + its latest steps) |
 | Usage | `/usage` | user | each subscription's plan limits once (asked by the portal itself, no machine needed), then per machine its own logins and token usage (see below); loaded with a spinner |
 | Machine profiles | `/profiles` | user | read-only list of the admin-managed `MachineProfile`s, validity, "used by", example YAML |
 | Agent profiles | `/agent-profiles` | user | named sets of environment variables (values shown and editable: "List" tab with key/value rows or "Text" tab with one `KEY=value` box) and MCP servers visible to the user's groups (picked in the profile dialog); the list shows a profile's MCP servers and its number of variables |
 | Subscriptions | `/subscriptions` | user | CLI logins: one subscription = one CLI (harness) + one credential (a token, an API key or the CLI's login file, see below); "Open login terminal" runs a CLI's login command on a running machine |
-| Account | `/account` | user | without a linked Multica user: only the onboarding dialog (no navigation; link to Multica's token settings); linked: account facts and "Replace Multica key" |
+| Account | `/account` | user | without a linked Multica user: only the onboarding dialog (no navigation; says where in Multica to create a key); linked: account facts and "Replace Multica key" |
 | Audit log | `/audit` | admin | the whole audit log with filters (action, who) |
 | Admin | `/admin` | admin | all accounts (limits, shell), all machines (pause/delete), machine profiles, machine image prefetch (see `operations.md`), MCP servers (read-only, with an example), capacity per node |
 
@@ -28,8 +28,8 @@ verified ID token only). The provider configuration (`portal.providers` in the c
 admin (`admins`). An empty `access` means everyone the provider authenticates.
 
 The first step after login is linking a Multica key (`GET /api/me`). Until then every page leads to
-`/account`, which shows only the key dialog — no navigation — with a link to Multica's token settings
-(`FLEET_MULTICA_APP_URL` + `FLEET_MULTICA_WORKSPACE`: `<app>/<workspace>/settings?tab=tokens`). The `Account` is keyed by
+`/account`, which shows only the key dialog — no navigation — and says where in Multica to create a
+personal access key. The `Account` is keyed by
 `(issuer, subject)`; the key Secret lives in `fleet-system` and the controller copies it into the
 account namespace. If `FLEET_PORTAL_REQUIRE_EMAIL_MATCH` is on, the Multica email must match the
 OIDC email.
