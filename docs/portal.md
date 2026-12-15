@@ -18,7 +18,7 @@ the browser never talks to Kubernetes, and no page needs inline JavaScript or st
 | Subscriptions | `/subscriptions` | user | CLI logins: one subscription = one CLI (harness) + one credential (a token, an API key or the CLI's login file, see below); "Open login terminal" runs a CLI's login command on a running machine |
 | Account | `/account` | user | without a linked Multica user: only the onboarding dialog (no navigation; link to Multica's token settings); linked: account facts and "Replace Multica key" |
 | Audit log | `/audit` | admin | the whole audit log with filters (action, who) |
-| Admin | `/admin` | admin | all accounts (limits, shell), all machines (pause/delete), machine profiles, MCP servers (read-only, with an example), capacity per node |
+| Admin | `/admin` | admin | all accounts (limits, shell), all machines (pause/delete), machine profiles, machine image prefetch (see `operations.md`), MCP servers (read-only, with an example), capacity per node |
 
 ## Identity and permissions
 
@@ -206,7 +206,7 @@ detail). Events go to the log (target `audit`) and, if `FLEET_PORTAL_AUDIT_DIR` 
 `FLEET_RETENTION_AUDIT_LOG` (default `90d`) are pruned when the day changes.
 
 Actions: `login`, `account.create`, `account.key.replace`, `machine.create/update/pause/resume/delete/upload`,
-`volume.delete`, `terminal.open/close`, `agent-profile.save/delete`, `subscription.save/delete`, `agent.create/update`, `admin.account`, `admin.machine.pause/resume/delete`.
+`volume.delete`, `terminal.open/close`, `agent-profile.save/delete`, `subscription.save/delete`, `agent.create/update`, `admin.account`, `admin.machine.pause/resume/delete`, `admin.prefetch.start/stop`.
 
 The audit log has its own page (`/audit`, admins) with filters for action and actor and the newest
 500 events; the Admin page links to it instead of duplicating the table.

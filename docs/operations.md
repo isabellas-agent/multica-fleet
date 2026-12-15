@@ -78,6 +78,19 @@ spec:
 Machines keep running through portal/controller upgrades; only the machine image change restarts
 them.
 
+## Machine image prefetch
+
+Machine images are large; the first start of a machine (or an update to a new image) on a node waits
+for the pull. Admin → "Machine image prefetch" → **Prefetch images** pulls every image in use (all
+`MachineProfile` images and `FLEET_MACHINE_IMAGE`) onto every Linux node ahead of time: the portal
+applies the DaemonSet `machine-image-prefetch` in `fleet-system` (one init container per image with
+`imagePullPolicy: Always` that only runs `true`, then a `sleep` container of 1m CPU / 8Mi that keeps
+the pod — and so the images — on the node, protected from the kubelet's image GC). It tolerates all
+taints. Click it again after a new image was published (moving tags like `:main` are pulled again);
+**Remove** deletes the DaemonSet. The page shows how many nodes are done. The portal's Role allows
+only `get/patch/delete` on that one DaemonSet. Kata runtime classes use the images the node's
+containerd pulled; with a confidential guest-pull setup nothing can be prefetched on the host.
+
 ## Kept volumes and quota
 
 With `Retain`, a deleted machine's `home`/`data`/`docker` PVCs stay in its namespace and are deleted

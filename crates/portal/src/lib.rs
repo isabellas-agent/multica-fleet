@@ -9,6 +9,7 @@ pub mod audit;
 pub mod limits;
 pub mod machines;
 pub mod oidc;
+pub mod prefetch;
 pub mod profiles;
 pub mod providers;
 pub mod secrets;

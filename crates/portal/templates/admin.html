@@ -75,6 +75,18 @@
   </div>
 </section>
 
+<section class="card" id="prefetch">
+  <div class="card-header"><div><h2>Machine image prefetch</h2><p class="hint">Pulls the machine images onto every node now, so the next machine start or update does not wait for the download. Runs as the DaemonSet <code>machine-image-prefetch</code> in <code>fleet-system</code>, which keeps the images on the nodes; run it again after a new image was published.</p></div>
+    <div class="actions">
+      <form method="post" action="/admin/prefetch/start"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button type="submit">{% if prefetch.nodes.is_some() %}Prefetch again{% else %}Prefetch images{% endif %}</button></form>
+      {% if prefetch.nodes.is_some() %}<form method="post" action="/admin/prefetch/stop"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button type="submit" class="secondary">Remove</button></form>{% endif %}
+    </div></div>
+  <div class="card-body">
+    <p>{% match prefetch.nodes %}{% when Some with ((want, ready)) %}{% if prefetch.done() %}<span class="badge ok">done</span> on {{ ready }} of {{ want }} nodes{% else %}<span class="badge warn">pulling</span> {{ ready }} of {{ want }} nodes ready{% endif %}{% if !prefetch.started.is_empty() %} <span class="hint">· started {{ prefetch.started }}</span>{% endif %} <a href="/admin#prefetch">refresh</a>{% when None %}<span class="badge idle">not running</span>{% endmatch %}</p>
+    <p class="hint">Images: {% for i in prefetch.images %}<code>{{ i }}</code> {% endfor %}</p>
+  </div>
+</section>
+
 <section class="card">
   <div class="card-header"><div><h2>MCP servers</h2><p class="hint">Declarative: <code>McpServer</code> resources in <code>fleet-system</code> (<code>kubectl -n fleet-system get mcpservers</code>). Users in one of a server's groups can add it to their agent profiles; there is no MCP configuration in the web UI.</p></div><span class="count">{{ mcp.len() }}</span></div>
   <div class="table-wrap">

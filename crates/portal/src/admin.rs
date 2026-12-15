@@ -26,6 +26,7 @@ pub fn routes() -> Router<AppState> {
         .route("/admin", get(overview))
         .route("/admin/accounts/{name}", post(account_settings))
         .route("/admin/machines/{ns}/{name}/{action}", post(machine_action))
+        .route("/admin/prefetch/{action}", post(prefetch_action))
 }
 
 pub struct AccountRow {
@@ -55,6 +56,20 @@ struct AdminPage {
     nodes: Vec<NodeRow>,
     default_max: u32,
     shell_users: bool,
+    prefetch: crate::prefetch::Status,
+}
+
+/// Every machine image in use: the profiles' and the installation default (sorted, unique).
+fn machine_images(profiles: &[api::MachineProfile], cfg: &api::Config) -> Vec<String> {
+    let mut v: Vec<String> = profiles
+        .iter()
+        .map(|p| p.spec.image.trim().to_string())
+        .chain([cfg.machine_image.clone()])
+        .filter(|i| !i.is_empty())
+        .collect();
+    v.sort();
+    v.dedup();
+    v
 }
 
 fn require_admin(user: &Session) -> Result<(), AppError> {
@@ -142,7 +157,9 @@ async fn overview(State(st): State<AppState>, User(user): User) -> Result<Respon
         .map_err(AppError::kube)?
         .items;
     let nodes = capacity(&nodes, &machines, &shared, &st.0.config);
+    let prefetch = crate::prefetch::status(kube, machine_images(&shared, &st.0.config)).await;
     Ok(page(AdminPage {
+        prefetch,
         csrf: Some(user.csrf.clone()),
         user,
         accounts: account_rows,
@@ -234,6 +251,44 @@ async fn account_settings(
 #[derive(Deserialize)]
 struct CsrfOnly {
     csrf: String,
+}
+
+/// Starts (again) or removes the machine image prefetch DaemonSet.
+async fn prefetch_action(
+    State(st): State<AppState>,
+    User(user): User,
+    Path(action): Path<String>,
+    Form(f): Form<CsrfOnly>,
+) -> Result<Response, AppError> {
+    require_admin(&user)?;
+    csrf_check(&user, &f.csrf)?;
+    let kube = &st.0.kube;
+    let detail = match action.as_str() {
+        "start" => {
+            let images = machine_images(&crate::profiles::shared(&st).await?, &st.0.config);
+            let stamp = time::OffsetDateTime::now_utc()
+                .format(&time::format_description::well_known::Rfc3339)
+                .unwrap_or_default();
+            crate::prefetch::start(kube, &images, &stamp)
+                .await
+                .map_err(AppError::kube)?;
+            images.join(",")
+        }
+        "stop" => {
+            crate::prefetch::stop(kube).await.map_err(AppError::kube)?;
+            String::new()
+        }
+        _ => return Err(AppError(StatusCode::NOT_FOUND, "unknown action".into())),
+    };
+    st.0.audit
+        .record(Audit::event(
+            &user,
+            &format!("admin.prefetch.{action}"),
+            crate::prefetch::NAME,
+            detail,
+        ))
+        .await;
+    Ok(Redirect::to("/admin#prefetch").into_response())
 }
 
 async fn machine_action(
