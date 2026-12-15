@@ -1,22 +1,23 @@
 {% extends "base.html" %}
-{% block title %}Log in · multica-fleet{% endblock %}
+{% block title %}Sign in · multica-fleet{% endblock %}
 {% block page %}login{% endblock %}
 {% block body %}
-<div class="auth">
-  <div>
+<main class="auth">
+  <div class="auth-panel">
     <a class="brand" href="/"><span class="brand-mark">mf</span> multica-fleet</a>
-    <div class="card">
-      <div class="card-body">
-        <h1>Sign in</h1>
-        <p class="hint">Your own Multica machines on Kubernetes. Continue with your organisation's login.</p>
-        {% if let Some(e) = error %}<div class="alert alert-error" role="alert"><p>{{ e }}</p></div>{% endif %}
-        <ul class="providers">
-          {% for p in providers %}
-          <li><a class="button" href="/auth/{{ p.id }}/login">{{ p.display_name }}</a></li>
-          {% endfor %}
-        </ul>
+    <div class="auth-card">
+      <div>
+        <h1>Welcome back</h1>
+        <p class="lead">Your own Multica machines on Kubernetes.</p>
       </div>
+      {% if let Some(e) = error %}<div class="alert alert-error" role="alert"><p>{{ e }}</p></div>{% endif %}
+      <ul class="providers">
+        {% for p in providers %}
+        <li><a class="button" href="/auth/{{ p.id }}/login">Continue with {{ p.display_name }}</a></li>
+        {% endfor %}
+      </ul>
     </div>
+    <p class="auth-foot">Sign in with your organisation's account.</p>
   </div>
-</div>
+</main>
 {% endblock %}

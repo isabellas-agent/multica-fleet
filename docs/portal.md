@@ -11,12 +11,12 @@ the browser never talks to Kubernetes, and no page needs inline JavaScript or st
 | Machines | `/` | user | list with live phase (SSE), create/edit (one name field — also the runtime name in Multica — + machine profile), pause/resume, delete, kept volumes |
 | Machine detail | `/machines/{name}` | user | state, "Running now" (the machine's active tasks), Multica runtimes, disk meters, machine profile facts, file upload, "Open shell" (only if shells are enabled for the user; CLI logins are on Subscriptions) |
 | Terminal | `/machines/{name}/terminal` | user (shell: per account/admin setting; login: allow-list, opened from Subscriptions) | xterm.js over a WebSocket proxied to `fleet-agent` |
-| Agents | `/agents` | user | list of agents with what each is doing right now; create/edit in a dialog (CLI/runtime only at creation, subscription of that CLI, model, agent profiles with live collision check); activity dialog (current task + its latest steps) |
-| Usage | `/usage` | user | each subscription's plan limits once, then per machine its own logins and token usage (see below); loaded with a spinner |
+| Agents | `/agents` | user | list of agents with what each is doing right now; create/edit in a dialog (machine, then the CLI of that machine — both only at creation —, subscription of that CLI, model, agent profiles with live collision check); activity dialog (current task + its latest steps) |
+| Usage | `/usage` | user | each subscription's plan limits once (asked by the portal itself, no machine needed), then per machine its own logins and token usage (see below); loaded with a spinner |
 | Machine profiles | `/profiles` | user | read-only list of the admin-managed `MachineProfile`s, validity, "used by", example YAML |
-| Agent profiles | `/agent-profiles` | user | named sets of environment variables (values shown and editable: key/value rows or one `KEY=value` text box, switchable) and MCP servers visible to the user's groups |
-| Subscriptions | `/subscriptions` | user | CLI logins: one subscription = one CLI (harness) + its credential variables, e.g. `CLAUDE_CODE_OAUTH_TOKEN`; "Open login terminal" runs a CLI's login command on a running machine |
-| Account | `/account` | user | Multica key onboarding/replace, retention settings |
+| Agent profiles | `/agent-profiles` | user | named sets of environment variables (values shown and editable: "List" tab with key/value rows or "Text" tab with one `KEY=value` box) and MCP servers visible to the user's groups (picked in the profile dialog); the list shows a profile's MCP servers and its number of variables |
+| Subscriptions | `/subscriptions` | user | CLI logins: one subscription = one CLI (harness) + one credential (a token, an API key or the CLI's login file, see below); "Open login terminal" runs a CLI's login command on a running machine |
+| Account | `/account` | user | without a linked Multica user: only the onboarding dialog (no navigation; link to Multica's token settings); linked: account facts and "Replace Multica key" |
 | Audit log | `/audit` | admin | the whole audit log with filters (action, who) |
 | Admin | `/admin` | admin | all accounts (limits, shell), all machines (pause/delete), machine profiles, MCP servers (read-only, with an example), capacity per node |
 
@@ -27,7 +27,9 @@ verified ID token only). The provider configuration (`portal.providers` in the c
 `FLEET_PORTAL_OIDC_PROVIDERS_FILE`) maps claims and decides who may log in (`access`) and who is an
 admin (`admins`). An empty `access` means everyone the provider authenticates.
 
-The first step after login is linking a Multica key (`GET /api/me`). The `Account` is keyed by
+The first step after login is linking a Multica key (`GET /api/me`). Until then every page leads to
+`/account`, which shows only the key dialog — no navigation — with a link to Multica's token settings
+(`FLEET_MULTICA_APP_URL` + `FLEET_MULTICA_WORKSPACE`: `<app>/<workspace>/settings?tab=tokens`). The `Account` is keyed by
 `(issuer, subject)`; the key Secret lives in `fleet-system` and the controller copies it into the
 account namespace. If `FLEET_PORTAL_REQUIRE_EMAIL_MATCH` is on, the Multica email must match the
 OIDC email.
@@ -43,7 +45,7 @@ Secret `envp-<account>` (fleet-system); the controller copies it to `env-profile
 resolves them against the `McpServer` resources in `fleet-system` and the account owner's OIDC groups
 (`Account.spec.owner.groups`, refreshed at every login) and writes the full MCP configuration into
 the copy. A server the user may not see, or an invalid one, is dropped there. Users cannot write MCP
-configuration in the web UI — the page only lists the servers they may use, with the `${VAR}`
+configuration in the web UI — the profile dialog only lists the servers they may use, with the `${VAR}`
 placeholders a profile has to provide.
 
 Which agent uses which subscription and profiles is stored by the portal in the **agents map**: key
@@ -59,19 +61,40 @@ agent whose profiles set one variable to different values. The dialog checks thi
 browser from per-variable fingerprints (HMAC of name+value with a per-session key — values never
 reach the browser) and the server checks again on save.
 
-Variables are ordinary environment variables: the edit dialog shows their values. The editor shows one
-row per variable (name, value, remove) and switches to a single text box with one `KEY=value` per
-line (`#` comments allowed there); without JavaScript only the text box is shown. The web UI shows
+Variables are ordinary environment variables: the edit dialog shows their values. The editor has two
+tabs, only one is shown: "List" (one row per variable: name, value, remove) and "Text" (a single box
+with one `KEY=value` per line, `#` comments allowed there); without JavaScript only the text box is
+shown. The web UI shows
 no example credentials or example manifests (those are in `operations.md`).
 
 ## Subscriptions
 
 A subscription is the login of one agent CLI: a name, a type (the harness: Claude Code, Codex,
-OpenCode, Pi, Oh My Pi — the Multica runtime `provider`; fixed once created) and environment
-variables. For Claude Code it is simply `CLAUDE_CODE_OAUTH_TOKEN` (the long-lived token `claude
-setup-token` prints; the portal removes line-wrap whitespace and checks the `sk-ant-` form). Other
-CLIs get their API key variable (`OPENAI_API_KEY`, `OPENCODE_API_KEY`, `ANTHROPIC_API_KEY`, …); a new
-subscription's form starts with the variables of its CLI.
+OpenCode, Pi, Oh My Pi — the Multica runtime `provider`; fixed once created) and **one credential**.
+The form shows a single field for the picked CLI, no variable editor:
+
+| CLI | Field | Stored as |
+|---|---|---|
+| Claude Code | token from `claude setup-token` (whitespace from line wraps removed, `sk-ant-` checked) | `CLAUDE_CODE_OAUTH_TOKEN` |
+| OpenCode | OpenCode Zen / Go API key | `OPENCODE_API_KEY` |
+| Codex | login file `~/.codex/auth.json` | `CODEX_AUTH_JSON` |
+| Pi | login file `~/.pi/agent/auth.json` | `PI_AUTH_JSON` |
+| Oh My Pi | login file `~/.omp/agent/auth.json` | `OMP_AUTH_JSON` |
+
+A login file is pasted, or taken from a running machine: next to the field are "Open login terminal
+on <machine>" buttons (the CLI's login command, e.g. `pi` → `/login`, `codex login --device-auth`), and
+"…or take `~/<file>` from <machine>" makes the portal read the file from that machine's home on save
+(fleet-agent `GET /v1/login-file?cli=`, only these three paths). It must be a non-empty JSON object
+and is stored compact. Editing keeps the stored credential when the field is left empty; values are
+never shown again. Older subscriptions with other variables keep them until a new credential is saved.
+
+On the machine, `agent-env-profile` writes a login file into the task's agent home
+(`/data/agent-homes/<agent>/.pi/agent/auth.json`, `.omp/agent/auth.json`; Codex: the task's
+`$CODEX_HOME/auth.json`) and removes the variable from the CLI's environment. It writes only when the
+file is missing or the subscription changed since (hash in `<file>.fleet-sub`), so the CLI's own token
+refreshes in that file are kept. Caveat: OAuth logins rotate their refresh token; several agents (or
+machines) refreshing copies of one login can invalidate each other — Claude Code's `setup-token`
+tokens and API keys do not have this problem.
 
 An agent uses at most one subscription, and only one of its own CLI: the Agents dialog lists only
 those, and the server refuses another. Because the credential is an environment variable applied per
@@ -141,12 +164,19 @@ web UI** usage feature (MIT) to the new architecture:
   one section per machine: login line, plan-limit meters (with "resets in …"), tiles for the
   current 5-hour block/today/7 days/30 days, models of the 7 days, 14 daily bars, and the OpenCode
   Go windows. Stale answers (provider unreachable) keep the last good numbers and say so.
-- **Subscriptions first**: the collectors also read the tokens of the mounted agent profiles Secret
-  and label them `agent profile sub_<name>`. The portal shows every configured subscription once
-  — its plan-limit windows (Claude Code) or OpenCode Go windows from the first machine that reports
-  it, a fresh answer preferred — however many agents or machines use it. Those groups are left out of
-  the machine sections, which keep the machine's own CLI logins and the transcript token usage. A
-  subscription without a collector (e.g. Codex) or without a running machine says so.
+- **Subscriptions first, independent of machines** (HOME-25): a subscription's plan limits depend
+  only on its credential, so the portal asks the providers itself with the stored credential
+  (`crates/portal/src/limits.rs`, cached 5 min per credential, last good answer kept when a request
+  fails): Claude's OAuth usage endpoint for `CLAUDE_CODE_OAUTH_TOKEN` (and a Pi/Oh My Pi login
+  file's valid `anthropic` OAuth access token — never refreshed), OpenCode Go's usage endpoint for
+  `OPENCODE_API_KEY` and the `opencode-go` key of a login file. Every subscription is shown once,
+  also when no machine runs. Only when the portal has no answer, a machine's report of the same
+  subscription is used (the collectors label profile tokens `agent profile sub_<name>`). Those groups
+  are left out of the machine sections, which keep the machine's own CLI logins and the transcript
+  token usage — that part is per machine by nature. A machine that does not answer shows "Machine not
+  available." Endpoints: `FLEET_PORTAL_CLAUDE_LIMITS_URL`, `FLEET_PORTAL_OPENCODE_GO_URL` (`off`
+  disables). An extra per-user usage container was not needed: the portal already holds the
+  credentials and asks only the providers, never a user's machine, for them.
 - The page renders at once; its content comes from `GET /usage/data`, loaded with a spinner (asking
   every machine can take seconds). The web UI's `WEBUI_*` variables still apply via the machine profile env
   (`WEBUI_CLAUDE_LIMITS=0`, `WEBUI_OPENCODE_GO_USAGE=0`, `WEBUI_CLAUDE_LIMITS_URL`,

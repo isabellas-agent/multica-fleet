@@ -3,12 +3,16 @@
 
 multica:
   serverUrl: ""            # FLEET_MULTICA_SERVER_URL (required), e.g. http://multica-backend.multica.svc:8080
-  appUrl: ""               # FLEET_MULTICA_APP_URL
+  appUrl: ""               # FLEET_MULTICA_APP_URL: Multica web app, e.g. https://multica.example
+  workspace: ""            # FLEET_MULTICA_WORKSPACE: workspace slug; onboarding links to <appUrl>/<workspace>/settings?tab=tokens
 
 portal:
   requireEmailMatch: true  # FLEET_PORTAL_REQUIRE_EMAIL_MATCH
   url: ""                  # FLEET_PORTAL_URL (required): public URL, e.g. https://fleet.example
   sessionTTL: 8h           # FLEET_PORTAL_SESSION_TTL
+  # Subscription plan limits are asked by the portal itself (needs HTTPS egress); "off" disables one.
+  claudeLimitsUrl: ""      # FLEET_PORTAL_CLAUDE_LIMITS_URL, default https://api.anthropic.com/api/oauth/usage
+  opencodeGoUrl: ""        # FLEET_PORTAL_OPENCODE_GO_URL, default https://opencode.ai/zen/go/v1/usage
   # OIDC providers (plan: OIDC in the portal). clientSecretRef = Secret in the release namespace.
   providers: []
   #  - id: kanidm

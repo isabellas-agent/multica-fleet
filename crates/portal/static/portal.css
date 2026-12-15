@@ -47,6 +47,8 @@
 }
 
 * { box-sizing: border-box; }
+/* `hidden` wins over component display rules (an empty collision alert showed as a red bar) */
+[hidden] { display: none !important; }
 body { margin: 0; background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased; }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
@@ -221,12 +223,70 @@ pre { overflow: auto; max-height: 24rem; background: var(--surface-2); border: 1
 .empty-state h3 { color: var(--text); margin-bottom: .35rem; }
 .divider { border: 0; border-top: 1px solid var(--border); margin: 1.25rem 0; }
 
-/* ---------- login */
-.auth { min-height: 100vh; display: grid; place-items: center; padding: 2rem; }
-.auth .card { width: min(26rem, 100%); }
-.auth .brand { justify-content: center; margin-bottom: 1.25rem; font-size: 1.2rem; }
-.providers { list-style: none; padding: 0; margin: 1.25rem 0 0; display: grid; gap: .6rem; }
-.providers .button { width: 100%; padding: .7rem 1rem; }
+/* ---------- login and onboarding (no sidebar) */
+.auth {
+  min-height: 100vh; display: grid; place-items: center; padding: 2rem 1rem;
+  background:
+    radial-gradient(60rem 40rem at 10% -10%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 60%),
+    radial-gradient(50rem 35rem at 110% 110%, color-mix(in srgb, #7c3aed 20%, transparent), transparent 60%),
+    var(--bg);
+}
+.auth-panel { width: min(28rem, 100%); display: flex; flex-direction: column; align-items: stretch; gap: 1.5rem; }
+.auth-panel.wide { width: min(36rem, 100%); }
+.auth-panel > .brand { justify-content: center; font-size: 1.25rem; padding: 0; }
+.auth-panel > .brand .brand-mark { width: 40px; height: 40px; border-radius: 11px; font-size: .95rem; box-shadow: 0 8px 24px color-mix(in srgb, var(--accent) 35%, transparent); }
+.auth-card {
+  background: color-mix(in srgb, var(--surface) 88%, transparent); border: 1px solid var(--border);
+  border-radius: 18px; padding: 2rem; box-shadow: 0 24px 60px rgb(0 0 0 / 18%); backdrop-filter: blur(8px);
+  display: flex; flex-direction: column; gap: 1.1rem;
+}
+.auth-card h1 { font-size: 1.5rem; }
+.auth-card .lead { color: var(--muted); margin: 0; }
+.providers { list-style: none; padding: 0; margin: .25rem 0 0; display: grid; gap: .6rem; }
+.providers .button { width: 100%; padding: .75rem 1rem; font-size: .98rem; justify-content: space-between; }
+.providers .button::after { content: "→"; font-weight: 600; transition: transform .15s; }
+.providers .button:hover::after { transform: translateX(3px); }
+.auth-foot { text-align: center; font-size: .82rem; color: var(--muted); }
+.auth-foot form { display: inline; margin: 0; }
+.auth-user { display: flex; align-items: center; gap: .6rem; padding: .6rem .75rem; border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--border); font-size: .9rem; }
+.auth-user .who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.steps-list { list-style: none; counter-reset: step; margin: 0; padding: 0; display: grid; gap: .85rem; }
+.steps-list > li { counter-increment: step; display: grid; grid-template-columns: 1.9rem 1fr; gap: .75rem; align-items: start; }
+.steps-list > li::before {
+  content: counter(step); display: grid; place-items: center; width: 1.9rem; height: 1.9rem; border-radius: 50%;
+  background: var(--accent-soft); color: var(--accent-text); font-weight: 700; font-size: .85rem;
+}
+.steps-list > li > div { padding-top: .2rem; min-width: 0; }
+.steps-list p { margin: .15rem 0 0; }
+
+/* ---------- account (linked) */
+.profile-card { overflow: hidden; }
+.profile-hero {
+  display: flex; align-items: center; gap: 1rem; padding: 1.5rem 1.5rem 1.25rem;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 14%, transparent), transparent 70%);
+  border-bottom: 1px solid var(--border);
+}
+.profile-hero .avatar { width: 52px; height: 52px; font-size: 1.3rem; background: linear-gradient(135deg, var(--accent), #7c3aed); color: #fff; }
+.profile-hero .who { flex: 1; min-width: 0; }
+.profile-hero .who strong { display: block; font-size: 1.1rem; }
+.profile-hero .who small { display: block; overflow: hidden; text-overflow: ellipsis; }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 0; }
+.fact { padding: 1rem 1.5rem; border-bottom: 1px solid var(--border); min-width: 0; }
+.fact .label { font-size: .78rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.fact .value { margin-top: .25rem; overflow-wrap: anywhere; }
+.profile-section { padding: 1.25rem 1.5rem; }
+.profile-section > summary { display: flex; align-items: center; justify-content: space-between; gap: 1rem; list-style: none; font-weight: 600; }
+.profile-section > summary::-webkit-details-marker { display: none; }
+.profile-section > summary::after { content: "›"; color: var(--muted); font-size: 1.2rem; transition: transform .12s; }
+.profile-section[open] > summary::after { transform: rotate(90deg); }
+.profile-section > summary small { display: block; font-weight: 400; }
+.profile-section form { margin-top: 1rem; }
+
+/* ---------- tabs (segmented control) */
+.tabs { display: inline-flex; gap: 2px; padding: 2px; border-radius: var(--radius-sm); background: var(--surface-2); border: 1px solid var(--border); }
+.tabs button { background: transparent; border: 0; color: var(--muted); padding: .25rem .75rem; font-size: .82rem; font-weight: 550; border-radius: 6px; box-shadow: none; }
+.tabs button:hover { background: var(--surface); color: var(--text); border: 0; }
+.tabs button.active { background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
 
 /* ---------- terminal */
 #terminal { height: 72vh; background: #0b0e14; padding: .5rem; border-radius: var(--radius); border: 1px solid var(--border); }
@@ -371,7 +431,7 @@ progress.meter.meter-full::-moz-progress-bar { background: var(--bad); }
 /* key/value editor for environment variables (portal.js builds the rows) */
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .kv-editor { display: grid; gap: .45rem; }
-.kv-head { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
+.kv-head { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; }
 .kv-label { font-weight: 600; }
 .kv-text { display: grid; gap: .3rem; }
 .kv-rows { display: grid; gap: .4rem; }
@@ -396,3 +456,8 @@ button.secondary.busy::after { border-color: color-mix(in srgb, var(--text) 25%,
 .htmx-indicator { opacity: 0; transition: opacity .2s; }
 .slow-note { position: fixed; right: 1rem; bottom: 1rem; max-width: 26rem; z-index: 100; box-shadow: var(--shadow); background: var(--surface); }
 .load-error { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+
+/* subscription credential (one block per CLI, portal.js shows the picked one) */
+.cred { display: grid; gap: .75rem; }
+.cred > p { margin: 0; }
+.cred-logins { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .5rem; }

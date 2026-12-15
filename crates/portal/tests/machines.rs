@@ -434,16 +434,23 @@ async fn subscriptions() {
     let s = alice();
     let (st, _, body) = call(app(&k.uri()), get("/subscriptions", &s)).await;
     assert_eq!(st, StatusCode::OK, "{body}");
-    // one CLI per subscription; a new Claude Code subscription starts with its token variable
+    // one credential field per CLI, no variable editor
     assert!(
-        body.contains(r#"<option value="claude" data-template="CLAUDE_CODE_OAUTH_TOKEN=""#),
+        body.contains(r#"<option value="claude" selected>Claude Code</option>"#),
         "{body}"
     );
     assert!(
-        body.contains(">CLAUDE_CODE_OAUTH_TOKEN=</textarea>"),
+        body.contains(r#"<input type="password" name="cred_claude""#),
         "{body}"
     );
-    // the login terminals moved here from the machine page
+    assert!(body.contains(r#"<textarea name="cred_pi""#), "{body}");
+    assert!(body.contains(r#"<select name="from_pi">"#), "{body}");
+    assert!(!body.contains("data-kv"), "{body}");
+    // login terminals: next to the credential and in their own card
+    assert!(
+        body.contains(r#"href="/subscriptions/login?machine=web&amp;login=pi""#),
+        "{body}"
+    );
     assert!(
         body.contains(r#"action="/subscriptions/login""#)
             && body.contains(r#"<option value="web">"#)
@@ -454,15 +461,15 @@ async fn subscriptions() {
         post(
             "/subscriptions",
             &s,
-            "name=max&harness=claude&vars=CLAUDE_CODE_OAUTH_TOKEN%3Dghp_nope",
+            "name=max&harness=claude&cred_claude=ghp_nope&cred_pi=",
         ),
     )
     .await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(body.contains("not a Claude token") && body.contains("data-open-on-load"));
     assert!(
-        body.contains("CLAUDE_CODE_OAUTH_TOKEN=ghp_nope</textarea>"),
-        "typed text is kept"
+        !body.contains("ghp_nope"),
+        "credentials are not echoed back"
     );
     assert!(common::applied(&k).await.is_empty());
 
@@ -471,7 +478,7 @@ async fn subscriptions() {
         post(
             "/subscriptions",
             &s,
-            "name=max&harness=claude&description=Max&vars=CLAUDE_CODE_OAUTH_TOKEN%3Dsk-ant-oat01-abcdef0123456789%20abc",
+            "name=max&harness=claude&description=Max&cred_claude=sk-ant-oat01-abcdef0123456789%20abc&cred_pi=",
         ),
     )
     .await;
@@ -485,8 +492,41 @@ async fn subscriptions() {
     let max = decode(&secret["data"]["sub_max.json"]);
     assert_eq!(max["harness"], json!("claude"));
     assert_eq!(
-        max["vars"]["CLAUDE_CODE_OAUTH_TOKEN"],
-        json!("sk-ant-oat01-abcdef0123456789abc")
+        max["vars"],
+        json!({"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-abcdef0123456789abc"})
+    );
+
+    // Pi: the login file is taken from the running machine
+    use wiremock::matchers::{method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let agent = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/login-file"))
+        .and(query_param("cli", "pi"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"path": "~/.pi/agent/auth.json", "content": "{\"anthropic\": {\"type\": \"oauth\"}}"}),
+        ))
+        .mount(&agent)
+        .await;
+    let (st, loc, body) = call(
+        app_a(&k.uri(), Some(agent.uri())),
+        post(
+            "/subscriptions",
+            &s,
+            "name=pi1&harness=pi&cred_pi=&from_pi=web",
+        ),
+    )
+    .await;
+    assert_eq!(
+        (st, loc.as_deref()),
+        (StatusCode::SEE_OTHER, Some("/subscriptions")),
+        "{body}"
+    );
+    let applied = common::applied(&k).await;
+    let pi = decode(&applied.last().unwrap().1["data"]["sub_pi1.json"]);
+    assert_eq!(
+        pi["vars"]["PI_AUTH_JSON"],
+        json!(r#"{"anthropic":{"type":"oauth"}}"#)
     );
 
     let (st, loc, _) = call(

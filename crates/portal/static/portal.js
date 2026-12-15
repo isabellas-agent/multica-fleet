@@ -201,6 +201,28 @@
     });
   }
 
+  // New agent: the machine picker narrows the CLI dropdown to that machine's runtimes.
+  function filterRuntimes(machineSelect) {
+    var form = machineSelect.closest('form');
+    var rt = form && form.querySelector('select[name=runtime_id]');
+    if (!rt) return;
+    var first = null;
+    Array.prototype.forEach.call(rt.options, function (o) {
+      var hide = o.getAttribute('data-machine') !== machineSelect.value;
+      o.hidden = hide;
+      o.disabled = hide;
+      if (!hide && !first) first = o;
+    });
+    var cur = rt.options[rt.selectedIndex];
+    if ((!cur || cur.disabled) && first) {
+      rt.value = first.value;
+      rt.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  }
+  document.addEventListener('change', function (e) {
+    if (e.target.matches && e.target.matches('select[data-machine-select]')) filterRuntimes(e.target);
+  });
+
   document.addEventListener('change', function (e) {
     if (!e.target.matches || !e.target.matches('select[name=runtime_id]')) return;
     var form = e.target.closest('form');
@@ -209,22 +231,17 @@
     if (form) { filterSubscriptions(form); checkCollisions(form); }
   });
 
-  // New subscription: the CLI decides which variables the form starts with.
+  // New subscription: only the picked CLI's credential field is shown and submitted.
+  function showCredential(select) {
+    var form = select.closest('form');
+    form.querySelectorAll('[data-cred-for]').forEach(function (block) {
+      var on = block.getAttribute('data-cred-for') === select.value;
+      block.hidden = !on;
+      block.querySelectorAll('input, textarea, select').forEach(function (el) { el.disabled = !on; });
+    });
+  }
   document.addEventListener('change', function (e) {
-    if (!e.target.matches || !e.target.matches('select[data-harness-select]')) return;
-    var form = e.target.closest('form');
-    var opt = e.target.options[e.target.selectedIndex];
-    var hint = form.querySelector('[data-harness-hint]');
-    if (hint) hint.textContent = opt.textContent + ': ' + (opt.getAttribute('data-hint') || '');
-    var ed = form.querySelector('[data-kv]');
-    if (!ed) return;
-    var area = ed.querySelector('textarea');
-    if (ed.dataset.mode === 'rows') kvSync(ed);
-    // only replace what the user has not filled in yet
-    var untouched = kvParse(area.value).every(function (kv) { return kv[1] === ''; });
-    if (!untouched) return;
-    area.value = opt.getAttribute('data-template') || '';
-    if (ed.dataset.mode === 'rows') kvShowRows(ed);
+    if (e.target.matches && e.target.matches('select[data-harness-select]')) showCredential(e.target);
   });
 
   document.addEventListener('submit', function (e) {
@@ -286,7 +303,7 @@
 
   // --- environment variable editor --------------------------------------------------------------
   // [data-kv] wraps a textarea of KEY=value lines (the form value). It is shown as editable
-  // key/value rows; "Edit as text" switches to the textarea and back. The textarea is kept in sync,
+  // key/value rows; the "List" / "Text" tabs switch between the rows and the textarea. The textarea is kept in sync,
   // so the form posts the same text in both modes (and works without JavaScript).
   function kvParse(text) {
     var rows = [];
@@ -333,6 +350,14 @@
     row.appendChild(key); row.appendChild(val); row.appendChild(del);
     return row;
   }
+  function kvTabs(ed, mode) {
+    ed.querySelectorAll('[data-kv-mode]').forEach(function (b) {
+      var on = b.getAttribute('data-kv-mode') === mode;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    ed.dataset.mode = mode;
+  }
   function kvShowRows(ed) {
     var box = ed.querySelector('[data-kv-rows]');
     box.innerHTML = '';
@@ -346,25 +371,25 @@
     box.appendChild(add);
     box.hidden = false;
     ed.querySelector('.kv-text').hidden = true;
-    ed.querySelector('[data-kv-toggle]').textContent = 'Edit as text';
-    ed.dataset.mode = 'rows';
+    kvTabs(ed, 'rows');
   }
   function kvShowText(ed) {
-    kvSync(ed);
+    if (ed.dataset.mode === 'rows') kvSync(ed);
     ed.querySelector('[data-kv-rows]').hidden = true;
     ed.querySelector('.kv-text').hidden = false;
-    ed.querySelector('[data-kv-toggle]').textContent = 'Edit as rows';
-    ed.dataset.mode = 'text';
+    kvTabs(ed, 'text');
   }
   function kvInit(ed) {
     if (ed.dataset.mode) return;
-    var toggle = ed.querySelector('[data-kv-toggle]');
-    toggle.hidden = false;
-    toggle.addEventListener('click', function () {
-      if (ed.dataset.mode === 'rows') { kvShowText(ed); ed.querySelector('textarea').focus(); }
+    var tabs = ed.querySelector('[data-kv-tabs]');
+    tabs.hidden = false;
+    tabs.addEventListener('click', function (e) {
+      var b = e.target.closest('[data-kv-mode]');
+      if (!b || b.getAttribute('data-kv-mode') === ed.dataset.mode) return;
+      if (b.getAttribute('data-kv-mode') === 'text') { kvShowText(ed); ed.querySelector('textarea').focus(); }
       else {
         var text = ed.querySelector('textarea').value;
-        if (/^\s*#/m.test(text) && !window.confirm('Comment lines are dropped in the row view. Continue?')) return;
+        if (/^\s*#/m.test(text) && !window.confirm('Comment lines are dropped in the list view. Continue?')) return;
         kvShowRows(ed);
       }
     });
@@ -375,6 +400,14 @@
 
   function init() {
     document.querySelectorAll('[data-kv]').forEach(kvInit);
+    document.querySelectorAll('select[data-harness-select]').forEach(showCredential);
+    document.querySelectorAll('select[data-machine-select]').forEach(function (m) {
+      // start on the machine of the preselected runtime
+      var rt = m.closest('form').querySelector('select[name=runtime_id]');
+      var cur = rt && rt.options[rt.selectedIndex];
+      if (cur && cur.getAttribute('data-machine')) m.value = cur.getAttribute('data-machine');
+      filterRuntimes(m);
+    });
     document.querySelectorAll('form').forEach(function (f) {
       if (f.querySelector('select[data-subscription]')) filterSubscriptions(f);
       if (f.querySelector('input[data-vars], select[data-subscription]')) checkCollisions(f);

@@ -94,10 +94,10 @@ async fn login_page_lists_providers_with_security_headers() {
     let (r, body) = send(get("/login", None)).await;
     assert_eq!(r.status(), StatusCode::OK);
     assert!(
-        body.contains(r#"href="/auth/kanidm/login">Kanidm<"#),
+        body.contains(r#"href="/auth/kanidm/login">Continue with Kanidm<"#),
         "{body}"
     );
-    assert!(body.contains(r#"href="/auth/entra/login">Microsoft<"#));
+    assert!(body.contains(r#"href="/auth/entra/login">Continue with Microsoft<"#));
     assert!(!body.contains("hx-headers"));
     let csp = r.headers()[header::CONTENT_SECURITY_POLICY]
         .to_str()

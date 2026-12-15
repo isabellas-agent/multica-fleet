@@ -2,29 +2,47 @@
 {% block title %}Subscriptions · multica-fleet{% endblock %}
 {% block page %}subscriptions{% endblock %}
 {% block nav %}{% include "_nav.html" %}{% endblock %}
-{% import "_kv.html" as kv %}
+{# One credential block per CLI (data-cred-for); portal.js shows only the picked CLI's block and
+   disables the others. Login-file CLIs: paste the file or take it from a running machine. #}
+{% macro cred_block(h, editing, machines, current) %}
+<div class="cred" data-cred-for="{{ h.id }}">
+  {% if let Some(path) = h.file %}
+  <label>{{ h.field }}{% if editing %} <small>leave empty to keep the current login{% if !current.is_empty() %} ({{ current }}){% endif %}</small>{% endif %}
+    <textarea name="cred_{{ h.id }}" rows="4" spellcheck="false" autocomplete="off" placeholder="{&quot;…&quot;: {&quot;type&quot;: &quot;oauth&quot;, …}}"></textarea></label>
+  {% if !machines.is_empty() %}
+  <label>…or take <code>~/{{ path }}</code> from <select name="from_{{ h.id }}"><option value="">— pasted above —</option>{% for (name, display) in machines %}<option value="{{ name }}">{{ display }} ({{ name }})</option>{% endfor %}</select></label>
+  {% endif %}
+  {% else %}
+  <label>{{ h.field }}{% if editing %} <small>leave empty to keep the current one{% if !current.is_empty() %} ({{ current }}){% endif %}</small>{% endif %}
+    <input type="password" name="cred_{{ h.id }}" autocomplete="off" spellcheck="false" maxlength="1024"></label>
+  {% endif %}
+  <p class="hint">{{ h.hint }}
+  {%- if let Some(l) = h.login %}{% if machines.is_empty() %} Start one of your <a href="/">machines</a> to open a login terminal.{% else %}
+    <span class="cred-logins">{% for (name, display) in machines %}<a class="button secondary" href="/subscriptions/login?machine={{ name }}&amp;login={{ l }}" target="_blank" rel="noopener">Open login terminal on {{ display }} ↗</a>{% endfor %}</span>{% endif %}{% endif %}</p>
+</div>
+{% endmacro %}
 
-{% macro sub_form(s, text, editing, harnesses, csrf) %}
+{% macro sub_form(s, editing, harnesses, machines, csrf, err) %}
 <form method="post" action="/subscriptions" class="modal-card">
   <header class="modal-head">
     <h2>{% if editing %}Edit subscription <code>{{ s.name }}</code>{% else %}New subscription{% endif %}</h2>
     <button type="button" class="icon-button" data-close-dialog aria-label="Close">×</button>
   </header>
   <div class="modal-body stack">
+    {% if !err.is_empty() %}<div class="alert alert-error" role="alert"><p>{{ err }}</p></div>{% endif %}
     <input type="hidden" name="csrf" value="{{ csrf }}">
     {% if editing %}<input type="hidden" name="editing" value="1"><input type="hidden" name="name" value="{{ s.name }}"><input type="hidden" name="harness" value="{{ s.harness }}">{% endif %}
     <div class="form-grid">
       {% if !editing %}
       <label>Name <small>lowercase, digits, -</small><input name="name" value="{{ s.name }}" required maxlength="30" pattern="[a-z]([a-z0-9-]*[a-z0-9])?"></label>
       <label>CLI <small>fixed once created</small>
-        <select name="harness" data-harness-select>{% for h in harnesses %}<option value="{{ h.id }}" data-template="{{ h.template() }}" data-hint="{{ h.hint }}"{% if h.id == s.harness %} selected{% endif %}>{{ h.label }}</option>{% endfor %}</select></label>
+        <select name="harness" data-harness-select>{% for h in harnesses %}<option value="{{ h.id }}"{% if h.id == s.harness %} selected{% endif %}>{{ h.label }}</option>{% endfor %}</select></label>
       {% else %}
       <p class="full">CLI: <strong>{{ s.harness_label() }}</strong></p>
       {% endif %}
       <label class="full">Description <input name="description" value="{{ s.description }}" maxlength="200"></label>
     </div>
-    {% call kv::kv_editor("vars", text, "Variables", "set for the tasks of the agents that use this subscription") %}{% endcall %}
-    {% if !editing %}<p class="hint" data-harness-hint>{% for h in harnesses %}{% if h.id == s.harness %}{{ h.label }}: {{ h.hint }}{% endif %}{% endfor %}</p>{% endif %}
+    {% for h in harnesses %}{% if !editing || h.id == s.harness %}{% call cred_block(h, editing, machines, s.credential_summary()) %}{% endcall %}{% endif %}{% endfor %}
   </div>
   <footer class="modal-foot">
     <button type="button" class="secondary" data-close-dialog>Cancel</button>
@@ -38,7 +56,7 @@
   <div>
     <h1>Subscriptions</h1>
     <p>Logins of the agent CLIs: a subscription belongs to one CLI (Claude Code, Codex, OpenCode, Pi, Oh My Pi) and holds its
-    credentials as environment variables. Each agent uses at most one subscription of its CLI, picked on the <a href="/agents">Agents</a> page;
+    credential — a token, an API key or the CLI's login file. Each agent uses at most one subscription of its CLI, picked on the <a href="/agents">Agents</a> page;
     several subscriptions can run side by side on one machine, each isolated to its own agents.</p>
   </div>
   <div class="actions"><button type="button" data-open-dialog="sub-new">+ New subscription</button></div>
@@ -56,13 +74,13 @@
       <div class="agent-avatar provider-{{ s.harness }}" aria-hidden="true">{{ s.name.chars().next().unwrap_or('?') }}</div>
       <div class="item-main">
         <div class="item-title"><strong>{{ s.name }}</strong> <span class="tag">{{ s.harness_label() }}</span>{% if !s.description.is_empty() %} <span class="hint">{{ s.description }}</span>{% endif %}</div>
-        <div class="item-meta">{% for v in s.var_names() %}<span class="tag tag-var">{{ v }}</span>{% endfor %}</div>
+        <div class="item-meta"><span class="tag tag-var">{{ s.credential_summary() }}</span></div>
       </div>
       <div class="actions end">
         <button type="button" class="secondary" data-open-dialog="sub-edit-{{ s.name }}">Edit</button>
         <form method="post" action="/subscriptions/{{ s.name }}/delete" data-confirm="Delete subscription {{ s.name }}? Agents using it fall back to the machine's own login."><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary danger" type="submit">Delete</button></form>
       </div>
-      <dialog id="sub-edit-{{ s.name }}" class="modal">{% call sub_form(s, s.vars_text(), true, harnesses, user.csrf) %}{% endcall %}</dialog>
+      <dialog id="sub-edit-{{ s.name }}" class="modal">{% call sub_form(s, true, harnesses, machines, user.csrf, "") %}{% endcall %}</dialog>
     </li>
   {% endfor %}
   </ul>
@@ -87,6 +105,6 @@
   </div>
 </section>
 
-<dialog id="sub-new" class="modal"{% if error.is_some() && !editing %} data-open-on-load{% endif %}>{% if error.is_some() && !editing %}{% call sub_form(form, self.new_text(), false, harnesses, user.csrf) %}{% endcall %}{% else %}{% call sub_form(self.new_form(), self.new_text(), false, harnesses, user.csrf) %}{% endcall %}{% endif %}</dialog>
-{% if error.is_some() && editing %}<dialog id="sub-retry" class="modal" data-open-on-load>{% call sub_form(form, form_text, true, harnesses, user.csrf) %}{% endcall %}</dialog>{% endif %}
+<dialog id="sub-new" class="modal"{% if error.is_some() && !editing %} data-open-on-load{% endif %}>{% call sub_form(self.new_form(), false, harnesses, machines, user.csrf, self.dialog_error(false)) %}{% endcall %}</dialog>
+{% if error.is_some() && editing %}<dialog id="sub-retry" class="modal" data-open-on-load>{% call sub_form(form, true, harnesses, machines, user.csrf, self.dialog_error(true)) %}{% endcall %}</dialog>{% endif %}
 {% endblock %}

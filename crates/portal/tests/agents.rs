@@ -281,7 +281,9 @@ async fn agents_on_own_machines() {
         "{body}"
     );
     assert!(
-        body.contains("opus</option>") && body.contains(r#">claude — "#),
+        body.contains("opus</option>")
+            && body.contains(r#"data-machine="web" title="runtime "#)
+            && body.contains(">Claude Code<"),
         "{body}"
     );
     let discovered = |reqs: Vec<wiremock::Request>| {

@@ -19,6 +19,8 @@ operation:
 
 | Value | Meaning |
 |---|---|
+| `multica.appUrl`, `multica.workspace` | Multica web app and workspace slug: the onboarding page links to `<appUrl>/<workspace>/settings?tab=tokens` to create a personal access key (no workspace: the app itself) |
+| `portal.claudeLimitsUrl`, `portal.opencodeGoUrl` | endpoints the portal asks for subscription plan limits (defaults: Anthropic's OAuth usage, OpenCode Go usage); the portal needs HTTPS egress to them; `off` disables one |
 | `machine.maxMachinesPerUser` | `pods` quota per account and the portal's machine limit |
 | `machine.maximums.*` | per-machine CPU/memory/data maximum a user may pick |
 | `storage.reclaimPolicy` | `Retain` (default) keeps volumes of deleted machines, `Delete` removes them with the machine |
@@ -44,7 +46,6 @@ spec:
   description: Standard machine with Docker
   image: ghcr.io/isabellas-agent/multica-fleet-machine:main
   docker: {enabled: true}
-  sandbox: required
   maxConcurrentTasks: 4
   resources: {cpuLimit: "8", memoryLimit: 16Gi}
   storage: {data: 100Gi}

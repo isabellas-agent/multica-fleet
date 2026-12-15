@@ -123,7 +123,10 @@ impl Portal {
             .timeout(timeout)
             .send()
             .await
-            .map_err(|e| format!("machine not reachable: {e}"))?;
+            .map_err(|e| {
+                tracing::debug!(machine, error = %e, "fleet-agent not reachable");
+                "machine not available".to_string()
+            })?;
         if !r.status().is_success() {
             return Err(format!("fleet-agent returned {}", r.status()));
         }
@@ -172,7 +175,10 @@ impl Portal {
             .timeout(Duration::from_secs(30))
             .send()
             .await
-            .map_err(|e| format!("machine not reachable: {e}"))?;
+            .map_err(|e| {
+                tracing::debug!(machine, error = %e, "fleet-agent not reachable");
+                "machine not available".to_string()
+            })?;
         let status = r.status();
         let body: serde_json::Value = r
             .json()
@@ -186,6 +192,44 @@ impl Portal {
                 .unwrap_or_else(|| format!("fleet-agent returned {status}")));
         }
         Ok(body)
+    }
+
+    /// A CLI's login file on the machine (`GET /v1/login-file`), e.g. Pi's `auth.json` after a
+    /// login terminal ran there.
+    pub async fn agent_login_file(
+        &self,
+        namespace: &str,
+        machine: &str,
+        cli: &str,
+    ) -> Result<String, String> {
+        let (url, token) = self.agent(namespace, machine);
+        let target =
+            reqwest::Url::parse_with_params(&format!("{url}/v1/login-file"), &[("cli", cli)])
+                .map_err(|e| e.to_string())?;
+        let r = self
+            .http
+            .get(target)
+            .bearer_auth(token)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|_| "machine not available".to_string())?;
+        let status = r.status();
+        let body: Value = r
+            .json()
+            .await
+            .map_err(|_| format!("fleet-agent returned {status}"))?;
+        if !status.is_success() {
+            return Err(body
+                .get("error")
+                .and_then(Value::as_str)
+                .map(String::from)
+                .unwrap_or_else(|| format!("fleet-agent returned {status}")));
+        }
+        body.get("content")
+            .and_then(Value::as_str)
+            .map(String::from)
+            .ok_or_else(|| "fleet-agent returned no content".into())
     }
 
     /// Writes a file below the agent's home (≤ 1 MiB, mode 0600).
@@ -207,7 +251,10 @@ impl Portal {
             .body(body)
             .send()
             .await
-            .map_err(|e| format!("machine not reachable: {e}"))?;
+            .map_err(|e| {
+                tracing::debug!(machine, error = %e, "fleet-agent not reachable");
+                "machine not available".to_string()
+            })?;
         if r.status().is_success() {
             return Ok(());
         }

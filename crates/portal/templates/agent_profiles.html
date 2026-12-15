@@ -62,7 +62,7 @@
       <div class="item-main">
         <div class="item-title"><strong>{{ p.name }}</strong>{% if !p.description.is_empty() %} <span class="hint">{{ p.description }}</span>{% endif %}</div>
         <div class="item-meta">
-          {% for v in p.var_names %}<span class="tag tag-var">{{ v }}</span>{% else %}<span class="hint">no variables</span>{% endfor %}
+          <span class="tag tag-var">{% match p.var_names.len() %}{% when 0 %}no variables{% when 1 %}1 variable{% when n %}{{ n }} variables{% endmatch %}</span>
           {% for m in p.mcp %}<span class="tag tag-mcp" title="MCP server">⚡ {{ m }}</span>{% endfor %}
         </div>
         {% if !p.mcp_gone.is_empty() %}<small class="cell-sub error">No longer available to you (skipped): {{ p.mcp_gone.join(", ") }}</small>{% endif %}
@@ -78,19 +78,6 @@
   </ul>
   {% endif %}
 </section>
-
-  <section class="card">
-    <div class="card-header"><div><h2>MCP servers available to you</h2><p class="hint">Managed by the admins as <code>McpServer</code> resources; pick them in a profile.</p></div><span class="count">{{ mcp.len() }}</span></div>
-    {% if mcp.is_empty() %}<div class="card-body"><p class="hint">None for your groups yet.</p></div>{% else %}
-    <ul class="item-list compact">
-    {% for m in mcp %}
-      <li class="item"><div class="item-main"><div class="item-title"><strong>{{ m.name }}</strong> <span class="tag">{{ m.kind }}</span></div>
-        {% if !m.description.is_empty() %}<small class="cell-sub">{{ m.description }}</small>{% endif %}
-        {% if !m.needs.is_empty() %}<small class="cell-sub">needs {% for n in m.needs %}<code>{{ n }}</code> {% endfor %}</small>{% endif %}</div></li>
-    {% endfor %}
-    </ul>
-    {% endif %}
-  </section>
 
 <dialog id="profile-new" class="modal"{% if error.is_some() && !editing && !form.name.is_empty() %} data-open-on-load{% endif %}>{% call profile_form(form, false, mcp, user.csrf) %}{% endcall %}</dialog>
 {% if error.is_some() && editing %}<dialog id="profile-retry" class="modal" data-open-on-load>{% call profile_form(form, true, mcp, user.csrf) %}{% endcall %}</dialog>{% endif %}

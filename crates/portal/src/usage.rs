@@ -9,11 +9,11 @@
 //! the machine, exactly as the web UI did.
 //!
 //! Subscriptions (`crate::subscriptions`) come first: the plan limits of each configured
-//! subscription are shown once — the machines all see the same subscriptions (they mount the same
-//! profiles Secret, `usage_cli.py` labels their tokens `agent profile sub_<name>`), so the first
-//! machine that reports a subscription answers for it, however many agents use it. The machine
-//! sections below show what is not a subscription: the machine's own CLI logins and the token
-//! usage from its transcripts.
+//! subscription are shown once, asked by the portal itself with the subscription's credential
+//! (`crate::limits`), so they show without a running machine. Only when the portal cannot answer
+//! for a subscription, the first machine that reports it (`usage_cli.py` labels profile tokens
+//! `agent profile sub_<name>`) is used. The machine sections below show what is not a
+//! subscription: the machine's own CLI logins and the token usage from its transcripts.
 //!
 //! The page itself renders at once; its content (`/usage/data`) is loaded with a spinner, since
 //! asking every machine can take seconds.
@@ -424,25 +424,34 @@ pub struct SubscriptionUsage {
     pub note: Option<String>,
 }
 
-/// One entry per subscription: its limit windows from the first machine that reports them (a
-/// fresh answer preferred over a stale or failed one).
+/// One entry per subscription: its limit windows as the portal asked them (`own`, per
+/// subscription name), else from the first machine that reports them (a fresh answer preferred
+/// over a stale or failed one).
 pub fn subscription_usage(
     subs: &[crate::subscriptions::Subscription],
+    own: &std::collections::BTreeMap<String, Vec<(&'static str, LimitGroup)>>,
     payloads: &[&Value],
     now: f64,
 ) -> Vec<SubscriptionUsage> {
     let collectors: [(&str, &'static str); 2] = [
-        ("claude_limits", "Plan limits"),
-        ("opencode_go", "OpenCode Go"),
+        ("claude_limits", crate::limits::CLAUDE_LABEL),
+        ("opencode_go", crate::limits::GO_LABEL),
     ];
     subs.iter()
         .map(|sub| {
             let mut groups = vec![];
+            let mine = own.get(&sub.name).map(Vec::as_slice).unwrap_or_default();
             for (key, label) in collectors {
-                let found: Vec<LimitGroup> = payloads
+                let found: Vec<LimitGroup> = mine
                     .iter()
-                    .flat_map(|p| parse_list::<LimitGroup>(p.get(key)).0)
-                    .filter(|g| subscription_sources(&g.sources).contains(&sub.name))
+                    .filter(|(l, _)| *l == label)
+                    .map(|(_, g)| g.clone())
+                    .chain(
+                        payloads
+                            .iter()
+                            .flat_map(|p| parse_list::<LimitGroup>(p.get(key)).0)
+                            .filter(|g| subscription_sources(&g.sources).contains(&sub.name)),
+                    )
                     .collect();
                 let best = found
                     .iter()
@@ -455,12 +464,10 @@ pub fn subscription_usage(
             }
             let note = if !groups.is_empty() {
                 None
-            } else if payloads.is_empty() {
-                Some("No running machine to ask; start one to see usage.".to_string())
             } else if matches!(sub.harness.as_str(), "claude" | "opencode" | "pi" | "omp") {
-                Some("No usage reported for it yet (only Claude Code tokens and OpenCode Go keys have plan limits to show).".to_string())
+                Some("No plan limits to show for this credential (only Claude subscription logins and OpenCode Go keys have them).".to_string())
             } else {
-                Some(format!("No usage collector for {} yet.", sub.harness_label()))
+                Some(format!("No usage source for {} yet.", sub.harness_label()))
             };
             SubscriptionUsage {
                 name: sub.name.clone(),
@@ -705,14 +712,21 @@ async fn data(State(st): State<AppState>, User(user): User) -> Result<Response, 
             }
         }
     });
-    let (machines, payloads): (Vec<MachineUsage>, Vec<Option<Value>>) =
-        join_all(futures).await.into_iter().unzip();
-    let payloads: Vec<&Value> = payloads.iter().flatten().collect();
-    let subscriptions = subscription_usage(
-        &crate::subscriptions::subscriptions_of(&stored),
-        &payloads,
-        now,
+    let subs = crate::subscriptions::subscriptions_of(&stored);
+    let own = subs.iter().map(|sub| {
+        let portal = portal.clone();
+        async move {
+            let groups = crate::limits::of_subscription(&portal.http, &portal.config, sub).await;
+            (sub.name.clone(), groups)
+        }
+    });
+    let ((machines, payloads), own): ((Vec<MachineUsage>, Vec<Option<Value>>), Vec<_>) = tokio::join!(
+        async { join_all(futures).await.into_iter().unzip() },
+        join_all(own)
     );
+    let own = own.into_iter().collect();
+    let payloads: Vec<&Value> = payloads.iter().flatten().collect();
+    let subscriptions = subscription_usage(&subs, &own, &payloads, now);
     Ok(Html(
         UsageData {
             subscriptions,
@@ -836,21 +850,33 @@ mod tests {
             sub("team", "codex"),
             sub("idle", "claude"),
         ];
-        let u = subscription_usage(&subs, &[&a, &b], now);
+        let none = std::collections::BTreeMap::new();
+        let u = subscription_usage(&subs, &none, &[&a, &b], now);
         assert_eq!(u.len(), 3);
         assert_eq!(u[0].groups.len(), 1);
         assert_eq!(u[0].groups[0].0, "Plan limits");
         assert_eq!(u[0].groups[0].1.windows[0].percent_text, "20%"); // the fresh answer
         assert_eq!(u[0].groups[0].1.via, "max plan");
         assert!(u[1].note.as_deref().unwrap().contains("Codex"));
-        assert!(u[2].note.as_deref().unwrap().contains("No usage reported"));
-        assert!(
-            subscription_usage(&subs, &[], now)[0]
-                .note
-                .as_deref()
-                .unwrap()
-                .contains("start one")
-        );
+        assert!(u[2].note.as_deref().unwrap().contains("No plan limits"));
+        // the portal's own answer wins over the machines'
+        let own_group = crate::usage::LimitGroup {
+            windows: vec![Window {
+                id: "five_hour".into(),
+                label: "5 hours".into(),
+                percent: 7.0,
+                ..Default::default()
+            }],
+            checked_at: Some(now),
+            ..Default::default()
+        };
+        let own = std::collections::BTreeMap::from([(
+            "idle".to_string(),
+            vec![(crate::limits::CLAUDE_LABEL, own_group)],
+        )]);
+        let u = subscription_usage(&subs, &own, &[], now);
+        assert_eq!(u[2].groups[0].1.windows[0].percent_text, "7%");
+        assert!(u[0].note.as_deref().unwrap().contains("No plan limits"));
         // the machine section keeps only its own logins
         let m = machine_usage("web", "web", &a, now);
         let c = m.claude.unwrap();

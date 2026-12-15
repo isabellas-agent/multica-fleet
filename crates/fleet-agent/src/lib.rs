@@ -11,6 +11,7 @@
 //! | `GET /v1/tasks` | token | running agent CLI processes: task, issue, model, CPU, memory |
 //! | `GET /v1/terminal` | token | WebSocket terminal: shell or allowed login command ([`terminal`]) |
 //! | `PUT /v1/files?path=` | token | upload a file into the home volume ([`files`]) |
+//! | `GET /v1/login-file?cli=` | token | a CLI's login file (`auth.json` of codex/pi/omp) for a subscription |
 
 pub mod files;
 pub mod terminal;
@@ -93,6 +94,7 @@ pub fn router(state: Arc<AgentState>) -> Router {
             "/v1/files",
             put(files::put_file).layer(DefaultBodyLimit::max(files::MAX_UPLOAD)),
         )
+        .route("/v1/login-file", get(files::get_login_file))
         .route_layer(middleware::from_fn_with_state(state.clone(), auth));
     Router::new()
         .route("/healthz", get(|| async { "ok" }))

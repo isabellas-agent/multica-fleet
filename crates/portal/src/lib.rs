@@ -6,6 +6,7 @@ pub mod admin;
 pub mod agent;
 pub mod agents;
 pub mod audit;
+pub mod limits;
 pub mod machines;
 pub mod oidc;
 pub mod profiles;
@@ -191,16 +192,29 @@ struct LoginPage<'a> {
     error: Option<String>,
 }
 
+/// Linked account: the account page in the app layout.
 #[derive(Template)]
 #[template(path = "account.html")]
 struct AccountPage {
     csrf: Option<String>,
     user: Session,
-    account: Option<api::Account>,
-    multica_app_url: Option<String>,
-    require_email_match: bool,
+    account_name: String,
+    multica_user: String,
+    tokens_url: Option<String>,
     error: Option<String>,
     saved: bool,
+}
+
+/// No account yet: only the key dialog, without the app's navigation (nothing else works
+/// before a Multica user is linked).
+#[derive(Template)]
+#[template(path = "onboarding.html")]
+struct OnboardingPage {
+    csrf: Option<String>,
+    user: Session,
+    tokens_url: Option<String>,
+    require_email_match: bool,
+    error: Option<String>,
 }
 
 async fn account_page(
@@ -208,25 +222,40 @@ async fn account_page(
     User(user): User,
 ) -> Result<Html<String>, AppError> {
     let account = st.0.account_of(&user).await?;
-    account_view(&st, user, account, None, false)
+    account_view(&st, user, linked(account.as_ref()), None, false)
+}
+
+/// `(account name, Multica user id)` of a linked account.
+fn linked(a: Option<&api::Account>) -> Option<(String, String)> {
+    a.map(|a| (a.name_any(), a.spec.multica.user_id.clone()))
 }
 
 fn account_view(
     st: &AppState,
     user: Session,
-    account: Option<api::Account>,
+    linked: Option<(String, String)>,
     error: Option<String>,
     saved: bool,
 ) -> Result<Html<String>, AppError> {
-    page(AccountPage {
-        csrf: Some(user.csrf.clone()),
-        user,
-        account,
-        multica_app_url: st.0.config.multica_app_url.clone(),
-        require_email_match: st.0.config.portal_require_email_match,
-        error,
-        saved,
-    })
+    let tokens_url = st.0.config.multica_tokens_url();
+    match linked {
+        Some((account_name, multica_user)) => page(AccountPage {
+            csrf: Some(user.csrf.clone()),
+            user,
+            account_name,
+            multica_user,
+            tokens_url,
+            error,
+            saved,
+        }),
+        None => page(OnboardingPage {
+            csrf: Some(user.csrf.clone()),
+            user,
+            tokens_url,
+            require_email_match: st.0.config.portal_require_email_match,
+            error,
+        }),
+    }
 }
 
 #[derive(Deserialize)]
@@ -249,7 +278,13 @@ async fn account_key(
     let fail = |msg: &str, existing: Option<api::Account>| -> Result<Response, AppError> {
         Ok((
             StatusCode::UNPROCESSABLE_ENTITY,
-            account_view(&st, user.clone(), existing, Some(msg.to_string()), false)?,
+            account_view(
+                &st,
+                user.clone(),
+                linked(existing.as_ref()),
+                Some(msg.to_string()),
+                false,
+            )?,
         )
             .into_response())
     };
@@ -341,8 +376,9 @@ async fn account_key(
             "",
         ))
         .await;
-    let account = p.account_of(&user).await?;
-    Ok(account_view(&st, user, account, None, true)?.into_response())
+    // the account was just written: show it even if a list does not return it yet
+    let me_link = Some((name, me.id.clone()));
+    Ok(account_view(&st, user, me_link, None, true)?.into_response())
 }
 
 /// User-facing message for a Multica call that got no usable answer.

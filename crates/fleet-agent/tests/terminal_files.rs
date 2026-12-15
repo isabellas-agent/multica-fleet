@@ -166,3 +166,25 @@ async fn upload_writes_private_file_below_home() {
     .unwrap();
     assert_eq!(r.status(), 413);
 }
+
+#[tokio::test]
+async fn login_file_reads_only_known_cli_files() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join(".pi/agent")).unwrap();
+    std::fs::write(home.path().join(".pi/agent/auth.json"), "{\"a\":1}").unwrap();
+    let addr = serve(state(home.path())).await;
+    let http = reqwest::Client::new();
+    let get = |cli: &str, token: &str| {
+        http.get(format!("http://{addr}/v1/login-file?cli={cli}"))
+            .bearer_auth(token)
+            .send()
+    };
+    let r = get("pi", "secret").await.unwrap();
+    assert_eq!(r.status(), 200);
+    let v: serde_json::Value = r.json().await.unwrap();
+    assert_eq!(v["content"], "{\"a\":1}");
+    assert_eq!(v["path"], "~/.pi/agent/auth.json");
+    assert_eq!(get("omp", "secret").await.unwrap().status(), 404);
+    assert_eq!(get("bash", "secret").await.unwrap().status(), 404);
+    assert_eq!(get("pi", "wrong").await.unwrap().status(), 401);
+}

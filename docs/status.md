@@ -27,7 +27,7 @@ design plan. The step-by-step history is in the git log.
 | Portal agent profiles | done | Plain variables (values visible, key/value or text editor), visible MCP servers, audit |
 | Admin page | done | Accounts/limits/shell, all machines, capacity per node, profiles, MCP servers |
 | Audit log | done | JSONL + log, own admin page with filters, retention, all security-relevant actions |
-| Usage page | done | Ported from the multica-agent-runtime web UI: collectors run on the machine (`agents_info.py`), `fleet-agent` `/v1/usage`, portal renders Claude Code usage + plan limits and OpenCode Go windows |
+| Usage page | done | Ported from the multica-agent-runtime web UI: collectors run on the machine (`agents_info.py`), `fleet-agent` `/v1/usage`, portal renders Claude Code usage + plan limits and OpenCode Go windows; subscription plan limits are asked by the portal itself (HOME-25) |
 | Chart + CI | done | CRDs, RBAC, NetworkPolicies, portal/controller deployments, optional Ingress/CA bundle/audit PVC; CI builds, lints, tests, pushes images |
 
 ### Fixed cluster-test findings

@@ -174,5 +174,6 @@ async fn usage_page_survives_an_unreachable_machine() {
     let k = kube().await;
     let (st, body) = get_page(app(&k.uri(), Some("http://127.0.0.1:9")), "/usage/data").await;
     assert_eq!(st, StatusCode::OK, "{body}");
-    assert!(body.contains("Usage unavailable"), "{body}");
+    assert!(body.contains("Machine not available."), "{body}");
+    assert!(!body.contains("error sending request"), "{body}");
 }

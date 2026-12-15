@@ -67,6 +67,54 @@ pub async fn put_file(
     }
 }
 
+/// Login files of the CLIs that log in with a file (HOME-25): after a login terminal ran the CLI's
+/// login, the portal copies the file into a subscription. Only these paths can be read.
+pub const LOGIN_FILES: &[(&str, &str)] = &[
+    ("codex", ".codex/auth.json"),
+    ("pi", ".pi/agent/auth.json"),
+    ("omp", ".omp/agent/auth.json"),
+];
+
+#[derive(Deserialize)]
+pub struct LoginFileQuery {
+    pub cli: String,
+}
+
+/// `GET /v1/login-file?cli=<cli>`: `{"path", "content"}` of the CLI's login file in the home;
+/// 404 when the CLI has no login file or it does not exist yet.
+pub async fn get_login_file(
+    State(st): State<Arc<AgentState>>,
+    Query(q): Query<LoginFileQuery>,
+) -> Response {
+    let Some((_, rel)) = LOGIN_FILES.iter().find(|(c, _)| *c == q.cli) else {
+        return error(
+            StatusCode::NOT_FOUND,
+            format!("{} has no login file", q.cli),
+        );
+    };
+    let target = st.home.join(rel);
+    match tokio::fs::read(&target).await {
+        Ok(data) if data.len() <= MAX_UPLOAD => match String::from_utf8(data) {
+            Ok(content) => {
+                Json(json!({"path": format!("~/{rel}"), "content": content})).into_response()
+            }
+            Err(_) => error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!("~/{rel} is not text"),
+            ),
+        },
+        Ok(_) => error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("~/{rel} is too large"),
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => error(
+            StatusCode::NOT_FOUND,
+            format!("~/{rel} does not exist on this machine: log in first"),
+        ),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
 fn write_atomic(target: &Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let dir = target.parent().unwrap_or(Path::new("."));

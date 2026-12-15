@@ -12,40 +12,27 @@
 {% if let Some(e) = error %}<div class="alert alert-error" role="alert"><p>{{ e }}</p></div>{% endif %}
 {% if saved %}<div class="alert alert-ok" role="status"><p>Your Multica key is saved. Running machines pick it up with their next update.</p></div>{% endif %}
 
-<div class="grid-2">
-{% match account %}
-{% when Some with (a) %}
-  <section class="card">
-    <div class="card-header"><h2>Linked account</h2><span class="badge ok">linked</span></div>
-    <div class="card-body">
-      <dl class="kv">
-        <dt>Account</dt><dd><code>{{ a.metadata.name.as_deref().unwrap_or_default() }}</code></dd>
-        <dt>Namespace</dt><dd><code>fleet-{{ a.metadata.name.as_deref().unwrap_or_default() }}</code></dd>
-        <dt>Login</dt><dd>{{ user.email }}</dd>
-        <dt>Multica user</dt><dd><code>{{ a.spec.multica.user_id }}</code></dd>
-      </dl>
-    </div>
-  </section>
-  <section class="card">
-    <div class="card-header"><div><h2>Replace Multica key</h2><p class="hint">A new key of the same Multica user, e.g. after revoking the old one.</p></div></div>
-    <div class="card-body">
-{% when None %}
-  <section class="card">
-    <div class="card-header"><div><h2>Link your Multica user</h2></div></div>
-    <div class="card-body">
-      <p>To use multica-fleet, link your Multica user: create a personal access key in Multica
-      {%- if let Some(u) = multica_app_url %} (<a href="{{ u }}" rel="noopener" target="_blank">open Multica</a>){% endif %}
-      and paste it below. Machines use this key to register with Multica.</p>
-      {% if require_email_match %}<p class="hint">The key's Multica email must be {{ user.email }}.</p>{% endif %}
-{% endmatch %}
-      <form method="post" action="/account/key" class="stack">
-        <input type="hidden" name="csrf" value="{{ user.csrf }}">
-        <label>Personal access key
-          <input type="password" name="key" required autocomplete="off" spellcheck="false" minlength="8" maxlength="512">
-        </label>
-        <div class="form-actions"><button type="submit">Save key</button></div>
-      </form>
-    </div>
-  </section>
-</div>
+<section class="card profile-card">
+  <div class="profile-hero">
+    <span class="avatar" aria-hidden="true">{{ user.name.chars().next().unwrap_or('?') }}</span>
+    <div class="who"><strong>{{ user.name }}</strong><small class="hint">{{ user.email }}</small></div>
+    <span class="badge ok">Multica linked</span>
+  </div>
+  <div class="facts">
+    <div class="fact"><div class="label">Account</div><div class="value"><code>{{ account_name }}</code></div></div>
+    <div class="fact"><div class="label">Namespace</div><div class="value"><code>fleet-{{ account_name }}</code></div></div>
+    <div class="fact"><div class="label">Multica user</div><div class="value"><code>{{ multica_user }}</code></div></div>
+  </div>
+  <details class="profile-section"{% if error.is_some() %} open{% endif %}>
+    <summary><span>Replace Multica key<small class="hint">A new key of the same Multica user, e.g. after revoking the old one.</small></span></summary>
+    <form method="post" action="/account/key" class="stack">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <label>Personal access key
+        {%- if let Some(u) = tokens_url %} <small><a href="{{ u }}" rel="noopener" target="_blank">create one in Multica ↗</a></small>{% endif %}
+        <input type="password" name="key" required autocomplete="off" spellcheck="false" minlength="8" maxlength="512">
+      </label>
+      <div class="form-actions"><button type="submit">Save key</button></div>
+    </form>
+  </details>
+</section>
 {% endblock %}

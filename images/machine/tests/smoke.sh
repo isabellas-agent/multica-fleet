@@ -151,6 +151,14 @@ out=$(env -u AGENT_ENV_PROFILE AGENT_ENV_PROFILES_FILE="$pdir/p.json" AGENT_ENV_
   AGENT_PROFILES_DIR="$pdir/decl" MULTICA_AGENT_ID=ag-1 ENV_PROFILE_NEXT_CLAUDE=/usr/bin/printenv MULTICA_TASK_ID=t \
   /usr/local/lib/multica-agent-runtime/profile-bin/claude CLAUDE_CODE_OAUTH_TOKEN 2>/dev/null)
 [ "$out" = sub-token ] || fail "agents map not applied: $out"
+# a login-file subscription (pi): written into the agent's home, not passed as a variable
+echo '{"vars":{"PI_AUTH_JSON":"{\"x\":{\"type\":\"api_key\",\"key\":\"k\"}}"},"mcp":{}}' > "$pdir/decl/sub_pi.json"
+echo '{"ag-2":{"subscription":"pi","profiles":[]}}' > "$pdir/decl/agents.map"
+out=$(env -u AGENT_ENV_PROFILE AGENT_ENV_PROFILES_FILE="$pdir/p.json" AGENT_ENV_PROFILE_EVENTS="$pdir/e.jsonl" \
+  AGENT_PROFILES_DIR="$pdir/decl" AGENT_SANDBOX_HOMES="$pdir/homes" MULTICA_AGENT_ID=ag-2 ENV_PROFILE_NEXT_PI=/usr/bin/printenv \
+  MULTICA_TASK_ID=t /usr/local/lib/multica-agent-runtime/profile-bin/pi PI_AUTH_JSON 2>/dev/null || true)
+[ -z "$out" ] || fail "PI_AUTH_JSON passed to pi as a variable"
+[ "$(jq -r .x.key "$pdir/homes/ag-2/.pi/agent/auth.json")" = k ] || fail "pi login file not written"
 rm -rf "$pdir"
 
 step "doctor"

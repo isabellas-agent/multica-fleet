@@ -156,6 +156,13 @@ pub struct RuntimeRow {
     pub online: bool,
 }
 
+impl RuntimeRow {
+    /// The CLI's display name (`Claude Code` for `claude`).
+    pub fn cli_label(&self) -> String {
+        crate::subscriptions::harness_label(&self.provider)
+    }
+}
+
 /// What an agent is doing, from its latest run.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Activity {
@@ -238,6 +245,16 @@ pub struct AgentRow {
     /// Picked profiles that no longer exist.
     pub missing_profiles: Vec<String>,
     pub activity: Activity,
+}
+
+impl AgentsPage {
+    /// Machines with at least one runtime, for the "new agent" form's machine picker (sorted).
+    fn runtime_machines(&self) -> Vec<String> {
+        let mut m: Vec<String> = self.runtimes.iter().map(|r| r.machine.clone()).collect();
+        m.sort();
+        m.dedup();
+        m
+    }
 }
 
 impl AgentRow {

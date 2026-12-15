@@ -3,7 +3,7 @@
 {% block page %}agents{% endblock %}
 {% block nav %}{% include "_nav.html" %}{% endblock %}
 
-{% macro agent_form(ag, editing, runtimes, profiles, subscriptions, ws, csrf, action, form_id) %}
+{% macro agent_form(ag, editing, runtimes, machines, profiles, subscriptions, ws, csrf, action, form_id) %}
 <form method="post" action="{{ action }}" class="modal-card">
   <header class="modal-head">
     <h2>{% if editing %}Edit agent <span class="hint">{{ ag.name }}</span>{% else %}New agent{% endif %}</h2>
@@ -12,11 +12,14 @@
   <div class="modal-body stack">
     <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="ws" value="{{ ws }}">
     <div class="form-grid">
-      <label>Name <input name="name" value="{{ ag.name }}" required maxlength="100"></label>
+      <label class="full">Name <input name="name" value="{{ ag.name }}" required maxlength="100"></label>
       {% if editing %}
-      <p>CLI <small class="hint">fixed once created</small><br><strong>{{ ag.provider }}</strong> <span class="hint">— {{ ag.runtime }} · {{ ag.machine }}</span></p>
+      <p class="full">CLI <small class="hint">fixed once created</small><br><strong>{{ crate::subscriptions::harness_label(ag.provider) }}</strong> <span class="hint">on {{ ag.machine }} · runtime {{ ag.runtime }}</span></p>
       {% else %}
-      <label>CLI <small>runtime · machine; cannot be changed later</small> <select name="runtime_id">{% for r in runtimes %}<option value="{{ r.id }}" data-provider="{{ r.provider }}"{% if r.id == ag.runtime_id %} selected{% endif %}>{{ r.provider }} — {{ r.name }} · {{ r.machine }}{% if !r.online %} (offline){% endif %}</option>{% endfor %}</select></label>
+      <label>Machine <small>cannot be changed later</small>
+        <select data-machine-select aria-label="Machine">{% for m in machines %}<option value="{{ m }}">{{ m }}</option>{% endfor %}</select></label>
+      <label>CLI <small>cannot be changed later</small>
+        <select name="runtime_id">{% for r in runtimes %}<option value="{{ r.id }}" data-provider="{{ r.provider }}" data-machine="{{ r.machine }}" title="runtime {{ r.name }} on {{ r.machine }}"{% if r.id == ag.runtime_id %} selected{% endif %}>{{ r.cli_label() }}{% if !r.online %} (offline){% endif %}</option>{% endfor %}</select></label>
       {% endif %}
       <label class="full">Subscription <small>the login of its CLI (<a href="/subscriptions">manage</a>)</small>
         <select name="subscription" data-subscription{% if editing %} data-provider="{{ ag.provider }}"{% endif %}>
@@ -95,7 +98,7 @@
         <button type="button" class="secondary" data-open-dialog="agent-activity-{{ ag.id }}">Activity</button>
         <button type="button" class="secondary" data-open-dialog="agent-edit-{{ ag.id }}">Edit</button>
       </div>
-      <dialog id="agent-edit-{{ ag.id }}" class="modal">{% call agent_form(ag, true, runtimes.as_slice(), profiles.as_slice(), subscriptions.as_slice(), ws.as_str(), user.csrf.as_str(), format!("/agents/{}", ag.id), ag.id.as_str()) %}{% endcall %}</dialog>
+      <dialog id="agent-edit-{{ ag.id }}" class="modal">{% call agent_form(ag, true, runtimes.as_slice(), self.runtime_machines(), profiles.as_slice(), subscriptions.as_slice(), ws.as_str(), user.csrf.as_str(), format!("/agents/{}", ag.id), ag.id.as_str()) %}{% endcall %}</dialog>
       <dialog id="agent-activity-{{ ag.id }}" class="modal modal-wide" data-load="/agents/{{ ag.id }}/activity?ws={{ ws }}">
         <div class="modal-card">
           <header class="modal-head"><h2>{{ ag.name }} <span class="hint">activity</span></h2><button type="button" class="icon-button" data-close-dialog aria-label="Close">×</button></header>
@@ -110,6 +113,6 @@
 </section>
 
 {% if !runtimes.is_empty() %}
-<dialog id="agent-new" class="modal">{% call agent_form(new_agent(), false, runtimes.as_slice(), profiles.as_slice(), subscriptions.as_slice(), ws.as_str(), user.csrf.as_str(), "/agents".to_string(), "new") %}{% endcall %}</dialog>
+<dialog id="agent-new" class="modal">{% call agent_form(new_agent(), false, runtimes.as_slice(), self.runtime_machines(), profiles.as_slice(), subscriptions.as_slice(), ws.as_str(), user.csrf.as_str(), "/agents".to_string(), "new") %}{% endcall %}</dialog>
 {% endif %}
 {% endblock %}

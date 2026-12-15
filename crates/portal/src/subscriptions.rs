@@ -9,8 +9,11 @@
 //! so the agent selects it through `AGENT_ENV_PROFILE=sub_<name>,<profiles…>` — the machine image
 //! needs nothing new. For Claude Code the subscription is simply `CLAUDE_CODE_OAUTH_TOKEN`.
 //!
-//! Getting a credential: the page opens a CLI's login command in a terminal on one of the user's
-//! running machines (`claude setup-token` prints the token to paste here).
+//! The form asks for exactly one credential, depending on the CLI (HOME-25): a token / API key
+//! (`CLAUDE_CODE_OAUTH_TOKEN`, `OPENCODE_API_KEY`) or the CLI's login file (`auth.json` of Codex,
+//! Pi, Oh My Pi, stored as `CODEX_AUTH_JSON` / `PI_AUTH_JSON` / `OMP_AUTH_JSON`; the machine's
+//! `agent-env-profile` writes it into the agent's home). A login file is pasted or taken from a
+//! running machine after a login terminal ran the CLI's login there (`GET /v1/login-file`).
 
 use std::collections::BTreeMap;
 
@@ -27,9 +30,7 @@ use serde_json::{Value, json};
 
 use api::{Account, Machine};
 
-use crate::secrets::{
-    SUBSCRIPTION_PREFIX, load_profiles, parse_vars, save_profiles, valid_name, vars_of, vars_text,
-};
+use crate::secrets::{SUBSCRIPTION_PREFIX, load_profiles, save_profiles, valid_name, vars_of};
 use crate::session::{Session, User};
 use crate::{AppError, AppState, page};
 
@@ -40,46 +41,75 @@ pub fn routes() -> Router<AppState> {
         .route("/subscriptions/login", get(login))
 }
 
+/// How a CLI's subscription credential is entered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CredKind {
+    /// A token or API key in one input field.
+    Secret,
+    /// The CLI's login file (JSON), pasted or taken from a machine; the path is in the home.
+    LoginFile(&'static str),
+}
+
 /// An agent CLI a subscription can be for. `id` is the Multica runtime `provider`.
 pub struct Harness {
     pub id: &'static str,
     pub label: &'static str,
-    /// Variables a new subscription of this type starts with.
-    pub vars: &'static [&'static str],
-    /// What to put into them.
+    /// The one variable the subscription sets.
+    pub var: &'static str,
+    pub kind: CredKind,
+    /// Label of the credential field.
+    pub field: &'static str,
+    /// How to get the credential.
     pub hint: &'static str,
+    /// Login command (`FLEET_LOGIN_COMMANDS` name) that produces it, if any.
+    pub login: Option<&'static str>,
 }
 
 pub const HARNESSES: &[Harness] = &[
     Harness {
         id: "claude",
         label: "Claude Code",
-        vars: &[CLAUDE_TOKEN_VAR],
-        hint: "the token `claude setup-token` prints (Pro/Max plan); or ANTHROPIC_API_KEY for an API key",
+        var: CLAUDE_TOKEN_VAR,
+        kind: CredKind::Secret,
+        field: "OAuth token",
+        hint: "Run `claude setup-token` in a login terminal (Pro/Max plan) and paste the sk-ant-… token it prints.",
+        login: Some("claude"),
     },
     Harness {
         id: "codex",
         label: "Codex",
-        vars: &["OPENAI_API_KEY"],
-        hint: "an OpenAI API key",
+        var: "CODEX_AUTH_JSON",
+        kind: CredKind::LoginFile(".codex/auth.json"),
+        field: "Login file ~/.codex/auth.json",
+        hint: "Log in with `codex login` in a login terminal, then take its login file from that machine (or paste it).",
+        login: Some("codex"),
     },
     Harness {
         id: "opencode",
         label: "OpenCode",
-        vars: &["OPENCODE_API_KEY"],
-        hint: "an OpenCode Zen/Go key, or the API key variable of another provider",
+        var: "OPENCODE_API_KEY",
+        kind: CredKind::Secret,
+        field: "OPENCODE_API_KEY",
+        hint: "An OpenCode Zen / Go API key.",
+        login: None,
     },
     Harness {
         id: "pi",
         label: "Pi",
-        vars: &[],
-        hint: "the API key variable of the provider, e.g. ANTHROPIC_API_KEY or OPENCODE_API_KEY",
+        var: "PI_AUTH_JSON",
+        kind: CredKind::LoginFile(".pi/agent/auth.json"),
+        field: "Login file ~/.pi/agent/auth.json",
+        hint: "Run pi in a login terminal and log in with /login, then take its login file from that machine (or paste it).",
+        login: Some("pi"),
     },
     Harness {
         id: "omp",
         label: "Oh My Pi",
-        vars: &[],
-        hint: "the API key variable of the provider, e.g. ANTHROPIC_API_KEY or OPENCODE_API_KEY",
+        var: "OMP_AUTH_JSON",
+        kind: CredKind::LoginFile(".omp/agent/auth.json"),
+        field: "Login file ~/.omp/agent/auth.json",
+        hint: "Run omp in a login terminal and log in with /login, then take its login file from that machine (or paste it).",
+        login: Some("omp"),
     },
 ];
 
@@ -87,13 +117,37 @@ pub const HARNESSES: &[Harness] = &[
 pub const CLAUDE_TOKEN_VAR: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 
 impl Harness {
-    /// `VAR=` lines a new subscription of this harness starts with (the form's `data-template`).
-    pub fn template(&self) -> String {
-        self.vars
-            .iter()
-            .map(|v| format!("{v}="))
-            .collect::<Vec<_>>()
-            .join("\n")
+    /// Checks and normalises a credential of this CLI.
+    pub fn clean(&self, raw: &str) -> Result<String, String> {
+        match self.kind {
+            CredKind::Secret if self.var == CLAUDE_TOKEN_VAR => clean_claude_token(raw).ok_or_else(|| {
+                "That is not a Claude token: paste the sk-ant-… value that `claude setup-token` printed.".into()
+            }),
+            CredKind::Secret => {
+                let t = raw.trim();
+                if (8..=1024).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_graphic()) {
+                    Ok(t.to_string())
+                } else {
+                    Err(format!("{}: 8 to 1024 characters without spaces.", self.field))
+                }
+            }
+            CredKind::LoginFile(path) => clean_login_file(raw)
+                .map_err(|e| format!("~/{path} is not a valid login file: {e}.")),
+        }
+    }
+}
+
+/// A login file: a non-empty JSON object (≤ 64 KiB), stored compact.
+pub fn clean_login_file(raw: &str) -> Result<String, String> {
+    let raw = raw.trim();
+    if raw.len() > 64 * 1024 {
+        return Err("larger than 64 KiB".into());
+    }
+    match serde_json::from_str::<Value>(raw) {
+        Ok(Value::Object(m)) if !m.is_empty() => Ok(Value::Object(m).to_string()),
+        Ok(Value::Object(_)) => Err("it is empty: log in first".into()),
+        Ok(_) => Err("expected a JSON object".into()),
+        Err(e) => Err(format!("not JSON ({e})")),
     }
 }
 
@@ -140,8 +194,17 @@ impl Subscription {
     pub fn var_names(&self) -> Vec<String> {
         self.vars.keys().cloned().collect()
     }
-    pub fn vars_text(&self) -> String {
-        vars_text(&self.vars)
+    /// What the list shows about the stored credential (never its value).
+    pub fn credential_summary(&self) -> String {
+        let Some(h) = harness(&self.harness) else {
+            return format!("{} variable(s)", self.vars.len());
+        };
+        match (self.vars.contains_key(h.var), h.kind) {
+            (true, CredKind::LoginFile(p)) => format!("login file ~/{p}"),
+            (true, CredKind::Secret) => h.var.to_string(),
+            // older subscriptions: free variables
+            (false, _) => self.var_names().join(", "),
+        }
     }
     pub fn value(&self) -> Value {
         json!({
@@ -168,12 +231,14 @@ pub fn subscriptions_of(stored: &BTreeMap<String, Value>) -> Vec<Subscription> {
         .collect()
 }
 
-/// Checks a submitted subscription. `exists`: a subscription of that name is stored already.
+/// Checks a submitted subscription. `credential`: the value typed for the CLI (empty: keep
+/// `current`, the stored variables, when editing). `exists`: a subscription of that name is stored.
 pub fn check(
     name: &str,
     harness_id: &str,
     description: &str,
-    vars: &str,
+    credential: &str,
+    current: Option<&BTreeMap<String, String>>,
     editing: bool,
     exists: bool,
 ) -> Result<Subscription, String> {
@@ -186,26 +251,17 @@ pub fn check(
             "A subscription named {name} exists already; edit it instead."
         ));
     }
-    if harness(harness_id).is_none() {
+    let Some(h) = harness(harness_id) else {
         return Err("Pick the CLI this subscription is for.".into());
-    }
-    let mut vars = parse_vars(vars)?;
-    if vars.is_empty() {
-        return Err("A subscription needs at least one variable.".into());
-    }
-    if let Some(raw) = vars.get(CLAUDE_TOKEN_VAR).cloned() {
-        if harness_id != "claude" {
-            return Err(format!(
-                "{CLAUDE_TOKEN_VAR} is for Claude Code subscriptions."
-            ));
+    };
+    let vars = if credential.trim().is_empty() {
+        match current {
+            Some(v) if editing && !v.is_empty() => v.clone(),
+            _ => return Err(format!("{}: {}", h.field, h.hint)),
         }
-        let Some(t) = clean_claude_token(&raw) else {
-            return Err(format!(
-                "{CLAUDE_TOKEN_VAR} is not a Claude token: paste the sk-ant-… value that `claude setup-token` printed."
-            ));
-        };
-        vars.insert(CLAUDE_TOKEN_VAR.into(), t);
-    }
+    } else {
+        BTreeMap::from([(h.var.to_string(), h.clean(credential)?)])
+    };
     Ok(Subscription {
         name: name.to_string(),
         harness: harness_id.to_string(),
@@ -254,33 +310,63 @@ struct SubscriptionsPage {
     csrf: Option<String>,
     user: Session,
     subscriptions: Vec<Subscription>,
-    harnesses: &'static [Harness],
+    harnesses: Vec<HarnessView>,
     machines: Vec<(String, String)>,
     logins: Vec<String>,
-    /// The form to show again after an error (its dialog opens on load), with the variables as typed.
+    /// The form to show again after an error (its dialog opens on load); credentials are not
+    /// echoed back.
     form: Subscription,
-    form_text: String,
     editing: bool,
     error: Option<String>,
 }
 
 impl SubscriptionsPage {
-    /// Empty form for a new subscription (Claude Code first).
+    /// Empty form for a new subscription (Claude Code first), or the one that failed.
     fn new_form(&self) -> Subscription {
+        if self.error.is_some() && !self.editing {
+            return self.form.clone();
+        }
         Subscription {
             harness: HARNESSES[0].id.into(),
             ..Default::default()
         }
     }
-    /// Text of the new-subscription form: what was typed after an error, else the first
-    /// harness's variables.
-    fn new_text(&self) -> String {
-        if self.error.is_some() && !self.editing {
-            self.form_text.clone()
-        } else {
-            HARNESSES[0].template()
+    /// The error inside the dialog that failed (also shown on the page).
+    fn dialog_error(&self, editing: bool) -> String {
+        match &self.error {
+            Some(e) if self.editing == editing => e.clone(),
+            _ => String::new(),
         }
     }
+}
+
+/// A harness as the form shows it.
+pub struct HarnessView {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub field: &'static str,
+    pub hint: &'static str,
+    /// Login file path below the home (login-file CLIs).
+    pub file: Option<&'static str>,
+    /// Login command, if this installation allows it.
+    pub login: Option<&'static str>,
+}
+
+fn harness_views(logins: &[String]) -> Vec<HarnessView> {
+    HARNESSES
+        .iter()
+        .map(|h| HarnessView {
+            id: h.id,
+            label: h.label,
+            field: h.field,
+            hint: h.hint,
+            file: match h.kind {
+                CredKind::LoginFile(p) => Some(p),
+                CredKind::Secret => None,
+            },
+            login: h.login.filter(|l| logins.iter().any(|n| n == l)),
+        })
+        .collect()
 }
 
 async fn render(
@@ -288,7 +374,6 @@ async fn render(
     user: Session,
     a: &Account,
     form: Subscription,
-    form_text: String,
     editing: bool,
     error: Option<String>,
 ) -> Result<Response, AppError> {
@@ -299,17 +384,17 @@ async fn render(
     };
     let acc = a.name_any();
     let (stored, machines) = tokio::join!(load_profiles(st, &acc), running_machines(st, a));
+    let logins = crate::terminal::login_names(&st.0.config);
     Ok((
         status,
         page(SubscriptionsPage {
             csrf: Some(user.csrf.clone()),
             user,
             subscriptions: subscriptions_of(&stored?),
-            harnesses: HARNESSES,
+            harnesses: harness_views(&logins),
             machines: machines?,
-            logins: crate::terminal::login_names(&st.0.config),
+            logins,
             form,
-            form_text,
             editing,
             error,
         })?,
@@ -322,18 +407,11 @@ async fn list(State(st): State<AppState>, User(user): User) -> Result<Response, 
         Ok(a) => a,
         Err(r) => return Ok(r),
     };
-    render(
-        &st,
-        user,
-        &a,
-        Subscription::default(),
-        String::new(),
-        false,
-        None,
-    )
-    .await
+    render(&st, user, &a, Subscription::default(), false, None).await
 }
 
+/// The form: one credential field per CLI (`cred_<cli>`, only the picked CLI's is used) and, for
+/// login files, the machine to take the file from (`from_<cli>`).
 #[derive(Deserialize)]
 struct SubscriptionForm {
     csrf: String,
@@ -344,8 +422,27 @@ struct SubscriptionForm {
     harness: String,
     #[serde(default)]
     description: String,
-    #[serde(default)]
-    vars: String,
+    #[serde(flatten)]
+    fields: BTreeMap<String, String>,
+}
+
+/// A login file from a running machine of the account (after a login terminal ran there).
+async fn login_file_from(
+    st: &AppState,
+    a: &Account,
+    machine: &str,
+    cli: &str,
+) -> Result<String, String> {
+    let ns = api::account_namespace(&a.name_any());
+    let running = running_machines(st, a)
+        .await
+        .map_err(|_| "The cluster API is not available right now; please try again.".to_string())?;
+    if !running.iter().any(|(n, _)| n == machine) {
+        return Err(format!("Machine {machine} is not running."));
+    }
+    st.0.agent_login_file(&ns, machine, cli)
+        .await
+        .map_err(|e| format!("Could not read the login file from {machine}: {e}"))
 }
 
 async fn save(
@@ -372,14 +469,33 @@ async fn save(
     } else {
         f.harness.clone()
     };
-    let checked = check(
-        &f.name,
-        &harness_id,
-        &f.description,
-        &f.vars,
-        editing,
-        stored.contains_key(&key),
-    );
+    let field = |p: &str| {
+        f.fields
+            .get(&format!("{p}_{harness_id}"))
+            .map(|v| v.trim().to_string())
+            .unwrap_or_default()
+    };
+    let mut credential = field("cred");
+    let from = field("from");
+    let mut checked = Ok(());
+    if credential.is_empty() && !from.is_empty() {
+        match login_file_from(&st, &a, &from, &harness_id).await {
+            Ok(c) => credential = c,
+            Err(e) => checked = Err(e),
+        }
+    }
+    let current = stored.get(&key).map(vars_of);
+    let checked = checked.and_then(|()| {
+        check(
+            &f.name,
+            &harness_id,
+            &f.description,
+            &credential,
+            current.as_ref(),
+            editing,
+            stored.contains_key(&key),
+        )
+    });
     let sub = match checked {
         Ok(s) => s,
         Err(e) => {
@@ -389,7 +505,7 @@ async fn save(
                 description: f.description.clone(),
                 vars: BTreeMap::new(),
             };
-            return render(&st, user, &a, form, f.vars.clone(), editing, Some(e)).await;
+            return render(&st, user, &a, form, editing, Some(e)).await;
         }
     };
     stored.insert(key, sub.value());
@@ -496,7 +612,8 @@ mod tests {
             "max",
             "claude",
             " Max plan ",
-            "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-abcdef0123456789",
+            "sk-ant-oat01-abcdef0123456789",
+            None,
             false,
             false,
         )
@@ -505,26 +622,54 @@ mod tests {
         let v = ok.value();
         assert_eq!(v["harness"], "claude");
         assert_eq!(v["vars"][CLAUDE_TOKEN_VAR], "sk-ant-oat01-abcdef0123456789");
+        assert_eq!(ok.credential_summary(), CLAUDE_TOKEN_VAR);
         let stored = BTreeMap::from([(entry_name("max"), v), ("gh".to_string(), json!({}))]);
-        assert_eq!(subscriptions_of(&stored), [ok]);
+        assert_eq!(subscriptions_of(&stored), std::slice::from_ref(&ok));
 
-        let err = |n: &str, h: &str, vars: &str, exists: bool| {
-            check(n, h, "", vars, false, exists).unwrap_err()
+        let err = |n: &str, h: &str, cred: &str, exists: bool| {
+            check(n, h, "", cred, None, false, exists).unwrap_err()
         };
-        assert!(err("Max", "claude", "A=1", false).contains("Name"));
-        assert!(err("max", "claude", "A=1", true).contains("exists"));
-        assert!(err("max", "vim", "A=1", false).contains("CLI"));
-        assert!(err("max", "claude", "", false).contains("at least one"));
-        assert!(err("max", "claude", "CLAUDE_CODE_OAUTH_TOKEN=x", false).contains("not a Claude"));
-        assert!(
-            err(
-                "max",
-                "codex",
-                "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-abcdef0123456789",
-                false
-            )
-            .contains("Claude Code")
-        );
-        assert!(err("max", "codex", "MULTICA_TOKEN=x", false).contains("machine itself"));
+        assert!(err("Max", "claude", "x", false).contains("Name"));
+        assert!(err("max", "claude", "x", true).contains("exists"));
+        assert!(err("max", "vim", "x", false).contains("CLI"));
+        assert!(err("max", "claude", "", false).contains("setup-token"));
+        assert!(err("max", "claude", "ghp_123456789", false).contains("not a Claude"));
+        assert!(err("max", "opencode", "has space x", false).contains("without spaces"));
+        assert!(err("max", "pi", "[1]", false).contains("JSON object"));
+        assert!(err("max", "pi", "{}", false).contains("empty"));
+        assert!(err("max", "codex", "nope", false).contains("not JSON"));
+
+        // a login file is stored compact under the CLI's variable
+        let pi = check(
+            "p",
+            "pi",
+            "",
+            " {\"anthropic\": {\"type\": \"oauth\"}}\n",
+            None,
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(pi.vars["PI_AUTH_JSON"], r#"{"anthropic":{"type":"oauth"}}"#);
+        assert_eq!(pi.credential_summary(), "login file ~/.pi/agent/auth.json");
+        let oc = check("o", "opencode", "", " sk-abcdef12 ", None, false, false).unwrap();
+        assert_eq!(oc.vars["OPENCODE_API_KEY"], "sk-abcdef12");
+
+        // editing without a new credential keeps the stored one (also older free variables)
+        let old = BTreeMap::from([("ANTHROPIC_API_KEY".to_string(), "k".to_string())]);
+        let kept = check("max", "claude", "new", "", Some(&old), true, true).unwrap();
+        assert_eq!(kept.vars, old);
+        assert_eq!(kept.credential_summary(), "ANTHROPIC_API_KEY");
+        let replaced = check(
+            "max",
+            "claude",
+            "",
+            "sk-ant-oat01-abcdef0123456789",
+            Some(&old),
+            true,
+            true,
+        )
+        .unwrap();
+        assert_eq!(replaced.var_names(), [CLAUDE_TOKEN_VAR]);
     }
 }

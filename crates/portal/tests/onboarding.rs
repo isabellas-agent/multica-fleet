@@ -127,7 +127,11 @@ async fn new_user_links_key_and_gets_an_account() {
     assert_eq!(r.status(), StatusCode::OK);
     let body =
         String::from_utf8_lossy(&r.into_body().collect().await.unwrap().to_bytes()).into_owned();
-    assert!(body.contains("link your Multica user"), "{body}");
+    assert!(body.contains("Link your Multica user"), "{body}");
+    assert!(
+        !body.contains("class=\"sidebar\""),
+        "onboarding has no app navigation"
+    );
 
     let (st, body) = post_key(app(&k.uri(), &m.uri(), true), &s, &s.csrf, KEY).await;
     assert_eq!(st, StatusCode::OK, "{body}");

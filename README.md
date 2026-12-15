@@ -31,7 +31,7 @@ design and a few copied rootfs scripts is
 | **portal** (`crates/portal`) | Deployment in `fleet-system` | OIDC login, links a user to their Multica key, all UI (machines + kept volumes, machine profiles read-only, agent profiles, agents with a model picker and live activity, usage statistics, audit log, admin, terminal). Writes `Account`/`Machine` CRs and Secrets, never pods or profiles. |
 | **controller** (`crates/controller`) | Deployment in `fleet-system` | Reconciles `Account` (namespace, ServiceAccount, NetworkPolicies, quota, key Secret copy, kept-volume expiry) and `Machine` (PVCs, Service, egress policy, StatefulSet, token Secret, status, drain/update, deletion). Validates `MachineProfile`. |
 | **machine** (`images/machine`) | StatefulSet, 1 replica | Multica daemon with a user key in a Kata VM: CLIs, rootful or rootless Docker, Nix, Chrome/Playwright, `fleet-agent`. |
-| **fleet-agent** (`crates/fleet-agent`) | process inside the machine pod | Bearer-token HTTP on `:8443`: `GET /healthz`, `/v1/status` (daemon `/health`), `/v1/disk`, `POST /v1/drain`, `GET /v1/terminal` (WebSocket PTY), `PUT /v1/files`. |
+| **fleet-agent** (`crates/fleet-agent`) | process inside the machine pod | Bearer-token HTTP on `:8443`: `GET /healthz`, `/v1/status` (daemon `/health`), `/v1/disk`, `POST /v1/drain`, `GET /v1/terminal` (WebSocket PTY), `PUT /v1/files`, `GET /v1/login-file` (a CLI login file for a subscription). |
 
 API group `fleet.niki-on-github.github.io/v1alpha1`:
 
@@ -39,7 +39,7 @@ API group `fleet.niki-on-github.github.io/v1alpha1`:
 |---|---|---|
 | `Account` (`fa`) | cluster | one per login identity (`issuer`+`subject`) and Multica user; owns the namespace `fleet-<account>`, quota, NetworkPolicies and the copy of the key Secret |
 | `Machine` (`fm`) | namespaced (`fleet-<account>`) | one machine: display name, machine profile, paused |
-| `MachineProfile` (`fmp`) | namespaced, **`fleet-system` only** | what a machine runs: image, runtime class, Docker/sandbox mode, CLIs, parallel tasks, resources, storage sizes, env, files, node selector, tolerations, egress, description. Declarative: admins apply them with kubectl / GitOps; every account may use every profile; profiles elsewhere are ignored |
+| `MachineProfile` (`fmp`) | namespaced, **`fleet-system` only** | what a machine runs: image, runtime class, Docker, CLIs, parallel tasks, resources, storage sizes, env, files, node selector, tolerations, egress, description. Declarative: admins apply them with kubectl / GitOps; every account may use every profile; profiles elsewhere are ignored |
 | `McpServer` | namespaced, **`fleet-system` only** | an MCP server (stdio command or http/sse url, env/headers with `${VAR}` placeholders) visible to the listed OIDC `groups` (empty = everyone). Declarative only; users add visible servers to their agent profiles |
 
 Naming: a **machine profile** (`MachineProfile`) describes the machine (VM, image, Docker, CLIs,
@@ -148,6 +148,7 @@ kubectl create namespace fleet-system
    multica:
      serverUrl: http://multica-backend.multica.svc:8080   # required
      appUrl: https://multica.example.com                  # shown to users, optional
+     workspace: my-team                                   # workspace slug: link to its token settings, optional
    portal:
      url: https://fleet.example                           # required, public base URL
      providers:
@@ -192,7 +193,6 @@ kubectl create namespace fleet-system
      description: Standard machine with Docker
      image: ghcr.io/isabellas-agent/multica-fleet-machine:sha-<short>
      docker: {enabled: true}      # needs a Kata runtime class
-     sandbox: required            # required | on | off
      # runtimeClassName: kata-qemu, nodeSelector, tolerations, env, files: optional
    ```
 

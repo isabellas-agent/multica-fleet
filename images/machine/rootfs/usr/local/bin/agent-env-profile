@@ -31,6 +31,13 @@ CLI and handed to it for this task only:
 A profile's server replaces one of the same name (`mcp-override`); a placeholder without a value is
 `mcp-unresolved`. Files with resolved secrets are written 0600 into <task root>/.agent-env-profile/.
 
+Login files (subscriptions of CLIs that log in with a file, HOME-25): a subscription variable
+PI_AUTH_JSON / OMP_AUTH_JSON / CODEX_AUTH_JSON holds the CLI's own auth.json. For a task of that CLI
+it is written (0600) into the agent's sandbox home (~/.pi/agent/auth.json, ~/.omp/agent/auth.json)
+or the task's $CODEX_HOME/auth.json, and removed from the environment. The file is only (re)written
+when it is missing or the subscription changed since it was written (a `.fleet-sub` hash next to
+it), so the CLI's own token refreshes in that file are kept.
+
 Events go to stderr (the Multica task log) and to AGENT_ENV_PROFILE_EVENTS (JSON lines), which the
 web UI shows as warnings. Nothing here may stop the task: any error is logged and the CLI starts.
 """
@@ -153,6 +160,61 @@ def files_dir() -> str:
         os.makedirs(path, mode=0o700, exist_ok=True)
         return path
     return tempfile.mkdtemp(prefix="agent-env-profile-", dir="/tmp")
+
+
+# --- login files of subscriptions -----------------------------------------------------------
+
+# variable -> (cli, path below the agent's home); codex prefers the task's $CODEX_HOME
+LOGIN_FILES = {
+    "PI_AUTH_JSON": ("pi", ".pi/agent/auth.json"),
+    "OMP_AUTH_JSON": ("omp", ".omp/agent/auth.json"),
+    "CODEX_AUTH_JSON": ("codex", ".codex/auth.json"),
+}
+
+
+def agent_home(env: dict[str, str]) -> str | None:
+    agent = env.get("MULTICA_AGENT_ID", "")
+    if not re.match(r"^[A-Za-z0-9_-]{1,128}$", agent):
+        return None
+    return os.path.join(env.get("AGENT_SANDBOX_HOMES") or "/data/agent-homes", agent)
+
+
+def write_login_files(env: dict[str, str], cli: str, names: set[str], task: bool) -> None:
+    import hashlib
+
+    for var, (owner, rel) in LOGIN_FILES.items():
+        value = env.get(var)
+        if value is None:
+            continue
+        # never handed to the CLI as a variable: it is the file's content
+        env.pop(var, None)
+        names.discard(var)
+        if owner != cli or not task:
+            continue
+        if owner == "codex" and env.get("CODEX_HOME"):
+            target = os.path.join(env["CODEX_HOME"], "auth.json")
+        else:
+            home = agent_home(env)
+            if not home:
+                warn(f"{var}: no MULTICA_AGENT_ID, login file not written")
+                continue
+            target = os.path.join(home, rel)
+        digest = hashlib.sha256(value.encode()).hexdigest()
+        marker = target + ".fleet-sub"
+        try:
+            with open(marker, encoding="utf-8") as handle:
+                current = handle.read().strip()
+        except OSError:
+            current = ""
+        if current == digest and os.path.exists(target):
+            continue
+        try:
+            os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
+            write_private(target, value if value.endswith("\n") else value + "\n")
+            write_private(marker, digest + "\n")
+            info(f"login file of the subscription written: {target}")
+        except OSError as exc:
+            warn(f"{var}: cannot write {target}: {exc}")
 
 
 # --- MCP per harness -------------------------------------------------------------------------
@@ -445,6 +507,7 @@ def apply(ap, env: dict[str, str], cli: str, args: list[str]) -> list[str]:
         if task:
             warn(f"env profile '{profile}' not found ({source}: {','.join(requested)}): running without it")
             record({**base, "kind": "missing", "profile": profile})
+    write_login_files(env, cli, names, task)
     env["AGENT_ENV_PROFILE_APPLIED"] = ",".join(applied)
     if missing:
         env["AGENT_ENV_PROFILE_MISSING"] = ",".join(missing)
