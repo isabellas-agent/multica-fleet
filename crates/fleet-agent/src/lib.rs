@@ -11,9 +11,11 @@
 //! | `GET /v1/tasks` | token | running agent CLI processes: task, issue, model, CPU, memory |
 //! | `GET /v1/terminal` | token | WebSocket terminal: shell or allowed login command ([`terminal`]) |
 //! | `PUT /v1/files?path=` | token | upload a file into the home volume ([`files`]) |
-//! | `GET /v1/login-file?cli=` | token | a CLI's login file (`auth.json` of codex/pi/omp) for a subscription |
+//! | `GET /v1/login-file?cli=&sub=` | token | a CLI's login file (`auth.json` of codex/pi/omp) for a subscription |
+//! | `GET /v1/login-files` | token | shared subscription login files: last refresh, expiry |
 
 pub mod files;
+pub mod login_files;
 pub mod terminal;
 
 use std::collections::BTreeMap;
@@ -55,6 +57,8 @@ pub struct AgentState {
     /// Python script behind `GET /v1/tasks` (`tasks_cli.py`: the web UI's process view).
     pub tasks_script: Option<PathBuf>,
     pub tasks_cache: tokio::sync::Mutex<Option<(std::time::Instant, Value)>>,
+    /// Shared subscription login files (`/data/fleet-subscriptions`).
+    pub subscriptions_dir: PathBuf,
 }
 
 impl AgentState {
@@ -78,6 +82,7 @@ impl AgentState {
             usage_cache_ttl: Duration::from_secs(60),
             tasks_script: Some("/usr/local/lib/multica-agent-runtime/webui/tasks_cli.py".into()),
             tasks_cache: tokio::sync::Mutex::new(None),
+            subscriptions_dir: PathBuf::from("/data/fleet-subscriptions"),
         }
     }
 }
@@ -95,6 +100,7 @@ pub fn router(state: Arc<AgentState>) -> Router {
             put(files::put_file).layer(DefaultBodyLimit::max(files::MAX_UPLOAD)),
         )
         .route("/v1/login-file", get(files::get_login_file))
+        .route("/v1/login-files", get(login_files::login_files))
         .route_layer(middleware::from_fn_with_state(state.clone(), auth));
     Router::new()
         .route("/healthz", get(|| async { "ok" }))

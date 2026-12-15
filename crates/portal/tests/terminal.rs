@@ -93,7 +93,7 @@ async fn serve(kube: &str, agent: &str, audit_dir: &std::path::Path) -> String {
         cookie: cookie_cfg(),
         oidc: portal::oidc::Oidc::new(ORIGIN, Default::default()),
         kube: portal::test_kube_client(kube),
-        http: reqwest::Client::new(),
+        http: common::http(),
         agent_key: b"test-agent-key".to_vec(),
         agent_url_override: Some(agent.to_string()),
         audit: portal::audit::Audit::new(Some(audit_dir.to_path_buf()), Duration::from_secs(86400)),

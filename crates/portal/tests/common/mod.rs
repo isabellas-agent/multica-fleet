@@ -1,9 +1,18 @@
 //! Shared helpers: a mock Kubernetes API (wiremock) for the portal's reads and writes.
 #![allow(dead_code)]
 
+use std::sync::OnceLock;
+
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path, path_regex};
 use wiremock::{Mock, MockServer, ResponseTemplate};
+
+/// Shared HTTP client for portal integration tests (building reqwest clients with TLS roots is
+/// surprisingly expensive; one per test process is enough and keeps the suite fast).
+pub fn http() -> reqwest::Client {
+    static HTTP: OnceLock<reqwest::Client> = OnceLock::new();
+    HTTP.get_or_init(reqwest::Client::new).clone()
+}
 
 pub const ACCOUNTS: &str = "/apis/fleet.niki-on-github.github.io/v1alpha1/accounts";
 

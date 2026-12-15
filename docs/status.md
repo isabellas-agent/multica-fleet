@@ -17,12 +17,13 @@ design plan. The step-by-step history is in the git log.
 | Storage | done | Controller-owned PVCs (growable), `Retain`/`Delete`, release annotation + automatic expiry of kept volumes, "delete now" in the portal (R4) |
 | Agent profiles | done | One Secret with `<name>.json` (`vars`, `mcpServers`), mounted into every machine; an agent picks none, one or several, stored in the agents map (`agents.map`, keyed by agent id; the machine looks up `MULTICA_AGENT_ID`), merged per task; tokens/API keys live here (old token sets are no longer read) |
 | MCP servers | done | Declarative `McpServer` in `fleet-system` with OIDC `groups`; the controller resolves profile references; the portal only lists them |
+| Pi/OMP providers | done | Declarative `PiProvider` in `fleet-system` with OIDC `groups`; matching providers merged by the controller into generated `~/.pi/agent/models.json` / `~/.omp/agent/models.json` |
 | Machine image | done | `images/machine` built from public bases; daemon log in the pod output, no misleading login hint (R1/F6); sandbox, Docker, Nix, CLIs |
 | fleet-agent | done | Token auth, daemon status, drain, disk usage, PTY terminal, file upload |
 | Portal auth | done | OIDC code flow + PKCE + nonce, verified ID token, encrypted session cookie, CSRF, CSP, admin gate |
 | Portal machines | done | List/live SSE, create/edit dialog (name + machine profile), pause/resume, delete, detail page with running tasks and runtimes, upload, disk, terminal, kept volumes, readable quota errors |
-| Subscriptions | done | One CLI + credential variables per subscription (`sub_<name>` entries in the profiles Secret), at most one per agent, filtered by the agent's CLI; login terminals start here |
-| Portal agents | done | List with live activity, create/edit dialog (CLI fixed after creation) with subscription, agent profiles and live collision check, activity dialog, model picker from the CLI's real model list (Multica model-discovery API → daemon → CLI) |
+| Subscriptions | done | One CLI + one credential per subscription (`sub_<name>` entries in the profiles Secret); non-rotating token/API-key option first, OAuth login file tied to one machine; shared login file per subscription linked into agent homes and mounted alone in the sandbox; expired-login status from the machine; at most one per agent, filtered by CLI; no separate "Log in with a CLI" card |
+| Portal agents | done | List with live activity, create/edit dialog (CLI fixed after creation) with subscription (filtered by CLI and tied machine), agent profiles and live collision check, activity dialog, model picker from the CLI's real model list (Multica model-discovery API → daemon → CLI) plus per-model thinking/effort dropdown (`thinking_level`) |
 | Portal profiles | done | Read-only declarative `MachineProfile`s with validity and usage |
 | Portal agent profiles | done | Plain variables (values visible, key/value or text editor), visible MCP servers, audit |
 | Admin page | done | Accounts/limits/shell, all machines, capacity per node, profiles, MCP servers |

@@ -4,7 +4,7 @@
 {% block nav %}{% include "_nav.html" %}{% endblock %}
 
 {% macro agent_form(ag, editing, runtimes, machines, profiles, subscriptions, ws, csrf, action, form_id) %}
-<form method="post" action="{{ action }}" class="modal-card">
+<form method="post" action="{{ action }}" class="modal-card"{% if !ag.machine.is_empty() %} data-agent-machine="{{ ag.machine }}"{% endif %}>
   <header class="modal-head">
     <h2>{% if editing %}Edit agent <span class="hint">{{ ag.name }}</span>{% else %}New agent{% endif %}</h2>
     <button type="button" class="icon-button" data-close-dialog aria-label="Close">×</button>
@@ -24,11 +24,11 @@
       <label class="full">Subscription <small>the login of its CLI (<a href="/subscriptions">manage</a>)</small>
         <select name="subscription" data-subscription{% if editing %} data-provider="{{ ag.provider }}"{% endif %}>
           <option value="" data-vars="{}">None — the machine's own login of the CLI</option>
-          {% for s in subscriptions %}{% if !editing || s.harness == ag.provider %}<option value="{{ s.name }}" data-harness="{{ s.harness }}" data-profile="{{ s.label }}" data-vars="{{ s.fingerprints }}"{% if s.name == ag.subscription %} selected{% endif %}>{{ s.name }}{% if !s.description.is_empty() %} — {{ s.description }}{% endif %}</option>{% endif %}{% endfor %}
+          {% for s in subscriptions %}{% if !editing || s.harness == ag.provider %}<option value="{{ s.name }}" data-harness="{{ s.harness }}"{% if !s.machine.is_empty() %} data-machine="{{ s.machine }}"{% endif %} data-profile="{{ s.label }}" data-vars="{{ s.fingerprints }}"{% if s.name == ag.subscription %} selected{% endif %}>{{ s.name }}{% if !s.description.is_empty() %} — {{ s.description }}{% endif %}{% if !s.status_note.is_empty() %} [{{ s.status_note }}]{% endif %}</option>{% endif %}{% endfor %}
           {% if ag.subscription_missing %}<option value="" selected>{{ ag.subscription }} (deleted — pick another)</option>{% endif %}
         </select></label>
       <label class="full">Model <small>the models the chosen CLI offers</small>
-        <span class="model-picker" data-models="/agents/models?ws={{ ws }}" data-runtime="{{ ag.runtime_id }}" data-current="{{ ag.model }}"><select name="model"><option value="">Default of the CLI</option>{% if !ag.model.is_empty() %}<option value="{{ ag.model }}" selected>{{ ag.model }}</option>{% endif %}</select><small class="hint loading"><span class="spinner" aria-hidden="true"></span> Loading the CLI's models…</small></span>
+        <span class="model-picker" data-models="/agents/models?ws={{ ws }}" data-runtime="{{ ag.runtime_id }}" data-current="{{ ag.model }}" data-thinking-current="{{ ag.thinking_level }}"><select name="model"><option value="">Default of the CLI</option>{% if !ag.model.is_empty() %}<option value="{{ ag.model }}" selected>{{ ag.model }}</option>{% endif %}</select><small class="hint loading"><span class="spinner" aria-hidden="true"></span> Loading the CLI's models…</small></span>
       </label>
       <label class="full">Description <input name="description" value="{{ ag.description }}"></label>
       {% if !editing %}<label class="full">Instructions <textarea name="instructions" rows="3"></textarea></label>{% endif %}
@@ -87,7 +87,7 @@
         <div class="item-title"><strong>{{ ag.name }}</strong> <span class="state state-{{ ag.activity.state }}">{{ ag.activity.state }}</span></div>
         <div class="agent-doing">{{ ag.activity.what }}{% if !ag.activity.when.is_empty() %} <span class="hint">· {{ ag.activity.when }}</span>{% endif %}</div>
         <div class="item-meta">
-          <span class="meta">{{ ag.provider }}{% if !ag.model.is_empty() %} · {{ ag.model }}{% endif %}</span>
+          <span class="meta">{{ ag.provider }}{% if !ag.model.is_empty() %} · {{ ag.model }}{% endif %}{% if !ag.thinking_level.is_empty() %} · thinking {{ ag.thinking_level }}{% endif %}</span>
           <span class="meta">on <a href="/machines/{{ ag.machine }}">{{ ag.machine }}</a></span>
           {% if !ag.subscription.is_empty() %}{% if ag.subscription_missing %}<span class="tag tag-missing" title="subscription does not exist">{{ ag.subscription }}?</span>{% else %}<span class="tag tag-sub" title="subscription">★ {{ ag.subscription }}</span>{% endif %}{% endif %}
           {% for p in ag.profiles %}<span class="tag tag-profile">{{ p }}</span>{% endfor %}

@@ -462,3 +462,11 @@ button.secondary.busy::after { border-color: color-mix(in srgb, var(--text) 25%,
 .cred > p { margin: 0; }
 .cred-logins { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .5rem; }
 .cred label code { font-weight: 500; }
+
+/* ---------- subscriptions: credential options and login terminal row */
+.cred-methods { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; margin-bottom: .5rem; }
+.cred-method { display: flex; align-items: center; gap: .45rem; font-weight: 500; }
+.cred-method input { width: auto; }
+.cred-detail { border-left: 2px solid var(--border); padding-left: .9rem; display: flex; flex-direction: column; gap: .65rem; }
+.login-terminal { display: flex; align-items: end; flex-wrap: wrap; gap: .6rem; padding: .65rem .75rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); }
+.login-terminal label { flex: 1 1 14rem; margin: 0; }

@@ -43,11 +43,11 @@ async fn sync_copies(account: &Account, ctx: &Ctx, ns: &str) -> Result<(), Error
         )))
         .await?
         .items;
-    let servers = Api::<api::McpServer>::namespaced(ctx.client.clone(), SYSTEM_NAMESPACE)
-        .list(&ListParams::default())
-        .await?
-        .items;
-    let wanted = copies(account, &sources, &servers);
+    let server_api = Api::<api::McpServer>::namespaced(ctx.client.clone(), SYSTEM_NAMESPACE);
+    let provider_api = Api::<api::PiProvider>::namespaced(ctx.client.clone(), SYSTEM_NAMESPACE);
+    let lp = ListParams::default();
+    let (servers, pi_providers) = tokio::try_join!(server_api.list(&lp), provider_api.list(&lp))?;
+    let wanted = copies(account, &sources, &servers.items, &pi_providers.items);
     let target = Api::<Secret>::namespaced(ctx.client.clone(), ns);
     for s in &wanted {
         target
@@ -86,10 +86,18 @@ pub async fn run(ctx: Arc<Ctx>) {
                     .map(|a| kube::runtime::reflector::ObjectRef::<Account>::new(a))
             },
         )
-        // an admin changed an MCP server: every account's agent profiles are resolved again
+        // an admin changed an MCP server or Pi provider: every account's profiles are resolved again
         .reconcile_all_on(
             watcher(
                 Api::<api::McpServer>::namespaced(client.clone(), SYSTEM_NAMESPACE),
+                watcher::Config::default(),
+            )
+            .touched_objects()
+            .filter_map(|r| async move { r.ok().map(|_| ()) }),
+        )
+        .reconcile_all_on(
+            watcher(
+                Api::<api::PiProvider>::namespaced(client.clone(), SYSTEM_NAMESPACE),
                 watcher::Config::default(),
             )
             .touched_objects()

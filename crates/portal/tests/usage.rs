@@ -38,7 +38,7 @@ fn app(kube: &str, agent: Option<&str>) -> axum::Router {
         cookie: cookie_cfg(),
         oidc: portal::oidc::Oidc::new("https://portal.test", Default::default()),
         kube: portal::test_kube_client(kube),
-        http: reqwest::Client::new(),
+        http: common::http(),
         agent_key: b"k".to_vec(),
         agent_url_override: agent.map(String::from),
         audit: portal::audit::Audit::new(None, Default::default()),

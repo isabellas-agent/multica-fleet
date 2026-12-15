@@ -252,6 +252,7 @@ mod copy_tests {
                 src("alice", true, Some("gh-token")),
             ],
             &[],
+            &[],
         );
         let names: Vec<_> = c.iter().map(|s| s.metadata.name.clone().unwrap()).collect();
         assert_eq!(names, ["gh-token", "env-profiles"]);
@@ -277,20 +278,20 @@ mod copy_tests {
             ("p.json".to_string(), ByteString(doc.to_vec())),
             ("junk.json".to_string(), ByteString(b"{oops".to_vec())),
         ]);
-        let out = resolve_profiles(Some(&data), &servers, &["dev".into()]);
+        let out = resolve_profiles(Some(&data), &servers, &[], &["dev".into()]);
         assert_eq!(out.len(), 1);
         let p: serde_json::Value = serde_json::from_slice(&out["p.json"].0).unwrap();
         assert_eq!(p["mcp"]["gitea"]["command"], "gitea-mcp");
         assert_eq!(p["mcp"]["docs"]["url"], "https://d");
         assert!(p.get("mcpServers").is_none());
-        let out = resolve_profiles(Some(&data), &servers, &[]);
+        let out = resolve_profiles(Some(&data), &servers, &[], &[]);
         let p: serde_json::Value = serde_json::from_slice(&out["p.json"].0).unwrap();
         assert!(p["mcp"].get("gitea").is_none());
         // the agents map is copied unchanged
         let map = br#"{"ag-1":{"subscription":"max","profiles":["p"]}}"#.to_vec();
         let mut data = data;
         data.insert(api::AGENTS_MAP_KEY.into(), ByteString(map.clone()));
-        let out = resolve_profiles(Some(&data), &servers, &[]);
+        let out = resolve_profiles(Some(&data), &servers, &[], &[]);
         assert_eq!(out[api::AGENTS_MAP_KEY].0, map);
     }
 }
@@ -385,29 +386,47 @@ fn reserved(name: &str) -> bool {
 }
 
 /// The agent profiles Secret as machines read it: every `<profile>.json` with its MCP server names
-/// resolved from the `McpServer`s the account may use ([`api::mcp::resolve_profile`]).
+/// resolved from the `McpServer`s the account may use ([`api::mcp::resolve_profile`]), plus the
+/// generated Pi/OMP model catalog (`pi-providers`) from the allowed `PiProvider`s.
 pub fn resolve_profiles(
     data: Option<&BTreeMap<String, ByteString>>,
     servers: &[api::McpServer],
+    pi_providers: &[api::PiProvider],
     groups: &[String],
 ) -> BTreeMap<String, ByteString> {
-    data.into_iter()
+    let mut out: BTreeMap<String, ByteString> = data
+        .into_iter()
         .flatten()
         .filter_map(|(k, v)| {
             if k == api::AGENTS_MAP_KEY {
                 return Some((k.clone(), v.clone())); // copied as is
             }
+            if k == api::PI_PROVIDERS_KEY {
+                return None; // always replaced by the resolved catalog below
+            }
             let doc: serde_json::Value = serde_json::from_slice(&v.0).ok()?;
             let out = api::mcp::resolve_profile(&doc, servers, groups);
             Some((k.clone(), ByteString(out.to_string().into_bytes())))
         })
-        .collect()
+        .collect();
+    if let Some(catalog) = api::pi_provider::resolve(pi_providers, groups) {
+        out.insert(
+            api::PI_PROVIDERS_KEY.into(),
+            ByteString(catalog.to_string().into_bytes()),
+        );
+    }
+    out
 }
 
 /// Copies of the account's Secrets in `fleet-system` marked with [`api::COPY_LABEL`] (agent
 /// profiles, legacy token sets), named by [`api::COPY_AS_ANNOTATION`]. Invalid or reserved names
 /// are skipped. The agent profiles get their MCP servers resolved ([`resolve_profiles`]).
-pub fn copies(account: &Account, sources: &[Secret], servers: &[api::McpServer]) -> Vec<Secret> {
+pub fn copies(
+    account: &Account,
+    sources: &[Secret],
+    servers: &[api::McpServer],
+    pi_providers: &[api::PiProvider],
+) -> Vec<Secret> {
     let acc = account.metadata.name.clone().unwrap_or_default();
     let mut out: Vec<Secret> = vec![];
     for src in sources {
@@ -447,6 +466,7 @@ pub fn copies(account: &Account, sources: &[Secret], servers: &[api::McpServer])
             Some(resolve_profiles(
                 src.data.as_ref(),
                 servers,
+                pi_providers,
                 &account.spec.owner.groups,
             ))
         } else {

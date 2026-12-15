@@ -56,6 +56,29 @@ pub struct RunningTasks {
     pub error: Option<String>,
 }
 
+/// One shared subscription login file as reported by a machine (`GET /v1/login-files`).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct LoginFile {
+    #[serde(default)]
+    pub subscription: String,
+    #[serde(default)]
+    pub present: bool,
+    #[serde(default)]
+    pub modified_at: Option<f64>,
+    #[serde(default)]
+    pub expires_at: Option<f64>,
+    #[serde(default)]
+    pub expired: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct LoginFilesResponse {
+    #[serde(default)]
+    logins: Vec<LoginFile>,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct DiskUsage {
     pub path: String,
@@ -201,11 +224,15 @@ impl Portal {
         namespace: &str,
         machine: &str,
         cli: &str,
+        sub: Option<&str>,
     ) -> Result<String, String> {
         let (url, token) = self.agent(namespace, machine);
-        let target =
-            reqwest::Url::parse_with_params(&format!("{url}/v1/login-file"), &[("cli", cli)])
-                .map_err(|e| e.to_string())?;
+        let mut params = vec![("cli", cli)];
+        if let Some(s) = sub.filter(|s| !s.is_empty()) {
+            params.push(("sub", s));
+        }
+        let target = reqwest::Url::parse_with_params(&format!("{url}/v1/login-file"), &params)
+            .map_err(|e| e.to_string())?;
         let r = self
             .http
             .get(target)
@@ -230,6 +257,18 @@ impl Portal {
             .and_then(Value::as_str)
             .map(String::from)
             .ok_or_else(|| "fleet-agent returned no content".into())
+    }
+
+    /// Shared login files of the machine's subscriptions: last refresh and expiry.
+    pub async fn agent_login_files(
+        &self,
+        namespace: &str,
+        machine: &str,
+    ) -> Result<Vec<LoginFile>, String> {
+        let r: LoginFilesResponse = self
+            .agent_get(namespace, machine, "/v1/login-files")
+            .await?;
+        Ok(r.logins)
     }
 
     /// Writes a file below the agent's home (≤ 1 MiB, mode 0600).

@@ -31,7 +31,7 @@ design and a few copied rootfs scripts is
 | **portal** (`crates/portal`) | Deployment in `fleet-system` | OIDC login, links a user to their Multica key, all UI (machines + kept volumes, machine profiles read-only, agent profiles, agents with a model picker and live activity, usage statistics, audit log, admin, terminal). Writes `Account`/`Machine` CRs and Secrets, never pods or profiles. |
 | **controller** (`crates/controller`) | Deployment in `fleet-system` | Reconciles `Account` (namespace, ServiceAccount, NetworkPolicies, quota, key Secret copy, kept-volume expiry) and `Machine` (PVCs, Service, egress policy, StatefulSet, token Secret, status, drain/update, deletion). Validates `MachineProfile`. |
 | **machine** (`images/machine`) | StatefulSet, 1 replica | Multica daemon with a user key in a Kata VM: CLIs, rootful or rootless Docker, Nix, Chrome/Playwright, `fleet-agent`. |
-| **fleet-agent** (`crates/fleet-agent`) | process inside the machine pod | Bearer-token HTTP on `:8443`: `GET /healthz`, `/v1/status` (daemon `/health`), `/v1/disk`, `POST /v1/drain`, `GET /v1/terminal` (WebSocket PTY), `PUT /v1/files`, `GET /v1/login-file` (a CLI login file for a subscription). |
+| **fleet-agent** (`crates/fleet-agent`) | process inside the machine pod | Bearer-token HTTP on `:8443`: `GET /healthz`, `/v1/status` (daemon `/health`), `/v1/disk`, `POST /v1/drain`, `GET /v1/terminal` (WebSocket PTY), `PUT /v1/files`, `GET /v1/login-file` (a CLI login file for a subscription), `GET /v1/login-files` (shared login files' refresh/expiry status). |
 
 API group `fleet.niki-on-github.github.io/v1alpha1`:
 
@@ -41,6 +41,7 @@ API group `fleet.niki-on-github.github.io/v1alpha1`:
 | `Machine` (`fm`) | namespaced (`fleet-<account>`) | one machine: display name, machine profile, paused |
 | `MachineProfile` (`fmp`) | namespaced, **`fleet-system` only** | what a machine runs: image, runtime class, Docker, CLIs, parallel tasks, resources, storage sizes, env, files, node selector, tolerations, egress, description. Declarative: admins apply them with kubectl / GitOps; every account may use every profile; profiles elsewhere are ignored |
 | `McpServer` | namespaced, **`fleet-system` only** | an MCP server (stdio command or http/sse url, env/headers with `${VAR}` placeholders) visible to the listed OIDC `groups` (empty = everyone). Declarative only; users add visible servers to their agent profiles |
+| `PiProvider` | namespaced, **`fleet-system` only** | a Pi/Oh My Pi model provider (`baseUrl`, `api`, `apiKey`, `compat`, `models`) visible to the listed OIDC `groups` (empty = everyone); matching providers are merged into the generated Pi/OMP `models.json` |
 
 Naming: a **machine profile** (`MachineProfile`) describes the machine (VM, image, Docker, CLIs,
 resources). An **agent profile** (portal page "Agent profiles"; "env profile" inside the image) is a user's named set of variables — tokens and API keys included — plus MCP servers

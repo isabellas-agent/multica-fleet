@@ -36,6 +36,18 @@ and are copied into `fleet-<account>` by the controller. MCP servers are `McpSer
 `fleet-system` (`kubectl -n fleet-system get mcpservers`); `spec.groups`
 lists the OIDC groups that may use one (the provider's `groups` claim, refreshed at login).
 
+Pi and Oh My Pi model providers are `PiProvider` resources in `fleet-system`
+(`kubectl -n fleet-system get piproviders`). Each provider has `spec.groups` (empty = everyone),
+`baseUrl`, `api`, `apiKey` (may be `$LLM_API_KEY` / `${LLM_API_KEY}`, expanded by Pi from the pod
+environment — put the variable in the `MachineProfile` env or an agent profile), optional
+`compat`, and a hand-maintained `models` list (`id`, `name`, `reasoning`, `input`, `cost`,
+`contextWindow`, `maxTokens`). The controller merges all providers matching an account's groups
+into the `pi-providers` entry of the profiles Secret; `fleet-sync-profiles` writes the result to
+`~/.pi/agent/models.json` and `~/.omp/agent/models.json` on the machine, so the provider and its
+models appear in model discovery and tasks. Changing a `PiProvider` reconciles every account and
+reaches running machines within a few seconds. This takes precedence over the old hand-mounted
+`models.json` from `MachineProfile.spec.files` only when no such file mount shadows it.
+
 The web UI shows no example manifests (no credentials or placeholders in the UI). Examples:
 
 ```yaml
@@ -61,7 +73,33 @@ spec:
   env:
     GITEA_HOST: https://git.internal
     GITEA_ACCESS_TOKEN: "${GITEA_TOKEN}"  # from the agent's profiles, per task
+---
+apiVersion: fleet.niki-on-github.github.io/v1alpha1
+kind: PiProvider
+metadata: {name: gateway, namespace: fleet-system}
+spec:
+  description: Internal LLM gateway
+  groups: [developers]                 # empty: every user; matching providers are merged
+  baseUrl: https://llm.${SECRET_DOMAIN}/v1
+  api: openai-completions              # Pi talks to the gateway as OpenAI-compatible
+  apiKey: $LLM_API_KEY                 # Pi expands it from the pod/agent env
+  compat: {supportsDeveloperRole: false}
+  models:
+    - id: qwen3-coder
+      name: Qwen3 Coder
+      reasoning: false
+      input: [text]
+      cost: {input: 0, output: 0}
+      contextWindow: 128000
+      maxTokens: 16384
 ```
+
+Subscription OAuth login files are shared per subscription on one machine
+(`/data/fleet-subscriptions/<name>/auth.json`, tied to the machine they were taken from); the
+portal shows "login expired – log in again on <machine>" when the token expired. Machines use
+per-machine `ReadWriteOnce` volumes by default, so sharing one OAuth login across several machines
+needs a shared `ReadWriteMany` volume (not wired in); API keys and `claude setup-token` tokens avoid
+that limitation.
 
 ## Upgrade
 

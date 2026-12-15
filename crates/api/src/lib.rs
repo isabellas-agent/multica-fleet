@@ -7,6 +7,7 @@ pub mod common;
 pub mod config;
 pub mod machine;
 pub mod mcp;
+pub mod pi_provider;
 pub mod profile;
 
 pub use account::{Account, AccountSpec, AccountStatus};
@@ -14,6 +15,7 @@ pub use common::*;
 pub use config::Config;
 pub use machine::{Machine, MachinePhase, MachineSpec, MachineStatus};
 pub use mcp::{McpServer, McpServerSpec};
+pub use pi_provider::{PiProvider, PiProviderSpec};
 pub use profile::{MachineProfile, MachineProfileSpec};
 
 use kube::CustomResourceExt;
@@ -28,6 +30,7 @@ pub fn crds_yaml() -> String {
         Machine::crd(),
         MachineProfile::crd(),
         McpServer::crd(),
+        PiProvider::crd(),
     ]
     .iter()
     .map(|crd| serde_yaml::to_string(crd).expect("CRD serializes"))
@@ -71,9 +74,9 @@ mod tests {
     }
 
     #[test]
-    fn crds_yaml_has_four_documents() {
+    fn crds_yaml_has_five_documents() {
         let docs = crds_yaml();
-        assert_eq!(docs.matches("kind: CustomResourceDefinition").count(), 4);
+        assert_eq!(docs.matches("kind: CustomResourceDefinition").count(), 5);
     }
 
     // The examples from the plan (main.typ, Custom resources) must parse.

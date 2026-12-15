@@ -35,6 +35,7 @@ JavaScript — the CSP is `default-src 'self'`.
 | `Machine` (`fm`) | `fleet-<account>` | One machine: display name, machine profile, paused. Status: phase, node, image, active tasks, pending changes, runtimes, conditions. |
 | `MachineProfile` (`fmp`) | `fleet-system` only | What a machine runs: image, runtime class, Docker, CLIs, parallel tasks, resources, storage sizes, env, files, node selector, tolerations, egress, description. Declarative: admins apply them with kubectl/GitOps; profiles in other namespaces are ignored. The portal shows them read-only. |
 | `McpServer` | `fleet-system` only | An MCP server and the OIDC groups that may use it (empty = everyone). Declarative only; resolved into the agent profiles by the account controller. |
+| `PiProvider` | `fleet-system` only | A Pi/Oh My Pi model provider (`baseUrl`, `api`, `apiKey`, `compat`, `models`) with the OIDC groups that may use it (empty = everyone). Declarative only; matching providers are merged into the generated Pi/OMP `models.json` by the account controller. |
 
 The controller adds the derived objects: `<machine>-home/-data/-docker` PVCs, a headless Service,
 a `<machine>-egress` NetworkPolicy, a `<machine>-fleet-agent` token Secret and the StatefulSet

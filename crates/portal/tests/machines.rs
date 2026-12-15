@@ -42,7 +42,7 @@ fn app_a(kube: &str, agent: Option<String>) -> axum::Router {
         cookie: cookie_cfg(),
         oidc: portal::oidc::Oidc::new("https://portal.test", Default::default()),
         kube: portal::test_kube_client(kube),
-        http: reqwest::Client::new(),
+        http: common::http(),
         agent_key: b"test-agent-key".to_vec(),
         agent_url_override: agent,
         audit: portal::audit::Audit::new(None, Default::default()),
@@ -440,28 +440,42 @@ async fn subscriptions() {
         "{body}"
     );
     assert!(
-        body.contains(r#"<input type="password" name="cred_claude""#),
+        body.contains(r#"<input type="password" name="cred_claude_token""#),
         "{body}"
     );
-    assert!(body.contains(r#"<textarea name="cred_pi""#), "{body}");
-    assert!(body.contains(r#"<select name="from_pi">"#), "{body}");
+    assert!(
+        body.contains(r#"<textarea name="cred_pi_login-file""#),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#"<select name="from_pi_login-file">"#),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#"<select name="machine_pi_login-file">"#),
+        "{body}"
+    );
     assert!(!body.contains("data-kv"), "{body}");
-    // login terminals: next to the credential and in their own card
+    // preferred non-rotating options first: Pi Claude token, Codex API key
     assert!(
-        body.contains(r#"href="/subscriptions/login?machine=web&amp;login=pi""#),
+        body.contains(r#"name="method_pi" value="claude-token" checked"#),
         "{body}"
     );
     assert!(
-        body.contains(r#"action="/subscriptions/login""#)
-            && body.contains(r#"<option value="web">"#)
+        body.contains(r#"name="method_codex" value="api-key" checked"#),
+        "{body}"
     );
+    // login terminals: one machine dropdown + one button inside the credential block, no own card
+    assert!(body.contains(r#"data-login-machine="pi""#), "{body}");
+    assert!(body.contains(r#"data-login-link="pi""#), "{body}");
+    assert!(!body.contains("<h2>Log in with a CLI</h2>"), "{body}");
 
     let (st, _, body) = call(
         app(&k.uri()),
         post(
             "/subscriptions",
             &s,
-            "name=max&harness=claude&cred_claude=ghp_nope&cred_pi=",
+            "name=max&harness=claude&method_claude=token&cred_claude_token=ghp_nope",
         ),
     )
     .await;
@@ -478,7 +492,7 @@ async fn subscriptions() {
         post(
             "/subscriptions",
             &s,
-            "name=max&harness=claude&description=Max&cred_claude=sk-ant-oat01-abcdef0123456789%20abc&cred_pi=",
+            "name=max&harness=claude&description=Max&method_claude=token&cred_claude_token=sk-ant-oat01-abcdef0123456789%20abc",
         ),
     )
     .await;
@@ -513,7 +527,7 @@ async fn subscriptions() {
         post(
             "/subscriptions",
             &s,
-            "name=pi1&harness=pi&cred_pi=&from_pi=web",
+            "name=pi1&harness=pi&method_pi=login-file&cred_pi_login-file=&from_pi_login-file=web&machine_pi_login-file=web",
         ),
     )
     .await;
@@ -528,6 +542,7 @@ async fn subscriptions() {
         pi["vars"]["PI_AUTH_JSON"],
         json!(r#"{"anthropic":{"type":"oauth"}}"#)
     );
+    assert_eq!(pi["machine"], json!("web"));
 
     let (st, loc, _) = call(
         app(&k.uri()),

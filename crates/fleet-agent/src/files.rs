@@ -78,6 +78,9 @@ pub const LOGIN_FILES: &[(&str, &str)] = &[
 #[derive(Deserialize)]
 pub struct LoginFileQuery {
     pub cli: String,
+    /// Subscription name: its shared login file on the machine, when it exists, is the current one.
+    #[serde(default)]
+    pub sub: Option<String>,
 }
 
 /// `GET /v1/login-file?cli=<cli>`: `{"path", "content"}` of the CLI's login file in the home;
@@ -92,7 +95,14 @@ pub async fn get_login_file(
             format!("{} has no login file", q.cli),
         );
     };
-    let target = st.home.join(rel);
+    let target = match q
+        .sub
+        .as_deref()
+        .and_then(|s| crate::login_files::shared_login_path(&st.subscriptions_dir, s))
+    {
+        Some(shared) if tokio::fs::try_exists(&shared).await.unwrap_or(false) => shared,
+        _ => st.home.join(rel),
+    };
     match tokio::fs::read(&target).await {
         Ok(data) if data.len() <= MAX_UPLOAD => match String::from_utf8(data) {
             Ok(content) => {

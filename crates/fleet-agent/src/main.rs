@@ -41,6 +41,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(home) = env("FLEET_AGENT_HOME").or_else(|| env("HOME")) {
         state.home = home.into();
     }
+    if let Some(dir) = env("FLEET_AGENT_SUBSCRIPTIONS_DIR") {
+        state.subscriptions_dir = dir.into();
+    }
     if let Some(shell) = env("FLEET_AGENT_SHELL") {
         state.shell = shell.split_whitespace().map(String::from).collect();
     }

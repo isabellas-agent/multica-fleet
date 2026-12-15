@@ -47,6 +47,20 @@ fleet_select_clis() {
   log "CLIs offered to the daemon: $want"
 }
 
+# Sync the mounted account profiles into the runner home (shared subscription login files and the
+# generated Pi/OMP models.json) now and whenever the Secret changes while the machine runs.
+fleet_sync_profiles() {
+  local script=/usr/local/bin/fleet-sync-profiles
+  [ -x "$script" ] || return 0
+  "$script" || warn "profile sync failed"
+  (
+    while :; do
+      sleep 5
+      "$script" >/dev/null 2>&1 || true
+    done
+  ) &
+}
+
 # fleet-agent (status, drain, disk usage, terminal, file upload for the portal and controller) next to the daemon, as the
 # agent user; restarted when it exits. Needs the machine token in $FLEET_AGENT_TOKEN_FILE.
 fleet_start_agent() {

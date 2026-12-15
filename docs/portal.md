@@ -71,44 +71,70 @@ no example credentials or example manifests (those are in `operations.md`).
 
 A subscription is the login of one agent CLI: a name, a type (the harness: Claude Code, Codex,
 OpenCode, Pi, Oh My Pi — the Multica runtime `provider`; fixed once created) and **one credential**.
-The form shows a single field for the picked CLI, no variable editor:
+The form shows one credential block for the picked CLI, no variable editor. Each CLI offers its
+non-rotating credential first and its OAuth login file second:
 
-| CLI | Field | Stored as |
+| CLI | Preferred credential | Alternative |
 |---|---|---|
-| Claude Code | token from `claude setup-token` (whitespace from line wraps removed, `sk-ant-` checked) | `CLAUDE_CODE_OAUTH_TOKEN` |
-| OpenCode | OpenCode Zen / Go API key | `OPENCODE_API_KEY` |
-| Codex | login file `~/.codex/auth.json` | `CODEX_AUTH_JSON` |
-| Pi | login file `~/.pi/agent/auth.json` | `PI_AUTH_JSON` |
-| Oh My Pi | login file `~/.omp/agent/auth.json` | `OMP_AUTH_JSON` |
+| Claude Code | token from `claude setup-token` (whitespace from line wraps removed, `sk-ant-` checked), stored as `CLAUDE_CODE_OAUTH_TOKEN` | — |
+| OpenCode | OpenCode Zen / Go API key, stored as `OPENCODE_API_KEY` | — |
+| Codex | `OPENAI_API_KEY` (billed per API use, not the ChatGPT plan) | login file `~/.codex/auth.json` |
+| Pi | Claude token from `claude setup-token`, stored as `ANTHROPIC_OAUTH_TOKEN` | login file `~/.pi/agent/auth.json` |
+| Oh My Pi | Claude token from `claude setup-token`, stored as `ANTHROPIC_OAUTH_TOKEN` | login file `~/.omp/agent/auth.json` |
 
-A login file is pasted, or taken from a running machine: next to the field are "Open login terminal
-on <machine>" buttons (the CLI's login command, e.g. `pi` → `/login`, `codex login --device-auth`), and
-"…or take `~/<file>` from <machine>" makes the portal read the file from that machine's home on save
-(fleet-agent `GET /v1/login-file?cli=`, only these three paths). It must be a non-empty JSON object
-and is stored compact. Editing keeps the stored credential when the field is left empty; values are
-never shown again. Older subscriptions with other variables keep them until a new credential is saved.
+A login file can be pasted, or taken from a running machine. Next to the credential block is one
+login-terminal section: a **Machine** dropdown and one **Open login terminal** button (the CLI's
+login command, e.g. `pi` → `/login`, `codex login --device-auth`). "Take `~/<file>` from a machine"
+makes the portal read the current login file from that machine (`fleet-agent`
+`GET /v1/login-file?cli=&sub=`, only these three paths; when the subscription already has a shared
+file on the machine that file wins, otherwise the CLI's home file is used). It must be a non-empty
+JSON object and is stored compact. Editing keeps the stored credential when the field is left empty;
+values are never shown again. Older subscriptions with other variables keep them until a new
+credential is saved.
 
-On the machine, `agent-env-profile` writes a login file into the task's agent home
-(`/data/agent-homes/<agent>/.pi/agent/auth.json`, `.omp/agent/auth.json`; Codex: the task's
-`$CODEX_HOME/auth.json`) and removes the variable from the CLI's environment. It writes only when the
-file is missing or the subscription changed since (hash in `<file>.fleet-sub`), so the CLI's own token
-refreshes in that file are kept. Caveat: OAuth logins rotate their refresh token; several agents (or
-machines) refreshing copies of one login can invalidate each other — Claude Code's `setup-token`
-tokens and API keys do not have this problem.
+**One shared login file per subscription on its machine (HOME-25).** A login-file subscription is
+tied to one machine (`machine` in its stored entry; filled from the machine it was taken from or
+picked when pasted). The machine creates
+`/data/fleet-subscriptions/<name>/auth.json` from the portal's copy only if it is missing; after
+that the machine's file is the current one and is never overwritten by the portal copy. At every
+task start `agent-env-profile` links the agent's home (`~/.pi/agent/auth.json`,
+`~/.omp/agent/auth.json`, or the task's `$CODEX_HOME/auth.json`) to that shared file, repointing it
+when the agent's subscription changes, and the sandbox mounts only that subscription's directory
+read-write. All agents of the subscription therefore read and refresh the same file: when one
+refreshes its OAuth token, the others see the new token. Separate subscriptions stay completely
+separate and an agent never sees another subscription's login. Without a shared ReadWriteMany
+volume (the default storage is per-machine `ReadWriteOnce`), an OAuth login belongs to one machine:
+the Agents page offers that subscription only to agents on that machine and the server refuses it
+elsewhere. API keys and `claude setup-token` tokens do not rotate and can be shared across machines.
+
+**Login expiry status.** `fleet-agent` scans the shared login files (`GET /v1/login-files`) and
+reports when each was last modified (the CLI rewrites it on refresh) and whether its OAuth access
+token has expired (`expires`/`expiresAt` fields, or the `exp` claim of a JWT access token such as
+Codex's). The Subscriptions page and the Agents dialog show "login expired – log in again on
+<machine>" instead of letting tasks fail silently. The portal's own stored copy only seeds a new
+machine and becomes outdated after the first refresh; "take from machine" refreshes it, which
+matters when a machine is recreated.
+
+On the machine, `agent-env-profile` removes the login-file variable from the CLI's environment.
+`fleet-sync-profiles` seeds missing shared files from the mounted profiles Secret and also writes
+the generated Pi/OMP model catalog (see below). A login-file subscription with a machine that is
+different from the agent's is refused when saving an agent.
 
 An agent uses at most one subscription, and only one of its own CLI: the Agents dialog lists only
 those, and the server refuses another. Because the credential is an environment variable applied per
-task, several subscriptions of one CLI run side by side on one machine, each isolated to its agents.
-An agent without a subscription uses the CLI's own login on the machine (e.g. `codex login` done in a
-login terminal, stored in that machine's home).
+task (or a shared file linked per task), several subscriptions of one CLI run side by side on one
+machine, each isolated to its agents. An agent without a subscription uses the CLI's own login on
+the machine (e.g. `codex login` done in a login terminal, stored in that machine's home).
 
-Storage: entries `sub_<name>.json` = `{description, harness, vars}` in the same Secret as the agent
-profiles (`envp-<account>`; profile names cannot contain `_`). Machines read them like profiles, as
-the first entry of the agent's chain from the agents map (`sub_<name>`, then its profiles), and a
-subscription and a profile setting one variable differently are refused like two profiles.
+Storage: entries `sub_<name>.json` = `{description, harness, vars, machine?}` in the same Secret as
+the agent profiles (`envp-<account>`; profile names cannot contain `_`). Machines read them like
+profiles, as the first entry of the agent's chain from the agents map (`sub_<name>`, then its
+profiles), and a subscription and a profile setting one variable differently are refused like two
+profiles.
 
-The page also opens login terminals: pick a running machine and a CLI from `FLEET_LOGIN_COMMANDS`
-(`claude` runs `claude setup-token`); the machine page only offers a shell.
+The page no longer has a separate "Log in with a CLI" card; login terminals are opened from the
+machine dropdown in the subscription credential block. The route `/subscriptions/login?machine=&login=`
+still opens the CLI's login command on a running machine (`claude` runs `claude setup-token`).
 
 ## Agent activity
 
@@ -130,9 +156,13 @@ configuration is needed; the server caches the catalog per runtime.
 
 The model field is a dropdown that depends on the chosen CLI: the form's first field picks the
 runtime (shown as `<cli> — <runtime> · <machine>`), and the dropdown lists exactly the models that
-runtime's CLI reported, with "Default of the CLI" (empty model) first. The discovery is a round trip
+runtime's CLI reported, with "Default of the CLI" (empty model) first. Multica's model catalog carries
+a per-model `thinking` catalog (`supported_levels` + `default_level`, `MUL-2339`); when the picked
+model has one, the form shows an additional **Thinking / effort** dropdown with the CLI's own literal
+levels (empty = follow the CLI default), persisted as the agent's `thinking_level` on create/update.
+Models without a catalog hide that dropdown. The discovery is a round trip
 through the machine's daemon (up to a few seconds), so the agents page never waits for it: the
-dropdown is fetched from `GET /agents/models?ws=…&runtime=…&current=…` when the dialog opens and
+dropdown is fetched from `GET /agents/models?ws=…&runtime=…&current=…&thinking=…` when the dialog opens and
 again whenever the CLI is changed. An agent's current model stays selected while its own CLI is
 picked, also when the CLI does not list it ("not offered by this CLI"), so saving never drops it
 silently. A runtime that is offline, has no model selection (`supported: false`) or whose

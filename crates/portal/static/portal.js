@@ -151,6 +151,57 @@
     tick();
   }
 
+  // When the model changes, rebuild the thinking/effort dropdown from that model's discovered
+  // levels. Models without a thinking catalog hide the dropdown.
+  function updateThinking(box, modelChanged) {
+    var form = box.closest('form');
+    var wrap = box.querySelector('[data-thinking-picker]');
+    var sel = box.querySelector('select[name=thinking_level]');
+    var modelSel = box.querySelector('select[name=model]');
+    if (!wrap || !sel || !modelSel) return;
+    var prev = sel.value;
+    var opt = modelSel.options[modelSel.selectedIndex];
+    var levels = [];
+    try { levels = JSON.parse((opt && opt.getAttribute('data-thinking')) || '[]'); } catch (e) { levels = []; }
+    sel.innerHTML = '';
+    var empty = document.createElement('option');
+    empty.value = '';
+    empty.textContent = 'Default of the CLI';
+    sel.appendChild(empty);
+    if (!levels.length) {
+      wrap.hidden = true;
+      if (modelChanged && box.dataset.lastModel && box.dataset.lastModel !== modelSel.value) prev = '';
+      if (prev) {
+        var keep = document.createElement('option');
+        keep.value = prev; keep.textContent = prev; keep.selected = true; sel.appendChild(keep);
+      }
+      box.dataset.lastModel = modelSel.value;
+      return;
+    }
+    wrap.hidden = false;
+    levels.forEach(function (l) {
+      var o = document.createElement('option');
+      o.value = l.value;
+      o.textContent = l.label + (l.description ? ' — ' + l.description : '');
+      sel.appendChild(o);
+    });
+    var known = levels.some(function (l) { return l.value === prev; });
+    if (prev && known) {
+      sel.value = prev;
+    } else if (prev && !modelChanged) {
+      var keep = document.createElement('option');
+      keep.value = prev; keep.textContent = prev + ' (not offered by this model)'; keep.selected = true; sel.appendChild(keep);
+    } else {
+      sel.value = '';
+    }
+    box.dataset.lastModel = modelSel.value;
+  }
+
+  document.addEventListener('change', function (e) {
+    if (!e.target.matches || !e.target.matches('.model-picker select[name=model]')) return;
+    updateThinking(e.target.closest('[data-models]'), true);
+  });
+
   // Agent forms: the model dropdown lists what the chosen CLI (runtime) offers. It is fetched when
   // the dialog opens and again whenever the CLI changes; the agent's current model stays selected
   // while its own CLI is picked.
@@ -167,9 +218,11 @@
     var hint = box.querySelector('small');
     if (hint) { hint.className = 'hint loading'; hint.innerHTML = SPINNER + " Loading the CLI's models…"; }
     if (!runtime) { if (hint) { hint.className = 'hint'; hint.textContent = 'Pick a CLI first.'; } return; }
-    var url = box.dataset.models + '&runtime=' + encodeURIComponent(runtime) + '&current=' + encodeURIComponent(current || '');
+    var thinkingBox = form && form.querySelector('select[name=thinking_level]');
+    var thinking = thinkingBox ? thinkingBox.value : (box.getAttribute('data-thinking-current') || '');
+    var url = box.dataset.models + '&runtime=' + encodeURIComponent(runtime) + '&current=' + encodeURIComponent(current || '') + '&thinking=' + encodeURIComponent(thinking || '');
     fetchHtml(url, 25000)
-      .then(function (html) { if (box.dataset.seq === seq) box.innerHTML = html; })
+      .then(function (html) { if (box.dataset.seq === seq) { box.innerHTML = html; } })
       .catch(function (err) {
         if (box.dataset.seq !== seq) return;
         box.dataset.loaded = '';
@@ -185,16 +238,20 @@
       });
   }
 
-  // Subscriptions belong to one CLI: the "new agent" form offers only those of the picked CLI.
+  // Subscriptions belong to one CLI and a login-file subscription to one machine: the agent
+  // form offers only those matching the picked CLI and the agent's machine.
   function filterSubscriptions(form) {
     var rt = form.querySelector('select[name=runtime_id]');
     var sub = form.querySelector('select[data-subscription]');
     if (!rt || !sub) return;
     var opt = rt.options[rt.selectedIndex];
     var provider = opt ? opt.getAttribute('data-provider') : '';
+    var machineSelect = form.querySelector('select[data-machine-select]');
+    var machine = machineSelect ? machineSelect.value : (form.getAttribute('data-agent-machine') || '');
     Array.prototype.forEach.call(sub.options, function (o) {
       var h = o.getAttribute('data-harness');
-      var hide = !!h && h !== provider;
+      var m = o.getAttribute('data-machine');
+      var hide = (!!h && h !== provider) || (!!m && !!machine && m !== machine);
       o.hidden = hide;
       o.disabled = hide;
       if (hide && o.selected) sub.value = '';
@@ -220,7 +277,11 @@
     }
   }
   document.addEventListener('change', function (e) {
-    if (e.target.matches && e.target.matches('select[data-machine-select]')) filterRuntimes(e.target);
+    if (e.target.matches && e.target.matches('select[data-machine-select]')) {
+      filterRuntimes(e.target);
+      var form = e.target.closest('form');
+      if (form) filterSubscriptions(form);
+    }
   });
 
   document.addEventListener('change', function (e) {
@@ -231,18 +292,61 @@
     if (form) { filterSubscriptions(form); checkCollisions(form); }
   });
 
-  // New subscription: only the picked CLI's credential field is shown and submitted.
+  // New subscription: only the picked CLI's credential block and the picked credential option
+  // are shown and submitted.
   function showCredential(select) {
     var form = select.closest('form');
     form.querySelectorAll('[data-cred-for]').forEach(function (block) {
       var on = block.getAttribute('data-cred-for') === select.value;
       block.hidden = !on;
       block.querySelectorAll('input, textarea, select').forEach(function (el) { el.disabled = !on; });
+      if (on) showCredOption(block);
+    });
+  }
+  function showCredOption(block) {
+    var form = block.closest('form');
+    var cli = block.getAttribute('data-cred-for');
+    var picked = form.querySelector('input[name=method_' + cli + ']:checked');
+    var id = picked ? picked.value : '';
+    block.querySelectorAll('[data-cred-option]').forEach(function (detail) {
+      var on = detail.getAttribute('data-cred-option') === id;
+      detail.hidden = !on;
+      detail.querySelectorAll('input, textarea, select').forEach(function (el) {
+        if (el.name && el.name.indexOf('method_') === 0) return;
+        el.disabled = !on;
+      });
     });
   }
   document.addEventListener('change', function (e) {
     if (e.target.matches && e.target.matches('select[data-harness-select]')) showCredential(e.target);
+    if (e.target.matches && e.target.matches('input[type=radio][name^=method_]')) {
+      showCredOption(e.target.closest('[data-cred-for]'));
+    }
+    if (e.target.matches && e.target.matches('select[data-login-machine]')) {
+      var login = e.target.getAttribute('data-login-machine');
+      var box = e.target.closest('.login-terminal');
+      var a = box && box.querySelector('[data-login-link]');
+      if (a) a.setAttribute('href', '/subscriptions/login?machine=' + encodeURIComponent(e.target.value) + '&login=' + encodeURIComponent(login));
+    }
   });
+  function initSubscriptionForms() {
+    document.querySelectorAll('select[data-harness-select]').forEach(function (s) {
+      if (s.closest('dialog') && !s.closest('dialog').open) {
+        // dialog not open yet: initialize hidden state without needing a change event
+      }
+      showCredential(s);
+    });
+    document.querySelectorAll('[data-cred-for]').forEach(function (b) {
+      var form = b.closest('form');
+      var cli = b.getAttribute('data-cred-for');
+      if (form && form.querySelector('input[name=method_' + cli + ']')) showCredOption(b);
+    });
+    document.querySelectorAll('.login-terminal').forEach(function (box) {
+      var sel = box.querySelector('select[data-login-machine]');
+      var a = box.querySelector('[data-login-link]');
+      if (sel && a) a.setAttribute('href', '/subscriptions/login?machine=' + encodeURIComponent(sel.value) + '&login=' + encodeURIComponent(a.getAttribute('data-login-link')));
+    });
+  }
 
   document.addEventListener('submit', function (e) {
     var form = e.target.closest('form[data-confirm]');
@@ -400,7 +504,7 @@
 
   function init() {
     document.querySelectorAll('[data-kv]').forEach(kvInit);
-    document.querySelectorAll('select[data-harness-select]').forEach(showCredential);
+    initSubscriptionForms();
     document.querySelectorAll('select[data-machine-select]').forEach(function (m) {
       // start on the machine of the preselected runtime
       var rt = m.closest('form').querySelector('select[name=runtime_id]');

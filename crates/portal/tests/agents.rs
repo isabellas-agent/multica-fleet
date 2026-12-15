@@ -36,7 +36,7 @@ fn app(kube: &str, multica: &str) -> axum::Router {
         cookie: cookie_cfg(),
         oidc: portal::oidc::Oidc::new("https://portal.test", Default::default()),
         kube: portal::test_kube_client(kube),
-        http: reqwest::Client::new(),
+        http: common::http(),
         agent_key: b"k".to_vec(),
         agent_url_override: None,
         audit: portal::audit::Audit::new(None, Default::default()),
@@ -137,7 +137,9 @@ async fn multica() -> MockServer {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "id": "req-1", "runtime_id": "rt-1", "status": "completed", "supported": true,
             "models": [
-                {"id": "claude-opus-5-5", "label": "Claude Opus 5.5", "default": true},
+                {"id": "claude-opus-5-5", "label": "Claude Opus 5.5", "default": true,
+                 "thinking": {"default_level": "medium", "supported_levels": [
+                    {"value": "low", "label": "Low"}, {"value": "high", "label": "High"}]}},
                 {"id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5"}
             ]
         })))
@@ -277,7 +279,7 @@ async fn agents_on_own_machines() {
     // the page does not wait for model discovery: each form loads its dropdown when it opens
     // (and again when its CLI changes); until then the current model stays selected
     assert!(
-        body.contains(r#"data-models="/agents/models?ws=ws-1" data-runtime="rt-1" data-current="opus"><select name="model"><option value="">Default of the CLI</option><option value="opus" selected>"#),
+        body.contains(r#"data-models="/agents/models?ws=ws-1" data-runtime="rt-1" data-current="opus" data-thinking-current=""><select name="model"><option value="">Default of the CLI</option><option value="opus" selected>"#),
         "{body}"
     );
     assert!(
@@ -306,9 +308,27 @@ async fn agents_on_own_machines() {
     .await;
     assert_eq!(st, StatusCode::OK, "{body}");
     assert!(
-        body.contains(r#"<option value="">Default of the CLI (Claude Opus 5.5)</option><option value="claude-opus-5-5">Claude Opus 5.5</option><option value="claude-sonnet-5-5" selected>Claude Sonnet 5.5</option></select>"#),
+        body.contains(r#"<option value="">Default of the CLI (Claude Opus 5.5)</option><option value="claude-opus-5-5" data-thinking="[{&#34;value&#34;:&#34;low&#34;,&#34;label&#34;:&#34;Low&#34;,&#34;description&#34;:&#34;&#34;},{&#34;value&#34;:&#34;high&#34;,&#34;label&#34;:&#34;High&#34;,&#34;description&#34;:&#34;&#34;}]">Claude Opus 5.5</option><option value="claude-sonnet-5-5" data-thinking="[]" selected>Claude Sonnet 5.5</option></select>"#),
         "{body}"
     );
+    assert!(body.contains(r#"data-thinking-picker hidden"#), "{body}");
+    // a model with a thinking catalog gets the thinking/effort dropdown; one without hides it
+    let (_, _, body) = call(
+        app(&k.uri(), &m.uri()),
+        models("ws=ws-1&runtime=rt-1&current=claude-opus-5-5&thinking=high"),
+    )
+    .await;
+    assert!(
+        body.contains(r#"data-thinking-picker>Thinking / effort"#)
+            && body.contains(r#"<option value="high" selected>High</option>"#),
+        "{body}"
+    );
+    let (_, _, body) = call(
+        app(&k.uri(), &m.uri()),
+        models("ws=ws-1&runtime=rt-1&current=claude-sonnet-5-5&thinking=high"),
+    )
+    .await;
+    assert!(body.contains(r#"data-thinking-picker hidden"#), "{body}");
     // a current model the CLI does not offer stays selectable instead of being lost on save
     let (_, _, body) = call(
         app(&k.uri(), &m.uri()),
@@ -427,6 +447,8 @@ async fn agents_on_own_machines() {
     assert_eq!(
         sent,
         [
+            "POST /api/runtimes/rt-1/models",
+            "POST /api/runtimes/rt-1/models",
             "POST /api/runtimes/rt-1/models",
             "POST /api/runtimes/rt-1/models",
             "POST /api/agents",

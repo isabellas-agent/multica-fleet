@@ -179,6 +179,13 @@ elif [ -d "$claude_dir" ]; then
   bind_task_path "$claude_dir"
 fi
 
+# Shared login directory of the task's subscription (HOME-25): only this subscription's folder is
+# mounted read-write, so an agent never sees another subscription's login.
+login_dir=${AGENT_SANDBOX_LOGIN_DIR:-}
+if [ -n "$login_dir" ] && [ -d "$login_dir" ]; then
+  bind rw "$login_dir"
+fi
+
 if [ "$task_mode" = 1 ]; then
   # the task's own directory: <workspaces>/<workspace>/<task>/workdir -> the task root (codex-home,
   # settings, MCP config, output files live next to the work dir)
@@ -230,12 +237,21 @@ if [ "$cli" = opencode ] && [ "$task_mode" = 0 ] && [ -z "${XDG_DATA_HOME:-}" ] 
   done
 fi
 
-# Pi / omp: provider config and extensions from the runner home (ro), login rw (refresh), into this HOME
+# Pi / omp: provider config and extensions from the runner home (ro), login rw (refresh), into this HOME.
+# A subscription login is a link into its shared directory (AGENT_SANDBOX_LOGIN_DIR); that directory
+# is mounted above and replaces the runner's own login for this CLI.
 for d in .pi/agent .omp/agent; do
   for f in models.json models.yml auth.json; do
     src=$RUNNER_HOME/$d/$f
     [ -e "$src" ] || continue
-    if [ "$f" = auth.json ]; then mode=rw; else mode=ro; fi
+    if [ "$f" = auth.json ]; then
+      if [ -n "$login_dir" ] && { [ "$cli" = pi ] || [ "$cli" = omp ]; }; then
+        continue
+      fi
+      mode=rw
+    else
+      mode=ro
+    fi
     if [ "$task_mode" = 1 ]; then
       mkdir -p "$home/$d"
       [ -e "$home/$d/$f" ] || : >"$home/$d/$f"

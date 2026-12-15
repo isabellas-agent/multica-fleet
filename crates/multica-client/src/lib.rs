@@ -216,6 +216,9 @@ pub struct Agent {
     pub runtime_id: String,
     #[serde(default)]
     pub model: String,
+    /// Runtime-native reasoning/effort token (empty: runtime default).
+    #[serde(default)]
+    pub thinking_level: String,
     #[serde(default)]
     pub description: String,
     #[serde(flatten)]
@@ -300,10 +303,32 @@ pub struct NewAgent {
     pub instructions: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub model: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub thinking_level: String,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub custom_env: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub visibility: String,
+}
+
+/// Per-model reasoning/effort catalog (`ModelThinking`, MUL-2339).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ModelThinking {
+    #[serde(default)]
+    pub supported_levels: Vec<ThinkingLevel>,
+    #[serde(default)]
+    pub default_level: String,
+}
+
+/// One reasoning/effort level of a model: the CLI's literal value + display label.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ThinkingLevel {
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
 }
 
 /// One entry of a runtime's model list (`GET /api/runtimes/{id}/models`).
@@ -317,6 +342,30 @@ pub struct ModelEntry {
     /// The runtime's preferred pick.
     #[serde(default)]
     pub default: bool,
+    /// `None`: this model has no thinking/effort picker.
+    #[serde(default)]
+    pub thinking: Option<ModelThinking>,
+}
+
+impl ModelEntry {
+    /// Supported thinking/effort levels as a JSON array for the browser (empty: no picker).
+    pub fn thinking_json(&self) -> String {
+        self.thinking
+            .as_ref()
+            .map(|t| serde_json::to_string(&t.supported_levels).unwrap_or_else(|_| "[]".into()))
+            .unwrap_or_else(|| "[]".into())
+    }
+    pub fn thinking_default(&self) -> &str {
+        self.thinking
+            .as_ref()
+            .map(|t| t.default_level.as_str())
+            .unwrap_or_default()
+    }
+    pub fn has_thinking(&self) -> bool {
+        self.thinking
+            .as_ref()
+            .is_some_and(|t| !t.supported_levels.is_empty())
+    }
 }
 
 /// A model-list request of a runtime. The daemon runs the CLI's own model discovery when it sees

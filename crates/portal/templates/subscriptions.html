@@ -3,27 +3,53 @@
 {% block page %}subscriptions{% endblock %}
 {% block nav %}{% include "_nav.html" %}{% endblock %}
 {# One credential block per CLI (data-cred-for); portal.js shows only the picked CLI's block and
-   disables the others. Login-file CLIs: paste the file or take it from a running machine. #}
-{% macro cred_block(h, editing, machines, current) %}
+   the picked credential option. Login-file options: paste the file, take it from a running machine
+   (dropdown + one button), and bind it to one machine. #}
+{% macro cred_block(h, s, editing, machines, all_machines) %}
 <div class="cred" data-cred-for="{{ h.id }}">
-  <p class="hint">{{ h.hint }}
-  {%- if let Some(l) = h.login %}{% if machines.is_empty() %} Start one of your <a href="/">machines</a> to open a login terminal.{% else %}
-    <span class="cred-logins">{% for (name, display) in machines %}<a class="button secondary" href="/subscriptions/login?machine={{ name }}&amp;login={{ l }}" target="_blank" rel="noopener">Open login terminal on {{ display }} ↗</a>{% endfor %}</span>{% endif %}{% endif %}</p>
-  {% if let Some(path) = h.file %}
-  {% if !machines.is_empty() %}
-  <label><span>Take <code>~/{{ path }}</code> from a machine <small class="hint">after logging in there</small></span>
-    <select name="from_{{ h.id }}"><option value="">— no machine, paste it below —</option>{% for (name, display) in machines %}<option value="{{ name }}">{{ display }} ({{ name }})</option>{% endfor %}</select></label>
-  {% endif %}
-  <label>{% if machines.is_empty() %}{{ h.field }}{% else %}…or paste the file{% endif %}{% if editing %} <small>leave empty to keep the current login{% if !current.is_empty() %} ({{ current }}){% endif %}</small>{% endif %}
-    <textarea name="cred_{{ h.id }}" rows="4" spellcheck="false" autocomplete="off" placeholder="{&quot;…&quot;: {&quot;type&quot;: &quot;oauth&quot;, …}}"></textarea></label>
-  {% else %}
-  <label>{{ h.field }}{% if editing %} <small>leave empty to keep the current one{% if !current.is_empty() %} ({{ current }}){% endif %}</small>{% endif %}
-    <input type="password" name="cred_{{ h.id }}" autocomplete="off" spellcheck="false" maxlength="1024"></label>
-  {% endif %}
+  <div class="cred-methods">
+  {% for c in h.creds %}
+    <label class="cred-method">
+      <input type="radio" name="method_{{ h.id }}" value="{{ c.id }}"{% if s.selects_in(h.id, c.id, c.first) %} checked{% endif %}>
+      <span><strong>{{ c.field }}</strong> <span class="tag">{{ c.kind_label }}</span>{% if c.non_rotating %} <span class="tag">does not rotate</span>{% endif %}</span>
+    </label>
+  {% endfor %}
+  </div>
+  {% for c in h.creds %}
+  <div class="cred-detail" data-cred-option="{{ c.id }}"{% if !s.selects_in(h.id, c.id, c.first) %} hidden{% endif %}>
+    <p class="hint">{{ c.hint }}</p>
+    {% if let Some(l) = c.login %}
+      {% if machines.is_empty() %}<p class="hint">Start one of your <a href="/">machines</a> to open a login terminal.</p>
+      {% else %}
+      <div class="login-terminal">
+        <label>Run login terminal on
+          <select data-login-machine="{{ l }}">{% for (name, display) in machines %}<option value="{{ name }}">{{ display }} ({{ name }})</option>{% endfor %}</select>
+        </label>
+        <a class="button secondary" data-login-link="{{ l }}" href="/subscriptions/login?machine={% for (name, _) in machines %}{% if loop.first %}{{ name }}{% endif %}{% endfor %}&login={{ l }}" target="_blank" rel="noopener">Open login terminal ↗</a>
+      </div>
+      {% endif %}
+    {% endif %}
+    {% if let Some(path) = c.file %}
+    {% if !all_machines.is_empty() %}
+    <label><span>Machine this login belongs to <small class="hint">a login file is tied to one machine</small></span>
+      <select name="machine_{{ h.id }}_{{ c.id }}"><option value="">— pick a machine —</option>{% for (name, display) in all_machines %}<option value="{{ name }}"{% if s.machine_is(name) %} selected{% endif %}>{{ display }} ({{ name }})</option>{% endfor %}</select></label>
+    {% endif %}
+    {% if !machines.is_empty() %}
+    <label><span>Take <code>~/{{ path }}</code> from a running machine <small class="hint">after logging in there; the current shared login file wins when one exists</small></span>
+      <select name="from_{{ h.id }}_{{ c.id }}"><option value="">— no machine, paste it below —</option>{% for (name, display) in machines %}<option value="{{ name }}">{{ display }} ({{ name }})</option>{% endfor %}</select></label>
+    {% endif %}
+    <label>{% if machines.is_empty() %}{{ c.field }}{% else %}…or paste the file{% endif %}{% if editing %} <small>leave empty to keep the current login{% if !s.credential_summary().is_empty() %} ({{ s.credential_summary() }}){% endif %}</small>{% endif %}
+      <textarea name="cred_{{ h.id }}_{{ c.id }}" rows="4" spellcheck="false" autocomplete="off" placeholder="{&quot;…&quot;: {&quot;type&quot;: &quot;oauth&quot;, …}}"></textarea></label>
+    {% else %}
+    <label>{{ c.field }}{% if editing %} <small>leave empty to keep the current one{% if !s.credential_summary().is_empty() %} ({{ s.credential_summary() }}){% endif %}</small>{% endif %}
+      <input type="password" name="cred_{{ h.id }}_{{ c.id }}" autocomplete="off" spellcheck="false" maxlength="1024"></label>
+    {% endif %}
+  </div>
+  {% endfor %}
 </div>
 {% endmacro %}
 
-{% macro sub_form(s, editing, harnesses, machines, csrf, err) %}
+{% macro sub_form(s, editing, harnesses, machines, all_machines, csrf, err) %}
 <form method="post" action="/subscriptions" class="modal-card">
   <header class="modal-head">
     <h2>{% if editing %}Edit subscription <code>{{ s.name }}</code>{% else %}New subscription{% endif %}</h2>
@@ -43,7 +69,7 @@
       {% endif %}
       <label class="full">Description <input name="description" value="{{ s.description }}" maxlength="200"></label>
     </div>
-    {% for h in harnesses %}{% if !editing || h.id == s.harness %}{% call cred_block(h, editing, machines, s.credential_summary()) %}{% endcall %}{% endif %}{% endfor %}
+    {% for h in harnesses %}{% if !editing || h.id == s.harness %}{% call cred_block(h, s, editing, machines, all_machines) %}{% endcall %}{% endif %}{% endfor %}
   </div>
   <footer class="modal-foot">
     <button type="button" class="secondary" data-close-dialog>Cancel</button>
@@ -75,37 +101,28 @@
       <div class="agent-avatar provider-{{ s.harness }}" aria-hidden="true">{{ s.name.chars().next().unwrap_or('?') }}</div>
       <div class="item-main">
         <div class="item-title"><strong>{{ s.name }}</strong> <span class="tag">{{ s.harness_label() }}</span>{% if !s.description.is_empty() %} <span class="hint">{{ s.description }}</span>{% endif %}</div>
-        <div class="item-meta"><span class="tag tag-var">{{ s.credential_summary() }}</span></div>
+        <div class="item-meta">
+          <span class="tag tag-var">{{ s.credential_summary() }}</span>
+          {% if s.is_login_file() %}{% if let Some(m) = s.machine %}<span class="tag" title="login file is tied to this machine">on {{ m }}</span>{% endif %}{% endif %}
+        </div>
+        {% if s.is_login_file() %}
+          {% if let Some(st) = s.status %}
+          <small class="cell-sub {% if st.expired %}error{% else %}hint{% endif %}">{{ st.line() }}</small>
+          {% endif %}
+          <small class="cell-sub hint">All agents of this subscription share one login file on its machine, so OAuth refreshes keep them logged in together. The portal's copy only seeds a new machine; use Edit → take from machine to refresh it.</small>
+        {% endif %}
       </div>
       <div class="actions end">
         <button type="button" class="secondary" data-open-dialog="sub-edit-{{ s.name }}">Edit</button>
         <form method="post" action="/subscriptions/{{ s.name }}/delete" data-confirm="Delete subscription {{ s.name }}? Agents using it fall back to the machine's own login."><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary danger" type="submit">Delete</button></form>
       </div>
-      <dialog id="sub-edit-{{ s.name }}" class="modal">{% call sub_form(s, true, harnesses, machines, user.csrf, "") %}{% endcall %}</dialog>
+      <dialog id="sub-edit-{{ s.name }}" class="modal">{% call sub_form(s, true, harnesses, machines, all_machines, user.csrf, "") %}{% endcall %}</dialog>
     </li>
   {% endfor %}
   </ul>
   {% endif %}
 </section>
 
-<section class="card">
-  <div class="card-header"><div><h2>Log in with a CLI</h2>
-    <p class="hint">Runs the CLI's login command in a terminal on one of your running machines. <strong>claude</strong> runs
-    <code>claude setup-token</code>: it prints a long-lived token for a Claude Code subscription above. Other CLIs store their login in
-    that machine's home; agents without a subscription use it.</p></div></div>
-  <div class="card-body">
-  {% if logins.is_empty() %}<p class="hint">No login commands are enabled in this installation.</p>
-  {% else %}{% if machines.is_empty() %}<p class="hint">Start one of your <a href="/">machines</a> to log in.</p>
-  {% else %}
-    <form method="get" action="/subscriptions/login" class="actions">
-      <label>Machine <select name="machine">{% for (name, display) in machines %}<option value="{{ name }}">{{ display }} ({{ name }})</option>{% endfor %}</select></label>
-      <label>CLI <select name="login">{% for l in logins %}<option value="{{ l }}">{{ l }}</option>{% endfor %}</select></label>
-      <button type="submit">Open login terminal</button>
-    </form>
-  {% endif %}{% endif %}
-  </div>
-</section>
-
-<dialog id="sub-new" class="modal"{% if error.is_some() && !editing %} data-open-on-load{% endif %}>{% call sub_form(self.new_form(), false, harnesses, machines, user.csrf, self.dialog_error(false)) %}{% endcall %}</dialog>
-{% if error.is_some() && editing %}<dialog id="sub-retry" class="modal" data-open-on-load>{% call sub_form(form, true, harnesses, machines, user.csrf, self.dialog_error(true)) %}{% endcall %}</dialog>{% endif %}
+<dialog id="sub-new" class="modal"{% if error.is_some() && !editing %} data-open-on-load{% endif %}>{% call sub_form(self.new_form(), false, harnesses, machines, all_machines, user.csrf, self.dialog_error(false)) %}{% endcall %}</dialog>
+{% if error.is_some() && editing %}<dialog id="sub-retry" class="modal" data-open-on-load>{% call sub_form(form, true, harnesses, machines, all_machines, user.csrf, self.dialog_error(true)) %}{% endcall %}</dialog>{% endif %}
 {% endblock %}

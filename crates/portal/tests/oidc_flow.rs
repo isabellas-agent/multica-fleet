@@ -73,7 +73,7 @@ fn app_k(issuer: &str, kube: &str) -> axum::Router {
             HashMap::from([("mock".to_string(), "secret".to_string())]),
         ),
         kube: portal::test_kube_client(kube),
-        http: reqwest::Client::new(),
+        http: common::http(),
         agent_key: b"test-agent-key".to_vec(),
         agent_url_override: None,
         audit: portal::audit::Audit::new(None, Default::default()),

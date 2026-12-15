@@ -179,9 +179,92 @@ def agent_home(env: dict[str, str]) -> str | None:
     return os.path.join(env.get("AGENT_SANDBOX_HOMES") or "/data/agent-homes", agent)
 
 
-def write_login_files(env: dict[str, str], cli: str, names: set[str], task: bool) -> None:
+def subscription_name(applied: list[str]) -> str:
+    for profile in applied:
+        if profile.startswith("sub_"):
+            return profile[4:]
+    return ""
+
+
+def shared_login_path(subscription: str) -> str:
+    base = os.environ.get("AGENT_SUBSCRIPTIONS_DIR") or "/data/fleet-subscriptions"
+    return os.path.join(base, subscription, "auth.json")
+
+
+def ensure_shared_login(path: str, value: str) -> bool:
+    """Create the machine's shared login file from the portal copy only if missing."""
+    directory = os.path.dirname(path)
+    try:
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return False
+    except OSError as exc:
+        warn(f"cannot create shared login file {path}: {exc}")
+        return False
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(value if value.endswith("\n") else value + "\n")
+        info(f"shared login file created: {path}")
+        return True
+    except OSError as exc:
+        warn(f"cannot write shared login file {path}: {exc}")
+        return False
+
+
+def link_login_file(target: str, shared: str) -> None:
+    try:
+        if os.path.islink(target) and os.path.realpath(target) == os.path.realpath(shared):
+            return
+        os.makedirs(os.path.dirname(target), mode=0o700, exist_ok=True)
+        if os.path.lexists(target):
+            if os.path.isdir(target) and not os.path.islink(target):
+                warn(f"{target} is a directory, login file not linked")
+                return
+            os.unlink(target)
+        os.symlink(shared, target)
+        info(f"login file linked: {target} -> {shared}")
+    except OSError as exc:
+        warn(f"cannot link login file {target} -> {shared}: {exc}")
+
+
+def cleanup_stale_login_link(env: dict[str, str], cli: str, task: bool) -> None:
+    """Remove a subscription link that no longer matches this task's subscription/credential."""
+    if not task or cli not in ("pi", "omp", "codex"):
+        return
+    if cli == "codex" and env.get("CODEX_HOME"):
+        target = os.path.join(env["CODEX_HOME"], "auth.json")
+    else:
+        home = agent_home(env)
+        if not home:
+            return
+        rel = {"pi": ".pi/agent/auth.json", "omp": ".omp/agent/auth.json", "codex": ".codex/auth.json"}[cli]
+        target = os.path.join(home, rel)
+    if not os.path.islink(target):
+        return
+    try:
+        link = os.path.realpath(target)
+    except OSError:
+        return
+    base = os.path.realpath(os.environ.get("AGENT_SUBSCRIPTIONS_DIR") or "/data/fleet-subscriptions")
+    if not (link == base or link.startswith(base + os.sep)):
+        return
+    expected = env.get("AGENT_SANDBOX_LOGIN_DIR", "")
+    if expected and link == os.path.realpath(os.path.join(expected, "auth.json")):
+        return
+    try:
+        os.unlink(target)
+        info(f"removed stale subscription login link: {target}")
+    except OSError as exc:
+        warn(f"cannot remove stale login link {target}: {exc}")
+
+
+def write_login_files(
+    env: dict[str, str], cli: str, names: set[str], task: bool, applied: list[str]
+) -> None:
     import hashlib
 
+    sub = subscription_name(applied)
     for var, (owner, rel) in LOGIN_FILES.items():
         value = env.get(var)
         if value is None:
@@ -189,6 +272,23 @@ def write_login_files(env: dict[str, str], cli: str, names: set[str], task: bool
         # never handed to the CLI as a variable: it is the file's content
         env.pop(var, None)
         names.discard(var)
+        if sub:
+            shared = shared_login_path(sub)
+            ensure_shared_login(shared, value)
+            if owner != cli or not task:
+                continue
+            if owner == "codex" and env.get("CODEX_HOME"):
+                target = os.path.join(env["CODEX_HOME"], "auth.json")
+            else:
+                home = agent_home(env)
+                if not home:
+                    warn(f"{var}: no MULTICA_AGENT_ID, login file not linked")
+                    continue
+                target = os.path.join(home, rel)
+            link_login_file(target, shared)
+            env["AGENT_SANDBOX_LOGIN_DIR"] = os.path.dirname(shared)
+            continue
+        # fallback for old free-variable profiles without a subscription entry
         if owner != cli or not task:
             continue
         if owner == "codex" and env.get("CODEX_HOME"):
@@ -460,7 +560,9 @@ def apply(ap, env: dict[str, str], cli: str, args: list[str]) -> list[str]:
         # the portal's agents map: subscription and profiles of this agent
         requested = ap.agent_chain(env["MULTICA_AGENT_ID"])
         source = "agents map"
+    task = bool(env.get("MULTICA_TASK_ID"))
     if not requested:
+        cleanup_stale_login_link(env, cli, task)
         return args
     base = {
         "ts": round(time.time(), 3),
@@ -507,7 +609,8 @@ def apply(ap, env: dict[str, str], cli: str, args: list[str]) -> list[str]:
         if task:
             warn(f"env profile '{profile}' not found ({source}: {','.join(requested)}): running without it")
             record({**base, "kind": "missing", "profile": profile})
-    write_login_files(env, cli, names, task)
+    write_login_files(env, cli, names, task, applied)
+    cleanup_stale_login_link(env, cli, task)
     env["AGENT_ENV_PROFILE_APPLIED"] = ",".join(applied)
     if missing:
         env["AGENT_ENV_PROFILE_MISSING"] = ",".join(missing)

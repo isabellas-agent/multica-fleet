@@ -100,6 +100,7 @@ run_daemon() {
   setup_sandbox
   setup_cold_resume
   setup_env_profiles
+  fleet_sync_profiles
   fleet_select_clis
   fleet_start_agent
   multica version || true

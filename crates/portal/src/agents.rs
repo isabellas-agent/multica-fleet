@@ -235,6 +235,8 @@ pub struct AgentRow {
     pub machine: String,
     pub provider: String,
     pub model: String,
+    /// Runtime-native reasoning/effort token (empty: runtime default).
+    pub thinking_level: String,
     pub description: String,
     /// Its subscription (empty: the machine's own login of the CLI).
     pub subscription: String,
@@ -268,6 +270,10 @@ pub struct SubscriptionOption {
     pub name: String,
     pub harness: String,
     pub description: String,
+    /// Machine a login-file subscription is tied to (empty: not tied).
+    pub machine: String,
+    /// Status line for a login-file subscription (empty: none/unknown).
+    pub status_note: String,
     /// `subscription <name>` (for the collision message).
     pub label: String,
     pub fingerprints: String,
@@ -284,15 +290,24 @@ fn fingerprints(vars: &BTreeMap<String, String>, key: &[u8]) -> String {
 pub fn subscription_options(
     stored: &BTreeMap<String, Value>,
     key: &[u8],
+    statuses: &BTreeMap<String, crate::subscriptions::LoginStatusView>,
 ) -> Vec<SubscriptionOption> {
     crate::subscriptions::subscriptions_of(stored)
         .into_iter()
-        .map(|s| SubscriptionOption {
-            label: entry_label(&crate::subscriptions::entry_name(&s.name)),
-            fingerprints: fingerprints(&s.vars, key),
-            name: s.name,
-            harness: s.harness,
-            description: s.description,
+        .map(|s| {
+            let status_note = statuses
+                .get(&s.name)
+                .map(|st| st.line())
+                .unwrap_or_default();
+            SubscriptionOption {
+                label: entry_label(&crate::subscriptions::entry_name(&s.name)),
+                fingerprints: fingerprints(&s.vars, key),
+                name: s.name,
+                harness: s.harness,
+                description: s.description,
+                machine: s.machine.unwrap_or_default(),
+                status_note,
+            }
         })
         .collect()
 }
@@ -341,6 +356,7 @@ impl AgentsPage {
             machine: String::new(),
             provider: String::new(),
             model: String::new(),
+            thinking_level: String::new(),
             description: String::new(),
             subscription: String::new(),
             subscription_missing: false,
@@ -542,6 +558,14 @@ async fn list(
     );
     let (c, workspaces) = workspaces?;
     let (machines, stored) = (machines?, stored?);
+    let statuses = if crate::subscriptions::subscriptions_of(&stored)
+        .iter()
+        .any(|s| s.is_login_file())
+    {
+        crate::subscriptions::login_statuses(&st, &a).await
+    } else {
+        BTreeMap::new()
+    };
     let Some(ws) =
         q.ws.filter(|w| workspaces.iter().any(|x| &x.id == w))
             .or_else(|| workspaces.first().map(|w| w.id.clone()))
@@ -597,6 +621,7 @@ async fn list(
             name: ag.name,
             runtime_id: ag.runtime_id,
             model: ag.model,
+            thinking_level: ag.thinking_level,
             description: ag.description,
         });
     }
@@ -604,7 +629,7 @@ async fn list(
     Ok(page(AgentsPage {
         csrf: Some(user.csrf.clone()),
         profiles: profile_options(&stored, user.csrf.as_bytes()),
-        subscriptions: subscription_options(&stored, user.csrf.as_bytes()),
+        subscriptions: subscription_options(&stored, user.csrf.as_bytes(), &statuses),
         user,
         workspaces: workspaces
             .iter()
@@ -639,6 +664,8 @@ struct AgentForm {
     subscription: String,
     #[serde(default)]
     model: String,
+    #[serde(default)]
+    thinking_level: String,
     #[serde(default)]
     description: String,
     #[serde(default)]
@@ -694,6 +721,7 @@ pub fn checked_chain(
     subscription: &str,
     picked: &[String],
     provider: &str,
+    machine: &str,
 ) -> Result<Vec<String>, String> {
     let subscription = subscription.trim();
     if !subscription.is_empty() {
@@ -707,6 +735,16 @@ pub fn checked_chain(
                     "Subscription {subscription} is for {}, not for this agent's CLI ({}).",
                     s.harness_label(),
                     crate::subscriptions::harness_label(provider)
+                ));
+            }
+            Some(s)
+                if s.machine
+                    .as_deref()
+                    .is_some_and(|m| !m.is_empty() && m != machine) =>
+            {
+                return Err(format!(
+                    "Subscription {subscription} belongs to machine {}, not to {machine}.",
+                    s.machine.unwrap_or_default()
                 ));
             }
             Some(_) => {}
@@ -753,16 +791,17 @@ async fn create(
     if f.name.trim().is_empty() {
         return Ok(back(&f.ws, Some("Name the agent.")));
     }
-    if !fleet_runtimes(&st, &a).await?.contains_key(&f.runtime_id) {
+    let fleet = fleet_runtimes(&st, &a).await?;
+    let Some(machine) = fleet.get(&f.runtime_id).cloned() else {
         return Ok(back(&f.ws, Some("Pick a runtime of one of your machines.")));
-    }
+    };
     let server = st.0.config.multica_server_url.clone();
     let c = client(&st, &a).await?;
     let acc = a.name_any();
     let mut stored = crate::secrets::load_profiles(&st, &acc).await?;
     let provider = provider_of(&c, &server, &f.ws, &f.runtime_id).await?;
     let picked = f.picked(&stored);
-    if let Err(e) = checked_chain(&stored, &f.subscription, &picked, &provider) {
+    if let Err(e) = checked_chain(&stored, &f.subscription, &picked, &provider, &machine) {
         return Ok(back(&f.ws, Some(&e)));
     }
     let new = NewAgent {
@@ -771,6 +810,7 @@ async fn create(
         description: f.description.trim().into(),
         instructions: f.instructions.trim().into(),
         model: f.model.trim().into(),
+        thinking_level: f.thinking_level.trim().into(),
         ..Default::default()
     };
     match c.create_agent(&f.ws, &new).await {
@@ -822,14 +862,16 @@ async fn update(
     let acc = a.name_any();
     let mut stored = crate::secrets::load_profiles(&st, &acc).await?;
     let provider = provider_of(&c, &server, &f.ws, &current.runtime_id).await?;
+    let machine = fleet.get(&current.runtime_id).cloned().unwrap_or_default();
     let profiles = f.picked(&stored);
-    let picked = match checked_chain(&stored, &f.subscription, &profiles, &provider) {
+    let picked = match checked_chain(&stored, &f.subscription, &profiles, &provider, &machine) {
         Ok(p) => p,
         Err(e) => return Ok(back(&f.ws, Some(&e))),
     };
     let patch = json!({
         "name": f.name.trim(),
         "model": f.model.trim(),
+        "thinking_level": f.thinking_level.trim(),
         "description": f.description.trim(),
     });
     if let Err(e) = c.update_agent(&f.ws, &id, &patch).await {
@@ -1027,6 +1069,15 @@ struct ModelsQuery {
     /// The agent's current model; kept selectable even when the CLI does not list it.
     #[serde(default)]
     current: String,
+    /// The agent's persisted thinking/effort level.
+    #[serde(default)]
+    thinking: String,
+}
+
+pub struct ThinkingView {
+    pub levels: Vec<multica_client::ThinkingLevel>,
+    pub current: String,
+    pub keep_current: bool,
 }
 
 #[derive(Template)]
@@ -1037,6 +1088,8 @@ struct ModelsPartial {
     default: Option<String>,
     current: String,
     keep_current: bool,
+    thinking: Option<ThinkingView>,
+    thinking_current: String,
     hint: String,
 }
 
@@ -1097,12 +1150,32 @@ async fn models(
         }
     });
     let keep_current = !q.current.is_empty() && !models.iter().any(|m| m.id == q.current);
+    let selected = if !q.current.is_empty() {
+        models.iter().find(|m| m.id == q.current)
+    } else {
+        models.iter().find(|m| m.default).or_else(|| models.first())
+    };
+    let thinking = selected.and_then(|m| {
+        let t = m.thinking.as_ref()?;
+        if t.supported_levels.is_empty() {
+            return None;
+        }
+        let keep =
+            !q.thinking.is_empty() && !t.supported_levels.iter().any(|l| l.value == q.thinking);
+        Some(ThinkingView {
+            levels: t.supported_levels.clone(),
+            current: q.thinking.clone(),
+            keep_current: keep,
+        })
+    });
     Ok(Html(
         ModelsPartial {
             models,
             default,
             current: q.current,
             keep_current,
+            thinking,
+            thinking_current: q.thinking,
             hint,
         }
         .render()?,
@@ -1137,24 +1210,39 @@ mod tests {
             ("docs".to_string(), json!({"vars": {"X": "1"}})),
         ]);
         assert_eq!(
-            checked_chain(&stored, "max", &["docs".into()], "claude").unwrap(),
+            checked_chain(&stored, "max", &["docs".into()], "claude", "web").unwrap(),
             ["sub_max", "docs"]
         );
         assert_eq!(
-            checked_chain(&stored, "", &["gh".into()], "codex").unwrap(),
+            checked_chain(&stored, "", &["gh".into()], "codex", "web").unwrap(),
             ["gh"]
         );
         assert!(
-            checked_chain(&stored, "team", &[], "claude")
+            checked_chain(&stored, "team", &[], "claude", "web")
                 .unwrap_err()
                 .contains("is for Codex")
         );
         assert!(
-            checked_chain(&stored, "nope", &[], "claude")
+            checked_chain(&stored, "nope", &[], "claude", "web")
                 .unwrap_err()
                 .contains("does not exist")
         );
-        let clash = checked_chain(&stored, "max", &["gh".into()], "claude").unwrap_err();
+        // a login-file subscription tied to one machine is refused on another
+        let mut machine_bound = stored.clone();
+        machine_bound.insert(
+            "sub_pi".to_string(),
+            json!({"harness": "pi", "vars": {"PI_AUTH_JSON": "{}"}, "machine": "web"}),
+        );
+        assert_eq!(
+            checked_chain(&machine_bound, "pi", &[], "pi", "web").unwrap(),
+            ["sub_pi"]
+        );
+        assert!(
+            checked_chain(&machine_bound, "pi", &[], "pi", "other")
+                .unwrap_err()
+                .contains("belongs to machine web")
+        );
+        let clash = checked_chain(&stored, "max", &["gh".into()], "claude", "web").unwrap_err();
         assert!(
             clash.contains("CLAUDE_CODE_OAUTH_TOKEN (subscription max ≠ gh)"),
             "{clash}"
@@ -1176,7 +1264,7 @@ mod tests {
         assert!(!st.contains_key(crate::secrets::AGENTS_ENTRY));
         // profiles and subscriptions are offered separately
         assert_eq!(profile_options(&stored, b"k").len(), 2);
-        let subs = subscription_options(&stored, b"k");
+        let subs = subscription_options(&stored, b"k", &BTreeMap::new());
         assert_eq!(subs.len(), 2);
         assert_eq!(subs[0].label, "subscription max");
         assert!(!subs[0].fingerprints.contains("t1"));
