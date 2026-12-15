@@ -241,7 +241,7 @@ pre { overflow: auto; max-height: 24rem; background: var(--surface-2); border: 1
   display: flex; flex-direction: column; gap: 1.1rem;
 }
 .auth-card h1 { font-size: 1.5rem; }
-.auth-card .lead { color: var(--muted); margin: 0; }
+.auth-card .lead { color: var(--muted); margin: .4rem 0 0; }
 .providers { list-style: none; padding: 0; margin: .25rem 0 0; display: grid; gap: .6rem; }
 .providers .button { width: 100%; padding: .75rem 1rem; font-size: .98rem; justify-content: space-between; }
 .providers .button::after { content: "→"; font-weight: 600; transition: transform .15s; }
@@ -461,3 +461,4 @@ button.secondary.busy::after { border-color: color-mix(in srgb, var(--text) 25%,
 .cred { display: grid; gap: .75rem; }
 .cred > p { margin: 0; }
 .cred-logins { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .5rem; }
+.cred label code { font-weight: 500; }

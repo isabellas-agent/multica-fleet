@@ -6,19 +6,20 @@
    disables the others. Login-file CLIs: paste the file or take it from a running machine. #}
 {% macro cred_block(h, editing, machines, current) %}
 <div class="cred" data-cred-for="{{ h.id }}">
+  <p class="hint">{{ h.hint }}
+  {%- if let Some(l) = h.login %}{% if machines.is_empty() %} Start one of your <a href="/">machines</a> to open a login terminal.{% else %}
+    <span class="cred-logins">{% for (name, display) in machines %}<a class="button secondary" href="/subscriptions/login?machine={{ name }}&amp;login={{ l }}" target="_blank" rel="noopener">Open login terminal on {{ display }} ↗</a>{% endfor %}</span>{% endif %}{% endif %}</p>
   {% if let Some(path) = h.file %}
-  <label>{{ h.field }}{% if editing %} <small>leave empty to keep the current login{% if !current.is_empty() %} ({{ current }}){% endif %}</small>{% endif %}
-    <textarea name="cred_{{ h.id }}" rows="4" spellcheck="false" autocomplete="off" placeholder="{&quot;…&quot;: {&quot;type&quot;: &quot;oauth&quot;, …}}"></textarea></label>
   {% if !machines.is_empty() %}
-  <label>…or take <code>~/{{ path }}</code> from <select name="from_{{ h.id }}"><option value="">— pasted above —</option>{% for (name, display) in machines %}<option value="{{ name }}">{{ display }} ({{ name }})</option>{% endfor %}</select></label>
+  <label><span>Take <code>~/{{ path }}</code> from a machine <small class="hint">after logging in there</small></span>
+    <select name="from_{{ h.id }}"><option value="">— no machine, paste it below —</option>{% for (name, display) in machines %}<option value="{{ name }}">{{ display }} ({{ name }})</option>{% endfor %}</select></label>
   {% endif %}
+  <label>{% if machines.is_empty() %}{{ h.field }}{% else %}…or paste the file{% endif %}{% if editing %} <small>leave empty to keep the current login{% if !current.is_empty() %} ({{ current }}){% endif %}</small>{% endif %}
+    <textarea name="cred_{{ h.id }}" rows="4" spellcheck="false" autocomplete="off" placeholder="{&quot;…&quot;: {&quot;type&quot;: &quot;oauth&quot;, …}}"></textarea></label>
   {% else %}
   <label>{{ h.field }}{% if editing %} <small>leave empty to keep the current one{% if !current.is_empty() %} ({{ current }}){% endif %}</small>{% endif %}
     <input type="password" name="cred_{{ h.id }}" autocomplete="off" spellcheck="false" maxlength="1024"></label>
   {% endif %}
-  <p class="hint">{{ h.hint }}
-  {%- if let Some(l) = h.login %}{% if machines.is_empty() %} Start one of your <a href="/">machines</a> to open a login terminal.{% else %}
-    <span class="cred-logins">{% for (name, display) in machines %}<a class="button secondary" href="/subscriptions/login?machine={{ name }}&amp;login={{ l }}" target="_blank" rel="noopener">Open login terminal on {{ display }} ↗</a>{% endfor %}</span>{% endif %}{% endif %}</p>
 </div>
 {% endmacro %}
 
