@@ -433,14 +433,6 @@ spec:
                 description: 'Empty: `FLEET_MACHINE_RUNTIME_CLASS`.'
                 nullable: true
                 type: string
-              sandbox:
-                default: required
-                description: '`AGENT_SANDBOX` of the image (bubblewrap per task).'
-                enum:
-                - required
-                - on
-                - off
-                type: string
               sharing:
                 description: Reserved (all profiles are available to every account).
                 nullable: true

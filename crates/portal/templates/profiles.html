@@ -6,7 +6,7 @@
 <div class="page-header">
   <div>
     <h1>Machine profiles</h1>
-    <p>What a machine runs: image, VM runtime class, Docker, sandbox, CLIs, parallel tasks, CPU, memory, volume sizes and placement. Profiles are managed by the
+    <p>What a machine runs: image, VM runtime class, Docker, CLIs, parallel tasks, CPU, memory, volume sizes and placement. Profiles are managed by the
     admins as <code>MachineProfile</code> resources in <code>fleet-system</code> (kubectl / GitOps) and are read-only here.
     Pick one per machine in its settings.</p>
   </div>
@@ -25,7 +25,6 @@
       <dt>Image</dt><dd><code>{{ p.image }}</code></dd>
       <dt>Runtime class</dt><dd><code>{{ p.runtime_class }}</code></dd>
       <dt>Docker</dt><dd>{% if p.docker %}<span class="badge ok">rootful dockerd</span>{% else %}<span class="badge idle">off</span>{% endif %}</dd>
-      <dt>Sandbox</dt><dd><span class="tag">{{ p.sandbox }}</span></dd>
       <dt>CLIs</dt><dd>{% for c in p.clis %}<span class="tag">{{ c }}</span> {% else %}<span class="hint">all of the image</span>{% endfor %}</dd>
       <dt>Parallel tasks</dt><dd>{{ p.max_concurrent_tasks }}</dd>
       <dt>Resources</dt><dd>{{ p.resources }}</dd>

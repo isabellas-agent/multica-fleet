@@ -28,7 +28,6 @@ pub struct ProfileRow {
     pub image: String,
     pub runtime_class: String,
     pub docker: bool,
-    pub sandbox: String,
     pub env: Vec<String>,
     /// CLIs offered to the daemon; empty = all of the image.
     pub clis: Vec<String>,
@@ -76,7 +75,6 @@ pub fn row(p: &MachineProfile, cfg: &api::Config) -> ProfileRow {
         image: s.image.clone(),
         runtime_class: api::profile::runtime_class(s, cfg),
         docker: s.docker.enabled,
-        sandbox: s.sandbox.as_env().into(),
         env: s.env.keys().cloned().collect(),
         placement,
         valid: api::profile::validate(s, cfg),

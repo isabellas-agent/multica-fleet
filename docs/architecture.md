@@ -33,7 +33,7 @@ JavaScript — the CSP is `default-src 'self'`.
 |---|---|---|
 | `Account` (`fa`) | cluster | One per login identity `(issuer, subject)` and per Multica user. Owns the namespace `fleet-<account>`, its quota, NetworkPolicies, ServiceAccount and the copy of the Multica key Secret. |
 | `Machine` (`fm`) | `fleet-<account>` | One machine: display name, machine profile, paused. Status: phase, node, image, active tasks, pending changes, runtimes, conditions. |
-| `MachineProfile` (`fmp`) | `fleet-system` only | What a machine runs: image, runtime class, Docker/sandbox mode, CLIs, parallel tasks, resources, storage sizes, env, files, node selector, tolerations, egress, description. Declarative: admins apply them with kubectl/GitOps; profiles in other namespaces are ignored. The portal shows them read-only. |
+| `MachineProfile` (`fmp`) | `fleet-system` only | What a machine runs: image, runtime class, Docker, CLIs, parallel tasks, resources, storage sizes, env, files, node selector, tolerations, egress, description. Declarative: admins apply them with kubectl/GitOps; profiles in other namespaces are ignored. The portal shows them read-only. |
 | `McpServer` | `fleet-system` only | An MCP server and the OIDC groups that may use it (empty = everyone). Declarative only; resolved into the agent profiles by the account controller. |
 
 The controller adds the derived objects: `<machine>-home/-data/-docker` PVCs, a headless Service,
@@ -100,6 +100,10 @@ Old token sets (`tok-<account>-<name>`) are no longer read by the portal or atta
 Values are plain environment variables: the UI shows and edits them.
 
 ### Agent profiles and the sandbox
+
+Every task runs in the `agent-sandbox` (bubblewrap): the controller always sets
+`AGENT_SANDBOX=required` on machines. There is no profile field for it, and a profile's `env` cannot
+override it (the old `sandbox:` field of `MachineProfile` is gone; it is ignored if still present).
 
 The machine image's `agent-sandbox` drops every variable whose name looks secret (`*TOKEN*`,
 `*SECRET*`, `*_KEY`, …) unless the variable is listed in `AGENT_SANDBOX_PASS_ENV`. The per-task

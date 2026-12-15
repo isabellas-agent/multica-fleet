@@ -14,7 +14,7 @@ pub use common::*;
 pub use config::Config;
 pub use machine::{Machine, MachinePhase, MachineSpec, MachineStatus};
 pub use mcp::{McpServer, McpServerSpec};
-pub use profile::{MachineProfile, MachineProfileSpec, SandboxMode};
+pub use profile::{MachineProfile, MachineProfileSpec};
 
 use kube::CustomResourceExt;
 
@@ -132,7 +132,7 @@ spec:
   image: ghcr.io/isabellas-agent/multica-fleet-machine:main
   runtimeClassName: kata-qemu
   docker: {enabled: true}
-  sandbox: required
+  sandbox: required   # ignored: machines always sandbox their tasks
   clis: [claude, codex, opencode, pi, omp]
   maxConcurrentTasks: 4
   resources: {cpuLimit: "8", memoryLimit: 16Gi}
@@ -147,7 +147,6 @@ spec:
 "#,
         )
         .unwrap();
-        assert_eq!(profile.spec.sandbox, SandboxMode::Required);
         assert!(profile.spec.sharing.as_ref().unwrap().all_accounts);
         assert_eq!(profile.spec.max_concurrent_tasks, Some(4));
         let cfg = Config::from_vars([("FLEET_MULTICA_SERVER_URL", "http://m")]).unwrap();
@@ -165,7 +164,6 @@ spec:
         assert!(!m.paused);
         let p: MachineProfileSpec = serde_json::from_str(r#"{"image": "i"}"#).unwrap();
         assert!(p.docker.enabled);
-        assert_eq!(p.sandbox, SandboxMode::Required);
     }
 }
 

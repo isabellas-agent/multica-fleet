@@ -154,7 +154,8 @@ pub fn desired(
                 "off"
             },
         ),
-        env("AGENT_SANDBOX", profile.sandbox.as_env()),
+        // every task runs in its bubblewrap sandbox; not configurable (HOME-25)
+        env("AGENT_SANDBOX", "required"),
         env("MULTICA_SERVER_URL", &cfg.multica_server_url),
         env("MULTICA_DAEMON_DEVICE_NAME", device_name(&acc, &name)),
         env("MULTICA_AGENT_RUNTIME_NAME", &spec.display_name),
@@ -709,7 +710,7 @@ spec:
     fn paused_no_docker_and_overrides() {
         let m = machine("paused: true");
         let p = profile(
-            "image: img:1\ndocker: {enabled: false}\nsandbox: off\nenv: {A: b, DIND_MODE: x}\nclis: [claude, pi]\nmaxConcurrentTasks: 2\nresources: {memoryLimit: 32Gi}\nstorage: {data: 200Gi}",
+            "image: img:1\ndocker: {enabled: false}\nsandbox: off\nenv: {A: b, DIND_MODE: x, AGENT_SANDBOX: off}\nclis: [claude, pi]\nmaxConcurrentTasks: 2\nresources: {memoryLimit: 32Gi}\nstorage: {data: 200Gi}",
         );
         let o = desired(
             &m,
@@ -743,7 +744,7 @@ spec:
         );
         assert_eq!(env_of(&o, "DIND_MODE"), Some("off")); // profile env cannot override
         assert_eq!(env_of(&o, "A"), Some("b"));
-        assert_eq!(env_of(&o, "AGENT_SANDBOX"), Some("off"));
+        assert_eq!(env_of(&o, "AGENT_SANDBOX"), Some("required")); // neither field nor env turns it off
         assert_eq!(env_of(&o, "FLEET_MACHINE_CLIS"), Some("claude,pi"));
         assert_eq!(env_of(&o, "MULTICA_DAEMON_MAX_CONCURRENT_TASKS"), Some("2"));
         assert_eq!(env_of(&o, "MULTICA_GC_COMPLETED_TASK_TTL"), Some("720h")); // clamped to 30d

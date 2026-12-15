@@ -33,8 +33,6 @@ pub struct MachineProfileSpec {
     pub runtime_class_name: Option<String>,
     #[serde(default)]
     pub docker: DockerSettings,
-    #[serde(default)]
-    pub sandbox: SandboxMode,
     /// Extra environment of the machine container.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
@@ -86,26 +84,6 @@ impl Default for DockerSettings {
 
 fn yes() -> bool {
     true
-}
-
-/// `AGENT_SANDBOX` of the image (bubblewrap per task).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum SandboxMode {
-    #[default]
-    Required,
-    On,
-    Off,
-}
-
-impl SandboxMode {
-    pub fn as_env(self) -> &'static str {
-        match self {
-            Self::Required => "required",
-            Self::On => "on",
-            Self::Off => "off",
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
