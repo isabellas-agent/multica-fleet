@@ -68,7 +68,8 @@ kube-runtime's finalizer removes the finalizer as soon as the cleanup closure re
 so the finalizer vanished and the runtimes stayed in Multica (cluster test R3). The steps that are
 not done yet now return `Error::CleanupPending`, which `error_policy` maps to a short requeue
 without a warning. The finalizer is removed only after the runtimes are gone (or when there is
-nothing to delete).
+nothing to delete). The `Account` cleanup uses the same pending-error rule while its machines are
+still being deleted, then removes the namespace and the account-owned Secrets in `fleet-system`.
 
 ## Storage and retention
 
@@ -82,7 +83,8 @@ the pod references them by name.
   controller labels and annotates them (`…/released=true`, `…/released-at=<time>`); the account
   reconcile (at least every 10 minutes) deletes released PVCs older than the retention
   (`Account.spec.retention.volumes`, else `FLEET_RETENTION_VOLUMES`, default `14d`, `0` = forever).
-  The portal lists kept volumes on the machines page and offers "delete now".
+  Recreating a machine under the same name reuses its PVCs and clears the release marker; the
+  portal lists only claims of deleted machines and refuses "delete now" while the machine exists.
 
 The account `ResourceQuota` caps `pods` (= machines, since a machine is one pod), `limits.cpu` and
 `limits.memory` (max machines × per-machine maximum + pod overhead headroom). It deliberately does
@@ -97,6 +99,9 @@ The portal writes Secrets only in `fleet-system` (its only Secret namespace): th
 copies it into `fleet-<account>` as `env-profiles`, resolving each profile's `mcpServers` names into
 MCP configuration from the `McpServer`s the owner's groups may use. Machines mount `env-profiles`.
 Old token sets (`tok-<account>-<name>`) are no longer read by the portal or attached to machines.
+Deleting an account also removes its `key-<account>` and `envp-<account>` Secrets from
+`fleet-system`. The per-machine fleet-agent token Secret is kept in sync when the installation key
+rotates, and `fleet-agent` reads its mounted token file on every request instead of only at start.
 
 Values are plain environment variables: the UI shows and edits them.
 

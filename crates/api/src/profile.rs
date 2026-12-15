@@ -163,6 +163,23 @@ pub fn validate(profile: &MachineProfileSpec, cfg: &crate::Config) -> Result<(),
     ] {
         check_quantity(field, value, max)?;
     }
+    // Requests must fit under the effective limits (profile value or installation default),
+    // otherwise Kubernetes rejects the pod while the controller keeps the profile applied.
+    let eff = effective(profile, cfg);
+    for (what, request, limit) in [
+        ("cpu", &eff.cpu_request, &eff.cpu_limit),
+        ("memory", &eff.memory_request, &eff.memory_limit),
+    ] {
+        if let (Some(req), Some(lim)) = (
+            crate::config::parse_quantity(request),
+            crate::config::parse_quantity(limit),
+        ) && req > lim
+        {
+            return Err(format!(
+                "resources.{what}Request {request} is above resources.{what}Limit {limit}"
+            ));
+        }
+    }
     let st = profile.storage.clone().unwrap_or_default();
     for (field, value, max) in [
         ("storage.home", &st.home, None),

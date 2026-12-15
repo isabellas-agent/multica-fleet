@@ -164,6 +164,32 @@ spec:
     }
 
     #[test]
+    fn profile_validation_rejects_requests_above_limits() {
+        let cfg = Config::from_vars([("FLEET_MULTICA_SERVER_URL", "http://m")]).unwrap();
+        let p = |yaml: &str| -> MachineProfileSpec { serde_yaml::from_str(yaml).unwrap() };
+        assert!(profile::validate(&p("image: i"), &cfg).is_ok());
+        let err =
+            profile::validate(&p("image: i\nresources: {cpuRequest: '16'}"), &cfg).unwrap_err();
+        assert!(
+            err.contains("cpuRequest 16") && err.contains("cpuLimit 8"),
+            "{err}"
+        );
+        let err =
+            profile::validate(&p("image: i\nresources: {memoryRequest: 32Gi}"), &cfg).unwrap_err();
+        assert!(
+            err.contains("memoryRequest 32Gi") && err.contains("memoryLimit 16Gi"),
+            "{err}"
+        );
+        assert!(
+            profile::validate(
+                &p("image: i\nresources: {cpuRequest: '16', cpuLimit: '16'}"),
+                &cfg
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
     fn machine_defaults() {
         let m: MachineSpec = serde_json::from_str(r#"{"displayName": "x"}"#).unwrap();
         assert_eq!(m.profile, "default");

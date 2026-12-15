@@ -319,6 +319,15 @@ pub async fn load_profiles(st: &AppState, acc: &str) -> Result<BTreeMap<String, 
     Ok(profiles_of(s.as_ref()))
 }
 
+/// Serializes read-modify-write updates of the profiles Secret inside this portal process. The
+/// portal runs as a single replica (see the chart), so this prevents concurrent requests
+/// (profiles, subscriptions, agent assignments) from overwriting each other's changes.
+static PROFILES_WRITE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub(crate) async fn lock_profiles_write() -> tokio::sync::MutexGuard<'static, ()> {
+    PROFILES_WRITE_LOCK.lock().await
+}
+
 pub(crate) async fn save_profiles(
     st: &AppState,
     acc: &str,
@@ -502,19 +511,24 @@ async fn profile_save(
         .filter_map(|k| k.strip_prefix("mcp:"))
         .map(String::from)
         .collect();
+    let _guard = lock_profiles_write().await;
     let mut profiles = load_profiles(&st, &acc).await?;
     let visible = visible_mcp(&all_mcp(&st).await?, &user.groups);
     let result = if !valid_name(&name) {
         Err("Name: lowercase letters, digits and -, at most 30.".to_string())
-    } else if !editing && profiles.contains_key(&name) {
-        Err(format!(
-            "A profile named {name} exists already; edit it instead."
-        ))
     } else if let Some(bad) = chosen
         .iter()
         .find(|c| !visible.iter().any(|v| &v.name == *c))
     {
         Err(format!("MCP server {bad} is not available to you."))
+    } else if editing && !profiles.contains_key(&name) {
+        Err(format!(
+            "The profile named {name} no longer exists; reload the page."
+        ))
+    } else if !editing && profiles.contains_key(&name) {
+        Err(format!(
+            "A profile named {name} exists already; edit it instead."
+        ))
     } else {
         parse_vars(&f.vars)
     };
@@ -568,6 +582,7 @@ async fn profile_delete(
         Err(r) => return Ok(r),
     };
     let acc = a.name_any();
+    let _guard = lock_profiles_write().await;
     let mut profiles = load_profiles(&st, &acc).await?;
     if valid_name(&name) && profiles.remove(&name).is_some() {
         save_profiles(&st, &acc, &profiles).await?;

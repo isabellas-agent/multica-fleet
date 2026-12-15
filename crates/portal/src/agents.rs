@@ -809,6 +809,7 @@ async fn create(
     let server = st.0.config.multica_server_url.clone();
     let c = client(&st, &a).await?;
     let acc = a.name_any();
+    let guard = crate::secrets::lock_profiles_write().await;
     let mut stored = crate::secrets::load_profiles(&st, &acc).await?;
     let provider = provider_of(&c, &server, &f.ws, &f.runtime_id).await?;
     let picked = f.picked(&stored);
@@ -836,6 +837,7 @@ async fn create(
             }
             set_assignment(&mut stored, &ag.id, f.subscription.trim(), &picked);
             crate::secrets::save_profiles(&st, &acc, &stored).await?;
+            drop(guard);
             st.0.audit
                 .record(crate::audit::Audit::event(
                     &user,
@@ -879,6 +881,7 @@ async fn update(
     }
     // the CLI (runtime) is fixed at creation; subscription, model and profiles may change
     let acc = a.name_any();
+    let guard = crate::secrets::lock_profiles_write().await;
     let mut stored = crate::secrets::load_profiles(&st, &acc).await?;
     let provider = provider_of(&c, &server, &f.ws, &current.runtime_id).await?;
     let machine = fleet.get(&current.runtime_id).cloned().unwrap_or_default();
@@ -898,6 +901,7 @@ async fn update(
     }
     set_assignment(&mut stored, &id, f.subscription.trim(), &profiles);
     crate::secrets::save_profiles(&st, &acc, &stored).await?;
+    drop(guard);
     // an AGENT_ENV_PROFILE of the old scheme would win over the map on the machine
     let mut env = c
         .agent_env(&f.ws, &id)

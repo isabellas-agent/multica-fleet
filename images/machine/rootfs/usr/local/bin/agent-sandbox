@@ -272,24 +272,45 @@ if [[ $real == "$RUNNER_HOME"/.local/* ]]; then
   bind ro "$RUNNER_HOME/.local"
 fi
 
-# paths in the arguments: MCP config, settings, extension and skill dirs the daemon writes into its
+# Paths in the arguments: MCP config, settings, extension and skill dirs the daemon writes into its
 # own temp dir, Pi's --session file below ~/.multica. A file inside a daemon temp dir binds that dir.
+# Resolve symlinks/traversal first and only bind under /tmp or the daemon's .multica state, never
+# arbitrary /data paths (which could name another agent's home or the runner home).
+under_path() { # under_path <path> <base>: strictly below base
+  local p=$1 b=${2%/}
+  [[ -n $b && $p == "$b"/?* ]]
+}
 bind_arg_path() {
-  local p=$1 rest top
+  local raw=$1 p parent multica
+  [ -n "$raw" ] || return 0
+  p=$(readlink -m -- "$raw" 2>/dev/null) || return 0
+  [ -n "$p" ] || return 0
+  is_bound "$p" && return 0
   case "$p" in
     /tmp/?*)
-      rest=${p#/tmp/}
-      top=/tmp/${rest%%/*}
-      [ -e "$top" ] || return 0
-      bind rw "$top"
-      ;;
-    "$RUNNER_HOME"/.multica/?* | /data/?*)
-      is_bound "$p" && return 0
       if [ -d "$p" ]; then
         bind rw "$p"
       else
-        mkdir -p -- "$(dirname "$p")" 2>/dev/null || return 0
-        is_bound "$(dirname "$p")" || bind rw "$(dirname "$p")"
+        parent=$(dirname "$p")
+        if [[ $parent == /tmp && -e "$p" ]]; then
+          bind rw "$p"
+        elif [[ $parent == /tmp/?* && -e "$parent" ]]; then
+          bind rw "$parent"
+        fi
+      fi
+      ;;
+    *)
+      multica=$(readlink -m -- "$RUNNER_HOME/.multica" 2>/dev/null) || return 0
+      under_path "$p" "$multica" || return 0
+      if [ -d "$p" ]; then
+        bind rw "$p"
+      else
+        parent=$(dirname "$p")
+        if [ "$parent" = "$multica" ]; then
+          [ -e "$p" ] && bind rw "$p"
+        elif under_path "$parent" "$multica"; then
+          bind rw "$parent"
+        fi
       fi
       ;;
   esac

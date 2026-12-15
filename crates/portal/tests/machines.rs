@@ -712,3 +712,99 @@ async fn admin_page() {
         StatusCode::FORBIDDEN
     );
 }
+
+#[tokio::test]
+async fn kept_volumes_exclude_live_machines_and_reject_their_deletion() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, ResponseTemplate};
+    let k = kube(vec![common::machine("web", "Online", false, &[])]).await;
+    let s = alice();
+    let pvc = |name: &str| {
+        json!({
+            "apiVersion": "v1", "kind": "PersistentVolumeClaim",
+            "metadata": {"name": name, "namespace": "fleet-alice-1",
+                "labels": {"fleet.niki-on-github.github.io/released": "true"},
+                "annotations": {"fleet.niki-on-github.github.io/released-at": "2026-01-01T00:00:00Z"}},
+            "spec": {"resources": {"requests": {"storage": "10Gi"}}}
+        })
+    };
+    let list_path = "/api/v1/namespaces/fleet-alice-1/persistentvolumeclaims";
+    Mock::given(method("GET"))
+        .and(path(list_path))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "apiVersion": "v1", "kind": "PersistentVolumeClaimList", "metadata": {},
+            "items": [pvc("web-data"), pvc("old-data")]
+        })))
+        .mount(&k)
+        .await;
+    let old_path = format!("{list_path}/old-data");
+    Mock::given(method("GET"))
+        .and(path(&old_path))
+        .respond_with(ResponseTemplate::new(200).set_body_json(pvc("old-data")))
+        .mount(&k)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path(&old_path))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "kind": "Status", "apiVersion": "v1", "status": "Success"
+        })))
+        .mount(&k)
+        .await;
+
+    let (st, _, body) = call(app(&k.uri()), get("/", &s)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        body.contains("old-data") && !body.contains("web-data"),
+        "{body}"
+    );
+
+    let (st, _, body) = call(app(&k.uri()), post("/volumes/web-data/delete", &s, "")).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    assert!(body.contains("machine still exists"), "{body}");
+    let (st, loc, _) = call(app(&k.uri()), post("/volumes/old-data/delete", &s, "")).await;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert_eq!(loc.as_deref(), Some("/"));
+    let deletes: Vec<_> = common::applied(&k)
+        .await
+        .into_iter()
+        .filter(|(p, _)| p.starts_with("DELETE "))
+        .collect();
+    assert_eq!(deletes.len(), 1, "{deletes:?}");
+    assert!(deletes[0].0.ends_with("/persistentvolumeclaims/old-data"));
+}
+
+#[tokio::test]
+async fn editing_requires_existing_entries_and_bound_machine_exists() {
+    let k = kube(vec![common::machine("web", "Online", false, &[])]).await;
+    let s = alice();
+    let (st, _, body) = call(
+        app(&k.uri()),
+        post("/agent-profiles", &s, "editing=1&name=ghost&vars=A%3D1"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.contains("no longer exists"), "{body}");
+    let (st, _, body) = call(
+        app(&k.uri()),
+        post(
+            "/subscriptions",
+            &s,
+            "editing=1&name=ghost&harness=claude&method_claude=token&cred_claude_token=sk-ant-oat01-abcdef0123456789",
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.contains("no longer exists"), "{body}");
+    let (st, _, body) = call(
+        app(&k.uri()),
+        post(
+            "/subscriptions",
+            &s,
+            "name=pix&harness=pi&method_pi=login-file&cred_pi_login-file=%7B%22anthropic%22%3A%7B%22type%22%3A%22oauth%22%7D%7D&machine_pi_login-file=ghost",
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.contains("does not exist in your account"), "{body}");
+    assert!(common::applied(&k).await.is_empty());
+}

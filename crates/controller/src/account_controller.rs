@@ -16,7 +16,7 @@ use kube::{Resource, ResourceExt};
 use serde_json::json;
 use tracing::{info, warn};
 
-use crate::account::{KEY_SOURCE_FIELD, MANAGER, copies, desired};
+use crate::account::{KEY_SECRET, KEY_SOURCE_FIELD, MANAGER, copies, desired};
 
 pub const FINALIZER: &str = "fleet.niki-on-github.github.io/account";
 
@@ -28,6 +28,26 @@ pub enum Error {
     Kube(#[from] kube::Error),
     #[error("finalizer: {0}")]
     Finalizer(#[source] Box<kube::runtime::finalizer::Error<Error>>),
+    /// Cleanup is not done yet; must be an error so kube-runtime keeps the finalizer.
+    #[error("cleanup pending: {0}")]
+    CleanupPending(String),
+}
+
+/// The cleanup asked to run again later (not a failure: debug log, shorter requeue).
+pub fn cleanup_pending_duration(e: &Error) -> Option<Duration> {
+    let inner = match e {
+        Error::CleanupPending(_) => return Some(Duration::from_secs(10)),
+        Error::Finalizer(f) => f.as_ref(),
+        _ => return None,
+    };
+    match inner {
+        kube::runtime::finalizer::Error::ApplyFailed(e)
+        | kube::runtime::finalizer::Error::CleanupFailed(e) => match e {
+            Error::CleanupPending(_) => Some(Duration::from_secs(10)),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Agent profiles (and legacy token sets) the portal keeps in `fleet-system`: copied into the
@@ -111,6 +131,11 @@ pub async fn run(ctx: Arc<Ctx>) {
         .for_each(|res| async move {
             match res {
                 Ok((obj, _)) => info!(account = %obj.name, "reconciled"),
+                Err(kube::runtime::controller::Error::ReconcilerFailed(e, _))
+                    if cleanup_pending_duration(&e).is_some() =>
+                {
+                    tracing::debug!("account deletion in progress")
+                }
                 Err(e) => warn!("account reconcile failed: {e}"),
             }
         })
@@ -118,6 +143,10 @@ pub async fn run(ctx: Arc<Ctx>) {
 }
 
 fn error_policy(_: Arc<Account>, err: &Error, _: Arc<Ctx>) -> Action {
+    if let Some(d) = cleanup_pending_duration(err) {
+        tracing::debug!("{err}");
+        return Action::requeue(d);
+    }
     warn!("{err}");
     Action::requeue(Duration::from_secs(30))
 }
@@ -178,10 +207,18 @@ async fn apply(account: &Account, ctx: &Ctx) -> Result<Action, Error> {
     Api::<ResourceQuota>::namespaced(client.clone(), &ns)
         .patch(&objs.quota.name_any(), &ssa(), &Patch::Apply(&objs.quota))
         .await?;
+    let key_api = Api::<Secret>::namespaced(client.clone(), &ns);
     if let Some(secret) = &objs.key_secret {
-        Api::<Secret>::namespaced(client.clone(), &ns)
+        key_api
             .patch(&secret.name_any(), &ssa(), &Patch::Apply(secret))
             .await?;
+    } else {
+        // The source key is gone or invalid: do not keep handing the old key to machines.
+        match key_api.delete(KEY_SECRET, &DeleteParams::default()).await {
+            Ok(_) => {}
+            Err(kube::Error::Api(e)) if e.code == 404 => {}
+            Err(e) => return Err(e.into()),
+        }
     }
     sync_copies(account, ctx, &ns).await?;
     // kept volumes of deleted machines expire (R4); also runs while the account is idle
@@ -260,7 +297,10 @@ async fn cleanup(account: &Account, ctx: &Ctx) -> Result<Action, Error> {
             }
         }
         info!(namespace = %ns, machines = remaining.len(), "waiting for machines to be deleted");
-        return Ok(Action::requeue(Duration::from_secs(15)));
+        return Err(Error::CleanupPending(format!(
+            "waiting for {} machine(s) to be deleted",
+            remaining.len()
+        )));
     }
     match Api::<Namespace>::all(ctx.client.clone())
         .delete(&ns, &DeleteParams::default())
@@ -270,12 +310,48 @@ async fn cleanup(account: &Account, ctx: &Ctx) -> Result<Action, Error> {
         Err(kube::Error::Api(e)) if e.code == 404 => {}
         Err(e) => return Err(e.into()),
     }
+    // The namespace is going away; also remove the account-owned Secrets in fleet-system (the
+    // Multica key and the agent profiles), so recreating the same identity does not inherit stale
+    // credentials or profiles.
+    let secrets = Api::<Secret>::namespaced(ctx.client.clone(), SYSTEM_NAMESPACE);
+    let sources = match secrets
+        .list(&ListParams::default().labels(&format!(
+            "{}={}",
+            api::ACCOUNT_LABEL,
+            account.name_any()
+        )))
+        .await
+    {
+        Ok(list) => list.items,
+        Err(kube::Error::Api(e)) if e.code == 404 => vec![],
+        Err(e) => return Err(e.into()),
+    };
+    for secret in sources {
+        match secrets
+            .delete(&secret.name_any(), &DeleteParams::default())
+            .await
+        {
+            Ok(_) => {}
+            Err(kube::Error::Api(e)) if e.code == 404 => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
     Ok(Action::await_change())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleanup_pending_is_requeued_shortly() {
+        let e = Error::CleanupPending("waiting for machines".into());
+        assert_eq!(cleanup_pending_duration(&e), Some(Duration::from_secs(10)));
+        assert_eq!(
+            cleanup_pending_duration(&Error::CleanupPending("x".into())),
+            Some(Duration::from_secs(10))
+        );
+    }
 
     #[test]
     fn status_write_skipped_when_unchanged() {

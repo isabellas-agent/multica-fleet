@@ -324,11 +324,14 @@ pub fn parse_quantity(q: &str) -> Option<f64> {
     (v > 0.0).then_some(v * mult)
 }
 
-/// Parses `30s`, `10m`, `6h`, `14d`, `1w` and combinations like `1h30m`.
+/// Parses `0`, `30s`, `10m`, `6h`, `14d`, `1w` and combinations like `1h30m`.
 pub fn parse_duration(s: &str) -> Option<Duration> {
     let s = s.trim();
     if s.is_empty() {
         return None;
+    }
+    if s == "0" {
+        return Some(Duration::ZERO); // Go's time.ParseDuration accepts 0 too
     }
     let mut total: u64 = 0;
     let mut num = String::new();
@@ -461,6 +464,8 @@ mod tests {
 
     #[test]
     fn durations() {
+        assert_eq!(parse_duration("0"), Some(Duration::ZERO));
+        assert_eq!(parse_duration("0s"), Some(Duration::ZERO));
         assert_eq!(parse_duration("1h30m"), Some(Duration::from_secs(5400)));
         assert_eq!(parse_duration("2w"), Some(Duration::from_secs(14 * 86_400)));
         assert!(parse_duration("10").is_none());

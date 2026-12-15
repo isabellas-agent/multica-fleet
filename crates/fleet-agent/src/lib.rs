@@ -34,6 +34,9 @@ use serde_json::{Value, json};
 
 pub struct AgentState {
     pub token: String,
+    /// When set, the bearer token is read from this file for every request, so rotating the
+    /// mounted Secret reaches the running fleet-agent without a pod restart.
+    pub token_file: Option<PathBuf>,
     /// e.g. `http://127.0.0.1:19514`
     pub daemon_url: String,
     /// Mount points reported by `/v1/disk`.
@@ -69,6 +72,7 @@ impl AgentState {
             .expect("http client");
         Self {
             token,
+            token_file: None,
             daemon_url: daemon_url.trim_end_matches('/').into(),
             disk_paths,
             http,
@@ -123,7 +127,14 @@ async fn auth(State(st): State<Arc<AgentState>>, req: Request, next: Next) -> Re
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .unwrap_or("");
-    if st.token.is_empty() || !token_eq(given.as_bytes(), st.token.as_bytes()) {
+    let expected = match &st.token_file {
+        Some(path) => tokio::fs::read_to_string(path)
+            .await
+            .map(|t| t.trim().to_string())
+            .unwrap_or_else(|_| st.token.clone()),
+        None => st.token.clone(),
+    };
+    if expected.is_empty() || !token_eq(given.as_bytes(), expected.as_bytes()) {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({"error": "unauthorized"})),
@@ -456,6 +467,24 @@ mod tests {
         assert!(token_eq(b"abc", b"abc"));
         assert!(!token_eq(b"abc", b"abd"));
         assert!(!token_eq(b"abc", b"ab"));
+    }
+
+    #[tokio::test]
+    async fn token_file_is_reloaded_for_each_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("token");
+        std::fs::write(&path, "old\n").unwrap();
+        let mut state = AgentState::new("old".into(), "http://127.0.0.1:9".into(), vec![]);
+        state.token_file = Some(path.clone());
+        let app = router(Arc::new(state));
+
+        let (s, _) = call(app.clone(), "GET", "/v1/status", Some("old")).await;
+        assert_eq!(s, StatusCode::OK);
+        std::fs::write(&path, "new\n").unwrap();
+        let (s, _) = call(app.clone(), "GET", "/v1/status", Some("old")).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        let (s, _) = call(app, "GET", "/v1/status", Some("new")).await;
+        assert_eq!(s, StatusCode::OK);
     }
 
     #[tokio::test]

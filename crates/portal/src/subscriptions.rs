@@ -25,7 +25,9 @@ use serde_json::{Value, json};
 
 use api::{Account, Machine};
 
-use crate::secrets::{SUBSCRIPTION_PREFIX, load_profiles, save_profiles, valid_name, vars_of};
+use crate::secrets::{
+    SUBSCRIPTION_PREFIX, load_profiles, lock_profiles_write, save_profiles, valid_name, vars_of,
+};
 use crate::session::{Session, User};
 use crate::{AppError, AppState, page};
 
@@ -458,6 +460,11 @@ pub fn check(
             "A subscription named {name} exists already; edit it instead."
         ));
     }
+    if editing && !exists {
+        return Err(format!(
+            "The subscription named {name} no longer exists; reload the page."
+        ));
+    }
     let Some(h) = harness(harness_id) else {
         return Err("Pick the CLI this subscription is for.".into());
     };
@@ -807,6 +814,7 @@ async fn save(
     };
     let acc = a.name_any();
     let editing = !f.editing.is_empty();
+    let _guard = lock_profiles_write().await;
     let mut stored = load_profiles(&st, &acc).await?;
     let key = entry_name(f.name.trim());
     // the type of a stored subscription never changes (agents of that CLI use it)
@@ -902,6 +910,22 @@ async fn save(
             return render(&st, user, &a, form, editing, Some(e)).await;
         }
     };
+    if let Some(bound) = &sub.machine {
+        let machines = all_machines(&st, &a).await?;
+        if !machines.iter().any(|(n, _)| n == bound) {
+            let e = format!("Machine {bound} does not exist in your account.");
+            let form = Subscription {
+                name: f.name.trim().into(),
+                harness: sub.harness.clone(),
+                description: f.description.clone(),
+                vars: BTreeMap::new(),
+                machine: Some(bound.clone()),
+                cred_id: chosen_id,
+                status: None,
+            };
+            return render(&st, user, &a, form, editing, Some(e)).await;
+        }
+    }
     stored.insert(key, sub.value());
     save_profiles(&st, &acc, &stored).await?;
     st.0.audit
@@ -940,6 +964,7 @@ async fn delete(
         Err(r) => return Ok(r),
     };
     let acc = a.name_any();
+    let _guard = lock_profiles_write().await;
     let mut stored = load_profiles(&st, &acc).await?;
     if valid_name(&name) && stored.remove(&entry_name(&name)).is_some() {
         save_profiles(&st, &acc, &stored).await?;

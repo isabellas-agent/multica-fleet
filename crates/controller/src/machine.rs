@@ -45,7 +45,7 @@ pub fn agent_secret_name(machine: &str) -> String {
     format!("{machine}-fleet-agent")
 }
 
-/// The token Secret; created once, never rotated by apply (the token is random).
+/// The token Secret; derived from the installation key and kept in sync by the controller.
 pub fn agent_token_secret(machine: &Machine, token: &str) -> Secret {
     let name = machine.name_any();
     Secret {

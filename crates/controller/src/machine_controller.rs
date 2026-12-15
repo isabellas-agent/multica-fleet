@@ -305,11 +305,12 @@ async fn agent_token(ctx: &Ctx, machine: &Machine, ns: &str) -> Result<String, E
     match api.get_opt(&name).await? {
         Some(s) if secret_field(s.clone(), "token").as_deref() == Some(token.as_str()) => {}
         Some(_) => {
-            // installation key rotated: replace; fleet-agent reads the file on its next start
-            api.replace(
+            // Installation key rotated: update the Secret; fleet-agent reads the mounted file on
+            // every request, so running machines pick up the new token without a pod restart.
+            api.patch(
                 &name,
-                &PostParams::default(),
-                &agent_token_secret(machine, &token),
+                &ssa(),
+                &Patch::Apply(&agent_token_secret(machine, &token)),
             )
             .await?;
         }
@@ -410,10 +411,29 @@ async fn apply_volumes(ctx: &Ctx, ns: &str, pvcs: &[PersistentVolumeClaim]) -> C
                 continue;
             }
         };
+        let released = existing.as_ref().is_some_and(|p| {
+            p.annotations().contains_key(RELEASED_ANNOTATION)
+                || p.labels().get(RELEASED_LABEL).map(String::as_str) == Some("true")
+        });
         let pvc = &keep_larger(pvc.clone(), existing.as_ref());
         if let Err(e) = api.patch(&name, &ssa(), &Patch::Apply(pvc)).await {
             warn!(pvc = %name, %ns, error = %e, "applying volume failed");
             errors.push(format!("{name}: {e}"));
+            continue;
+        }
+        if released {
+            // A recreated machine reuses the kept PVC: it is in use again, not a kept volume.
+            let clear = json!({"metadata": {
+                "annotations": {RELEASED_ANNOTATION: null},
+                "labels": {RELEASED_LABEL: null},
+            }});
+            if let Err(e) = api
+                .patch(&name, &PatchParams::default(), &Patch::Merge(&clear))
+                .await
+            {
+                warn!(pvc = %name, %ns, error = %e, "clearing released marker failed");
+                errors.push(format!("{name}: clearing release marker: {e}"));
+            }
         }
     }
     storage_condition(&errors)
@@ -678,20 +698,20 @@ async fn release_volumes(ctx: &Ctx, ns: &str, machine: &str) -> Result<(), Error
 
 /// Deletes kept volumes of deleted machines whose retention has expired (R4). Runs with every
 /// Account reconcile (at least every 10 min).
-pub async fn sweep_volumes(account: &Account, ctx: &Ctx, ns: &str) -> Result<(), kube::Error> {
-    let retention = match account
+fn volume_retention(account: &Account, default: Duration) -> Duration {
+    account
         .spec
         .retention
         .as_ref()
         .and_then(|r| r.volumes.as_deref())
         .and_then(api::config::parse_duration)
-    {
-        Some(d) if d.is_zero() => return Ok(()), // keep forever
-        Some(d) => d,
-        None => ctx.config.retention_volumes,
-    };
+        .unwrap_or(default)
+}
+
+pub async fn sweep_volumes(account: &Account, ctx: &Ctx, ns: &str) -> Result<(), kube::Error> {
+    let retention = volume_retention(account, ctx.config.retention_volumes);
     if retention.is_zero() {
-        return Ok(());
+        return Ok(()); // keep forever
     }
     let api = Api::<PersistentVolumeClaim>::namespaced(ctx.client.clone(), ns);
     let kept = match api
@@ -850,9 +870,10 @@ async fn cleanup(machine: &Machine, ctx: &Ctx) -> Result<Action, Error> {
                 }
                 let busy = agent.daemon_reachable && agent.active_tasks != Some(0);
                 if busy && let Err(e) = agent_drain(ctx, &url, &token).await {
-                    let c = Condition::new("Deleting", false, "DrainFailed", e);
+                    let c = Condition::new("Deleting", false, "DrainFailed", e.clone());
                     write_status(ctx, machine, &deleting(&prev, c, prev.runtimes.clone())).await?;
-                    return Ok(Action::requeue(Duration::from_secs(30)));
+                    // Error, not Ok: returning Ok would remove the finalizer immediately (R3).
+                    return Err(Error::CleanupPending(format!("drain failed: {e}")));
                 }
             }
             match sts_api.delete(&name, &DeleteParams::default()).await {
@@ -885,7 +906,9 @@ async fn cleanup(machine: &Machine, ctx: &Ctx) -> Result<Action, Error> {
                     format!("Secret {KEY_SECRET} missing: cannot delete the runtimes in Multica"),
                 );
                 write_status(ctx, machine, &deleting(&prev, c, prev.runtimes.clone())).await?;
-                return Ok(Action::requeue(Duration::from_secs(60)));
+                return Err(Error::CleanupPending(
+                    "account key missing; runtimes not deleted yet".into(),
+                ));
             };
             let client = multica_client::Client::with_http(
                 ctx.http.clone(),
@@ -903,7 +926,7 @@ async fn cleanup(machine: &Machine, ctx: &Ctx) -> Result<Action, Error> {
                         format!("listing runtimes of device {device}: {e}"),
                     );
                     write_status(ctx, machine, &deleting(&prev, c, prev.runtimes.clone())).await?;
-                    return Ok(Action::requeue(Duration::from_secs(60)));
+                    return Err(Error::CleanupPending(format!("runtime lookup failed: {e}")));
                 }
             };
             let all = runtimes_to_delete(&prev.runtimes, &listed, &device);
@@ -928,8 +951,11 @@ async fn cleanup(machine: &Machine, ctx: &Ctx) -> Result<Action, Error> {
                 return Ok(Action::await_change());
             }
             let c = runtime_delete_condition(&errors);
-            write_status(ctx, machine, &deleting(&prev, c, left)).await?;
-            Ok(Action::requeue(Duration::from_secs(60)))
+            write_status(ctx, machine, &deleting(&prev, c, left.clone())).await?;
+            Err(Error::CleanupPending(format!(
+                "{} runtime(s) still in Multica",
+                left.len()
+            )))
         }
     }
 }
@@ -1186,6 +1212,41 @@ status: {replicas: 1, readyReplicas: 1}
         };
         assert!(finalizer_already_gone(&F::RemoveFinalizer(api(404))));
         assert!(!finalizer_already_gone(&F::RemoveFinalizer(api(409))));
+    }
+
+    #[test]
+    fn volume_retention_is_zero_or_account_override() {
+        let a = |retention: &str| -> Account {
+            serde_yaml::from_str(&format!(
+                r#"
+apiVersion: fleet.niki-on-github.github.io/v1alpha1
+kind: Account
+metadata: {{name: alice}}
+spec:
+  owner: {{issuer: i, subject: s}}
+  multica: {{userID: u, keySecretRef: {{namespace: fleet-system, name: k}}}}
+  retention: {retention}
+"#
+            ))
+            .unwrap()
+        };
+        let default = Duration::from_secs(14 * 86_400);
+        assert_eq!(volume_retention(&a("{}"), default), default);
+        assert_eq!(
+            volume_retention(&a("{volumes: '0'}"), default),
+            Duration::ZERO
+        );
+        assert_eq!(
+            volume_retention(&a("{volumes: 3d}"), default),
+            Duration::from_secs(3 * 86_400)
+        );
+        assert_eq!(volume_retention(&a("{volumes: bad}"), default), default);
+    }
+
+    #[test]
+    fn cleanup_pending_is_requeued_shortly() {
+        let e = Error::CleanupPending("waiting".into());
+        assert_eq!(cleanup_pending_duration(&e), Some(Duration::from_secs(10)));
     }
 
     #[test]

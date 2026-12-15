@@ -197,8 +197,13 @@ fn rfc3339(d: time::OffsetDateTime) -> String {
         .unwrap_or_default()
 }
 
-/// Kept volumes: PVCs the controller released on machine deletion.
-async fn kept_volumes(st: &AppState, a: &Account) -> Result<Vec<Kept>, AppError> {
+/// Kept volumes: PVCs the controller released on machine deletion, excluding volumes of a live
+/// machine recreated under the same name (the controller clears its marker on apply).
+async fn kept_volumes(
+    st: &AppState,
+    a: &Account,
+    machines: &[Machine],
+) -> Result<Vec<Kept>, AppError> {
     let items = match Api::<PersistentVolumeClaim>::namespaced(st.0.kube.clone(), &ns(a))
         .list(&ListParams::default().labels(&format!("{RELEASED_LABEL}=true")))
         .await
@@ -208,8 +213,13 @@ async fn kept_volumes(st: &AppState, a: &Account) -> Result<Vec<Kept>, AppError>
         Err(e) => return Err(AppError::kube(e)),
     };
     let retention = volume_retention(a, &st.0.config);
+    let live: Vec<String> = machines.iter().map(|m| m.name_any()).collect();
     let mut out: Vec<Kept> = items
         .iter()
+        .filter(|pvc| {
+            let claim = pvc.name_any();
+            !machine_of_pvc(&claim).is_some_and(|m| live.iter().any(|n| n == m))
+        })
         .map(|pvc| {
             let claim = pvc.name_any();
             let released = pvc
@@ -271,7 +281,7 @@ async fn list(State(st): State<AppState>, User(user): User) -> Result<Response, 
         token: user.csrf.clone(),
         can_create: (ms.len() as u32) < max,
         max_machines: max,
-        kept: kept_volumes(&st, &a).await?,
+        kept: kept_volumes(&st, &a, &ms).await?,
         user,
     })?
     .into_response())
@@ -722,8 +732,19 @@ async fn volume_delete(
         Ok(a) => a,
         Err(r) => return Ok(r),
     };
-    if api::machine::machine_of_pvc(&claim).is_none() {
+    let Some(machine) = api::machine::machine_of_pvc(&claim) else {
         return Err(not_found());
+    };
+    if Api::<Machine>::namespaced(st.0.kube.clone(), &ns(&a))
+        .get_opt(machine)
+        .await
+        .map_err(AppError::kube)?
+        .is_some()
+    {
+        return Err(AppError(
+            StatusCode::CONFLICT,
+            "The machine still exists; delete it first.".into(),
+        ));
     }
     let api = Api::<PersistentVolumeClaim>::namespaced(st.0.kube.clone(), &ns(&a));
     let pvc = api.get_opt(&claim).await.map_err(AppError::kube)?;
@@ -775,6 +796,34 @@ mod tests {
         for bad in ["", "Gi", "0", "-1", "16gb", "1e3", "x"] {
             assert!(!valid_quantity(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn retention_zero_is_forever() {
+        let account = |retention: &str| -> Account {
+            serde_yaml::from_str(&format!(
+                r#"
+apiVersion: fleet.niki-on-github.github.io/v1alpha1
+kind: Account
+metadata: {{name: alice}}
+spec:
+  owner: {{issuer: i, subject: s}}
+  multica: {{userID: u, keySecretRef: {{namespace: fleet-system, name: k}}}}
+  retention: {retention}
+"#
+            ))
+            .unwrap()
+        };
+        let cfg = cfg();
+        assert_eq!(volume_retention(&account("{volumes: '0'}"), &cfg), None);
+        assert_eq!(
+            volume_retention(&account("{volumes: 3d}"), &cfg),
+            Some(std::time::Duration::from_secs(3 * 86_400))
+        );
+        assert_eq!(
+            volume_retention(&account("{}"), &cfg),
+            Some(cfg.retention_volumes)
+        );
     }
 
     #[test]

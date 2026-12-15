@@ -45,6 +45,16 @@ blocked '[ -n "${GH_TOKEN:-}${LLM_API_KEY:-}" ]'
 blocked "cat $other/workdir/file"
 blocked "cat $HOME/runner-file"
 blocked "ls $HOME/.bashrc"
+blocked "cat /home/agent/runner-file"
+mkdir -p /data/agent-homes/other-agent
+echo other-agent-secret > /data/agent-homes/other-agent/file
+blocked "cat /data/agent-homes/other-agent/file"
+if (cd "$root/workdir" && env "${task_env[@]}" agent-sandbox cat /data/agent-homes/other-agent/file >/dev/null 2>&1); then
+  fail "argument /data/... exposed another agent's home"
+fi
+if (cd "$root/workdir" && env "${task_env[@]}" agent-sandbox cat /data/../home/agent/runner-file >/dev/null 2>&1); then
+  fail "argument path traversal exposed the runner home"
+fi
 S '[ "$PLAIN_VAR" = plain ] && [ "$MULTICA_TOKEN" = mat_task ]' || fail "task variables not passed"
 S '[ "$HOME" = /data/agent-homes/agent1 ] && [ -f "$HOME/.bashrc" ]' || fail "per-agent home not set up"
 S '[ "$(cat marker)" = own ] && [ -s ../settings.json ] && touch "$TMPDIR/x" ../config/y' || fail "task paths"

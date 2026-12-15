@@ -18,9 +18,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .init();
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
-    let token = match (env("FLEET_AGENT_TOKEN"), env("FLEET_AGENT_TOKEN_FILE")) {
+    let token_env = env("FLEET_AGENT_TOKEN");
+    let token_file = if token_env.is_none() {
+        env("FLEET_AGENT_TOKEN_FILE")
+    } else {
+        None
+    };
+    let token = match (token_env, token_file.clone()) {
         (Some(t), _) => t,
-        (None, Some(f)) => std::fs::read_to_string(f)?.trim().to_string(),
+        (None, Some(f)) => std::fs::read_to_string(&f)?.trim().to_string(),
         (None, None) => {
             return Err("FLEET_AGENT_TOKEN or FLEET_AGENT_TOKEN_FILE is required".into());
         }
@@ -38,6 +44,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .filter(|s| !s.is_empty())
             .collect(),
     );
+    if let Some(file) = token_file {
+        state.token_file = Some(file.into());
+    }
     if let Some(home) = env("FLEET_AGENT_HOME").or_else(|| env("HOME")) {
         state.home = home.into();
     }

@@ -43,7 +43,7 @@ const GO_WINDOWS: &[(&str, &str)] = &[
     ("monthly", "Month"),
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
     Claude,
     Go,
@@ -91,8 +91,32 @@ pub fn credentials(sub: &Subscription, now: f64) -> Vec<(Kind, String)> {
             out.push((Kind::Claude, t.to_string()));
         }
     }
-    out.dedup();
+    let mut seen = Vec::new();
+    out.retain(|item| {
+        if seen.contains(item) {
+            false
+        } else {
+            seen.push(item.clone());
+            true
+        }
+    });
     out
+}
+
+/// Last four characters of a Go key for display (char-safe for non-ASCII login files).
+fn key_hint(cred: &str) -> String {
+    if cred.chars().count() <= 8 {
+        return String::new();
+    }
+    let tail: String = cred
+        .chars()
+        .rev()
+        .take(4)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    format!("…{tail}")
 }
 
 struct Cached {
@@ -247,8 +271,8 @@ pub async fn of_subscription(
         {
             continue;
         }
-        let key_hint = if kind == Kind::Go && cred.len() > 8 {
-            format!("…{}", &cred[cred.len() - 4..])
+        let key_hint = if kind == Kind::Go {
+            key_hint(&cred)
         } else {
             String::new()
         };
@@ -286,6 +310,13 @@ mod tests {
                 .collect::<BTreeMap<_, _>>(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn key_hints_are_char_safe() {
+        assert_eq!(key_hint("short"), "");
+        assert_eq!(key_hint("sk-abcdefgh"), "…efgh");
+        assert_eq!(key_hint("sk-αβγδεζη"), "…δεζη");
     }
 
     #[test]
