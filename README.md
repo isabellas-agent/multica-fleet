@@ -1,5 +1,30 @@
 # multica-fleet
 
+## Why this repo exists
+
+Multica has no native Kubernetes story today. Its execution model is a **daemon on a machine** that claims
+tasks and spawns the agent CLIs locally. There is no first-party way to run agents as pods, give each
+user their own runtime, or scale and manage runtimes on a cluster. This is what people running Multica
+on Kubernetes (including [kagent](https://kagent.dev) users) keep asking for upstream:
+
+- [multica-ai/multica#711](https://github.com/multica-ai/multica/issues/711) — Kubernetes-hosted
+  workspace runtime (agents as pods instead of local subprocesses), plus OIDC/Keycloak SSO and MCP
+  server management.
+- [multica-ai/multica#12133](https://github.com/multica-ai/multica/issues/12133) — deploy the Multica
+  daemon into a K8s cluster as containers, created by the Multica server.
+- [multica-ai/multica#11672](https://github.com/multica-ai/multica/issues/11672) — Agent Substrate
+  (kagent) as a cloud runtime provider; shows that the current limitation is that agent execution is tied
+  to a long-lived daemon machine.
+- [multica-ai/multica#1981](https://github.com/multica-ai/multica/issues/1981) and
+  [#10583](https://github.com/multica-ai/multica/issues/10583) — an agent is bound to a single runtime;
+  scaling out or failing over needs runtime pools or several runtimes per agent.
+
+Until upstream offers this, **this repository is a temporary workaround**: it runs the stock Multica
+daemon unchanged inside one permanent pod per user ("machine"), and adds the missing management layer
+around it (controller, portal with OIDC login, declarative machine profiles, MCP servers, subscriptions).
+It never speaks the daemon protocol and does not patch Multica. If upstream gains native Kubernetes
+runtimes, this project is expected to shrink or be retired in favour of it.
+
 Per-user [Multica](https://github.com/multica-ai/multica) machines on Kubernetes.
 
 One Multica *machine* is one permanently running pod: the stock `multica daemon` with the agent CLIs
