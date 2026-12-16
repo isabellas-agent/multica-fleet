@@ -465,8 +465,13 @@ button.secondary.busy::after { border-color: color-mix(in srgb, var(--text) 25%,
 
 /* ---------- subscriptions: credential options and login terminal row */
 .cred-methods { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; margin-bottom: .5rem; }
-.cred-method { display: flex; align-items: center; gap: .45rem; font-weight: 500; }
-.cred-method input { width: auto; }
+.stack .cred-method, .cred-method { display: flex; align-items: center; gap: .45rem; font-weight: 500; }
+.cred-method input { width: auto; padding: 0; margin: 0; accent-color: var(--accent); }
+.cred-method span { display: inline-flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
 .cred-detail { border-left: 2px solid var(--border); padding-left: .9rem; display: flex; flex-direction: column; gap: .65rem; }
 .login-terminal { display: flex; align-items: end; flex-wrap: wrap; gap: .6rem; padding: .65rem .75rem; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); }
 .login-terminal label { flex: 1 1 14rem; margin: 0; }
+
+.usage-daily-fold { margin-top: .5rem; }
+.usage-daily-fold > summary { color: var(--muted); font-size: .9rem; padding: .25rem 0; }
+.usage-daily-fold[open] > summary { margin-bottom: .5rem; }

@@ -11,7 +11,7 @@
   </div>
   <span class="badge ok" id="terminal-state">connected</span>
 </div>
-{% if label == "claude" %}<div class="alert alert-info"><p>This prints a long-lived token and stores nothing. Copy the <code>sk-ant-oat01-…</code> value, then paste it under <a href="/machines/{{ machine }}">{{ machine }} → Claude token</a>; the portal saves it and attaches it to the machine.</p></div>{% endif %}
+{% if label == "claude" %}<div class="alert alert-info"><p>This prints a long-lived token and stores nothing. Copy the <code>sk-ant-oat01-…</code> value, then then go back to <a href="/subscriptions">Subscriptions</a> and paste it into the Claude token field of the subscription.</p></div>{% endif %}
 <link rel="stylesheet" href="/static/xterm.css">
 <div id="terminal" data-ws="{{ ws_path }}"></div>
 <script src="/static/xterm.js" defer></script>

@@ -23,7 +23,7 @@
       {% else %}
       <div class="login-terminal">
         <label>Run login terminal on
-          <select data-login-machine="{{ l }}">{% for (name, display) in machines %}<option value="{{ name }}">{{ display }} ({{ name }})</option>{% endfor %}</select>
+          <select data-login-machine="{{ l }}">{% for (name, display) in machines %}<option value="{{ name }}">{{ display }}</option>{% endfor %}</select>
         </label>
         <a class="button secondary" data-login-link="{{ l }}" href="/subscriptions/login?machine={% for (name, _) in machines %}{% if loop.first %}{{ name }}{% endif %}{% endfor %}&login={{ l }}" target="_blank" rel="noopener">Open login terminal ↗</a>
       </div>
@@ -36,7 +36,7 @@
     {% endif %}
     {% if !machines.is_empty() %}
     <label><span>Take <code>~/{{ path }}</code> from a running machine <small class="hint">after logging in there; the current shared login file wins when one exists</small></span>
-      <select name="from_{{ h.id }}_{{ c.id }}"><option value="">— no machine, paste it below —</option>{% for (name, display) in machines %}<option value="{{ name }}">{{ display }} ({{ name }})</option>{% endfor %}</select></label>
+      <select name="from_{{ h.id }}_{{ c.id }}"><option value="">— no machine, paste it below —</option>{% for (name, display) in machines %}<option value="{{ name }}">{{ display }}</option>{% endfor %}</select></label>
     {% endif %}
     <label>{% if machines.is_empty() %}{{ c.field }}{% else %}…or paste the file{% endif %}{% if editing %} <small>leave empty to keep the current login{% if !s.credential_summary().is_empty() %} ({{ s.credential_summary() }}){% endif %}</small>{% endif %}
       <textarea name="cred_{{ h.id }}_{{ c.id }}" rows="4" spellcheck="false" autocomplete="off" placeholder="{&quot;…&quot;: {&quot;type&quot;: &quot;oauth&quot;, …}}"></textarea></label>

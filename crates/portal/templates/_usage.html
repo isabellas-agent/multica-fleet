@@ -77,6 +77,8 @@
       {% if !c.models.is_empty() %}<p class="hint">Models (7 days): {{ c.models.join(" · ") }}</p>{% endif %}
 
       {% if !c.daily.is_empty() %}
+      <details class="usage-daily-fold">
+      <summary>Tokens per day</summary>
       <div class="table-wrap">
       <table class="machines usage-daily">
         <thead><tr><th>Day (UTC)</th><th>Tokens</th><th>Activity</th><th></th></tr></thead>
@@ -92,6 +94,7 @@
         </tbody>
       </table>
       </div>
+      </details>
       {% endif %}
     </div>
     {% endif %}

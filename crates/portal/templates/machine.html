@@ -10,6 +10,7 @@
     <p class="subtitle"><code>{{ row.name }}</code> · profile <a href="/profiles">{{ row.profile }}</a>{% if !row.node.is_empty() %} · node <code>{{ row.node }}</code>{% endif %}</p>
   </div>
   <div class="actions">
+    {% if shell %}<a class="button" href="/machines/{{ row.name }}/terminal?mode=shell" title="A shell as agent. Sessions close after inactivity and are recorded in the audit log.">Open shell</a>{% endif %}
     <a class="button secondary" href="/machines/{{ row.name }}/edit">Edit</a>
     <form method="post" action="/machines/{{ row.name }}/{% if row.paused %}resume{% else %}pause{% endif %}"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button type="submit" class="secondary">{% if row.paused %}Resume{% else %}Pause{% endif %}</button></form>
     <a class="button secondary danger" href="/machines/{{ row.name }}/delete">Delete</a>
@@ -74,13 +75,6 @@
       </dl>
     </div>
   </section>
-
-  {% if shell %}
-  <section class="card">
-    <div class="card-header"><div><h2>Terminal</h2><p class="hint">A shell as <code>agent</code>. Sessions close after inactivity and are recorded in the audit log. CLI logins are on <a href="/subscriptions">Subscriptions</a>.</p></div></div>
-    <div class="card-body"><div class="actions"><a class="button" href="/machines/{{ row.name }}/terminal?mode=shell">Open shell</a></div></div>
-  </section>
-  {% endif %}
 
   <section class="card">
     <div class="card-header"><div><h2>Upload a file</h2><p class="hint">Into the home of <code>agent</code>. At most 1 MiB; readable only by <code>agent</code>.</p></div></div>

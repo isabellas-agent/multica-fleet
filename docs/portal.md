@@ -9,7 +9,7 @@ the browser never talks to Kubernetes, and no page needs inline JavaScript or st
 | Page | Path | Who | What |
 |---|---|---|---|
 | Machines | `/` | user | list with live phase (SSE), create/edit (one name field — also the runtime name in Multica — + machine profile), pause/resume, delete, kept volumes |
-| Machine detail | `/machines/{name}` | user | state, "Running now" (the machine's active tasks), Multica runtimes, disk meters, machine profile facts, file upload, "Open shell" (only if shells are enabled for the user; CLI logins are on Subscriptions) |
+| Machine detail | `/machines/{name}` | user | state, "Running now" (the machine's active tasks), Multica runtimes, disk meters, machine profile facts, file upload; "Open shell" is a button in the header next to Edit/Pause/Delete (only if shells are enabled for the user; CLI logins are on Subscriptions) |
 | Terminal | `/machines/{name}/terminal` | user (shell: per account/admin setting; login: allow-list, opened from Subscriptions) | xterm.js over a WebSocket proxied to `fleet-agent` |
 | Agents | `/agents` | user | list of agents with what each is doing right now; create/edit in a dialog (machine, then the CLI of that machine — both only at creation —, subscription of that CLI, model, agent profiles with live collision check); the agent's Multica description is generated and points back to its page here; activity dialog (current task + its latest steps) |
 | Usage | `/usage` | user | each subscription's plan limits once (asked by the portal itself, no machine needed), then per machine its own logins and token usage (see below); loaded with a spinner |
@@ -192,7 +192,7 @@ web UI** usage feature (MIT) to the new architecture:
   (`FLEET_AGENT_USAGE_CACHE_SECONDS`; `FLEET_AGENT_USAGE_SCRIPT=""` disables the route).
 - The portal fetches `/v1/usage` from every running machine of the account in parallel and renders
   one section per machine: login line, plan-limit meters (with "resets in …"), tiles for the
-  current 5-hour block/today/7 days/30 days, models of the 7 days, 14 daily bars, and the OpenCode
+  current 5-hour block/today/7 days/30 days, models of the 7 days, 14 daily bars (a collapsed "Tokens per day" fold, closed by default), and the OpenCode
   Go windows. Stale answers (provider unreachable) keep the last good numbers and say so.
 - **Subscriptions first, independent of machines** (HOME-25): a subscription's plan limits depend
   only on its credential, so the portal asks the providers itself with the stored credential
