@@ -56,6 +56,75 @@ pub struct RunningTasks {
     pub error: Option<String>,
 }
 
+/// A task directory of a workspace (`GET /v1/workspaces`).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct WorkspaceTask {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub issue_id: String,
+    #[serde(default)]
+    pub last_activity_seconds: Option<f64>,
+    #[serde(default)]
+    pub in_use: bool,
+    #[serde(default)]
+    pub deletable: bool,
+    #[serde(default)]
+    pub reasons: Vec<String>,
+}
+
+/// One workspace's data directory on a machine.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct WorkspaceData {
+    #[serde(default)]
+    pub dir: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub last_activity_seconds: Option<f64>,
+    #[serde(default)]
+    pub in_use: bool,
+    #[serde(default)]
+    pub protected: bool,
+    #[serde(default)]
+    pub deletable: bool,
+    #[serde(default)]
+    pub reasons: Vec<String>,
+    #[serde(default)]
+    pub tasks: Vec<WorkspaceTask>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Workspaces {
+    #[serde(default)]
+    pub workspaces: Vec<WorkspaceData>,
+}
+
+/// Result of a delete or maintenance call.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct DeleteOutcome {
+    #[serde(default)]
+    pub deleted: Vec<Value>,
+    #[serde(default)]
+    pub failed: Vec<Value>,
+    #[serde(default)]
+    pub skipped: Vec<Value>,
+}
+
+/// Duration as "3d", "5h", "20m".
+pub fn age(seconds: &Option<f64>) -> String {
+    match seconds {
+        None => "–".into(),
+        Some(s) if *s >= 86400.0 => format!("{:.0}d", s / 86400.0),
+        Some(s) if *s >= 3600.0 => format!("{:.0}h", s / 3600.0),
+        Some(s) => format!("{:.0}m", s / 60.0),
+    }
+}
+
 /// One shared subscription login file as reported by a machine (`GET /v1/login-files`).
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct LoginFile {
@@ -269,6 +338,60 @@ impl Portal {
             .agent_get(namespace, machine, "/v1/login-files")
             .await?;
         Ok(r.logins)
+    }
+
+    /// Workspace data directories with size and in-use state (scans the disk: can take a while).
+    pub async fn agent_workspaces(
+        &self,
+        namespace: &str,
+        machine: &str,
+    ) -> Result<Workspaces, String> {
+        self.agent_get_within(
+            namespace,
+            machine,
+            "/v1/workspaces",
+            Duration::from_secs(160),
+        )
+        .await
+    }
+
+    /// POSTs JSON to fleet-agent and returns the JSON answer (`error` of a failed call as `Err`).
+    pub async fn agent_post<T: serde::de::DeserializeOwned>(
+        &self,
+        namespace: &str,
+        machine: &str,
+        path: &str,
+        body: &Value,
+        timeout: Duration,
+    ) -> Result<T, String> {
+        let (url, token) = self.agent(namespace, machine);
+        let r = self
+            .http
+            .post(format!("{url}{path}"))
+            .bearer_auth(token)
+            .timeout(timeout)
+            .json(body)
+            .send()
+            .await
+            .map_err(|e| {
+                tracing::debug!(machine, error = %e, "fleet-agent not reachable");
+                if e.is_timeout() {
+                    "the machine did not answer in time (the job may still be running)".to_string()
+                } else {
+                    "machine not available".to_string()
+                }
+            })?;
+        let status = r.status();
+        if !status.is_success() {
+            let msg = r
+                .json::<Value>()
+                .await
+                .ok()
+                .and_then(|v| v.get("error").and_then(Value::as_str).map(String::from))
+                .unwrap_or_else(|| status.to_string());
+            return Err(msg);
+        }
+        r.json().await.map_err(|e| e.to_string())
     }
 
     /// Writes a file below the agent's home (≤ 1 MiB, mode 0600).

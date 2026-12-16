@@ -13,9 +13,12 @@
 //! | `PUT /v1/files?path=` | token | upload a file into the home volume ([`files`]) |
 //! | `GET /v1/login-file?cli=&sub=` | token | a CLI's login file (`auth.json` of codex/pi/omp) for a subscription |
 //! | `GET /v1/login-files` | token | shared subscription login files: last refresh, expiry |
+//! | `GET /v1/workspaces`, `POST /v1/workspaces/delete` | token | workspace data: list, delete idle ones ([`maintenance`]) |
+//! | `POST /v1/maintenance` | token | Docker prune / Nix garbage collection ([`maintenance`]) |
 
 pub mod files;
 pub mod login_files;
+pub mod maintenance;
 pub mod terminal;
 
 use std::collections::BTreeMap;
@@ -62,6 +65,10 @@ pub struct AgentState {
     pub tasks_cache: tokio::sync::Mutex<Option<(std::time::Instant, Value)>>,
     /// Shared subscription login files (`/data/fleet-subscriptions`).
     pub subscriptions_dir: PathBuf,
+    /// Python script behind the workspace routes (`workspaces_cli.py`).
+    pub workspaces_script: Option<PathBuf>,
+    /// Directory to resolve `docker` / `nix-collect-garbage` in (tests); `None` = `PATH`.
+    pub maintenance_programs: Option<PathBuf>,
 }
 
 impl AgentState {
@@ -87,6 +94,10 @@ impl AgentState {
             tasks_script: Some("/usr/local/lib/multica-agent-runtime/webui/tasks_cli.py".into()),
             tasks_cache: tokio::sync::Mutex::new(None),
             subscriptions_dir: PathBuf::from("/data/fleet-subscriptions"),
+            workspaces_script: Some(
+                "/usr/local/lib/multica-agent-runtime/webui/workspaces_cli.py".into(),
+            ),
+            maintenance_programs: None,
         }
     }
 }
@@ -105,6 +116,9 @@ pub fn router(state: Arc<AgentState>) -> Router {
         )
         .route("/v1/login-file", get(files::get_login_file))
         .route("/v1/login-files", get(login_files::login_files))
+        .route("/v1/workspaces", get(maintenance::list))
+        .route("/v1/workspaces/delete", post(maintenance::delete))
+        .route("/v1/maintenance", post(maintenance::maintenance))
         .route_layer(middleware::from_fn_with_state(state.clone(), auth));
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
@@ -551,5 +565,56 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn workspaces_and_maintenance_routes() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("ws.py");
+        std::fs::write(
+            &script,
+            "import json, sys\nprint(json.dumps({'mode': sys.argv[1], 'stdin': sys.stdin.read()}))\n",
+        )
+        .unwrap();
+        let docker = dir.path().join("docker");
+        std::fs::write(&docker, "#!/bin/sh\necho \"args: $*\"\n").unwrap();
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut s = AgentState::new("secret".into(), "http://127.0.0.1:9".into(), vec![]);
+        s.workspaces_script = Some(script);
+        s.maintenance_programs = Some(dir.path().into());
+        let app = router(Arc::new(s));
+
+        let (st, v) = call(app.clone(), "GET", "/v1/workspaces", Some("secret")).await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        assert_eq!(v["mode"], "list");
+        let (st, _) = call(app.clone(), "POST", "/v1/workspaces/delete", None).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        let req = Request::builder()
+            .method("POST")
+            .uri("/v1/maintenance")
+            .header("authorization", "Bearer secret")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"action":"docker-prune","older_than_hours":24}"#,
+            ))
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let v: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["output"], "args: system prune -f --filter until=24h");
+
+        let req = Request::builder()
+            .method("POST")
+            .uri("/v1/maintenance")
+            .header("authorization", "Bearer secret")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"action":"rm"}"#))
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     }
 }

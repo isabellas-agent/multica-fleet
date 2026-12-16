@@ -72,6 +72,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(secs) = env("FLEET_AGENT_USAGE_CACHE_SECONDS") {
         state.usage_cache_ttl = Duration::from_secs(secs.parse()?);
     }
+    if let Some(script) = env("FLEET_AGENT_WORKSPACES_SCRIPT") {
+        state.workspaces_script = Some(script.into());
+    }
     let state = Arc::new(state);
     let listener = tokio::net::TcpListener::bind(&listen).await?;
     tracing::info!(%listen, "fleet-agent listening");

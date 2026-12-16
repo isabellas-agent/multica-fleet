@@ -826,3 +826,66 @@ async fn editing_requires_existing_entries_and_bound_machine_exists() {
     assert!(body.contains("does not exist in your account"), "{body}");
     assert!(common::applied(&k).await.is_empty());
 }
+
+#[tokio::test]
+async fn workspaces_and_maintenance_are_forwarded() {
+    use wiremock::matchers::{body_json, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let k = kube(vec![common::machine("web", "Online", false, &[])]).await;
+    let agent = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/workspaces"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"workspaces": [
+                {"dir": "acme-123", "name": "Acme", "size_bytes": 1048576, "deletable": true,
+                 "last_activity_seconds": 864000.0,
+                 "tasks": [{"name": "home-1-abc", "size_bytes": 1024, "deletable": true,
+                            "last_activity_seconds": 864000.0}]}
+            ]})),
+        )
+        .mount(&agent)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/workspaces/delete"))
+        .and(body_json(json!({"items": [
+            {"dir": "acme-123", "task": "home-1-abc", "confirm": "home-1-abc"}]})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "deleted": [{"size_bytes": 1024}], "failed": [], "skipped": []})))
+        .expect(1)
+        .mount(&agent)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/maintenance"))
+        .and(body_json(
+            json!({"action": "nix-gc", "older_than_days": 14}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ok": true, "output": "1 store paths deleted, 5.0 MiB freed", "error": ""})))
+        .expect(1)
+        .mount(&agent)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&agent)
+        .await;
+
+    let s = alice();
+    let a = || app_a(&k.uri(), Some(agent.uri()));
+    let (st, _, body) = call(a(), get("/machines/web/workspaces", &s)).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(
+        body.contains("Acme") && body.contains("home-1-abc"),
+        "{body}"
+    );
+    let form = "dir=acme-123&task=home-1-abc".to_string();
+    let (st, _, body) = call(a(), post("/machines/web/workspaces/delete", &s, &form)).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(body.contains("Deleted 1 directory"), "{body}");
+    let form = "action=nix-gc&older_than=14".to_string();
+    let (st, _, body) = call(a(), post("/machines/web/maintenance", &s, &form)).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(
+        body.contains("Nix garbage collection: 1 store paths deleted"),
+        "{body}"
+    );
+}

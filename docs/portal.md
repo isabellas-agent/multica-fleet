@@ -240,3 +240,16 @@ Actions: `login`, `account.create`, `account.key.replace`, `machine.create/updat
 
 The audit log has its own page (`/audit`, admins) with filters for action and actor and the newest
 500 events; the Admin page links to it instead of duplicating the table.
+
+## Workspaces and free space (machine page, tab "Storage & files")
+
+- **Workspaces**: `fleet-agent` lists the Multica workspace data on the machine (`GET /v1/workspaces`,
+  `workspaces_cli.py` around the web UI's `workspace_store`: size, last activity, in-use detection)
+  and the portal shows every workspace with its task directories. Idle directories can be deleted
+  one by one (task or whole workspace) or in bulk ("unused for N days"); in-use and protected
+  ones (`WEBUI_PROTECT_WORKSPACES`) are refused by the store itself. `POST /v1/workspaces/delete`.
+  `FLEET_AGENT_WORKSPACES_SCRIPT` overrides the script.
+- **Free space**: "Docker prune" (`docker system prune -f [-a] [--volumes] --filter until=<h>h`) and
+  "Nix garbage collection" (`nix-collect-garbage --delete-older-than <d>d`) via `POST /v1/maintenance`
+  (closed set of actions, numeric parameters only). Both write audit events
+  (`machine.workspace_delete`, `machine.maintenance`).

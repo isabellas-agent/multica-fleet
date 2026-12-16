@@ -64,6 +64,33 @@
   </section>
 
   <section class="card">
+    <div class="card-header"><div><h2>Workspaces</h2><p class="hint">Data of the Multica workspaces on this machine, one directory per task. Only directories nothing is using can be deleted; the workspace, its issues and agents stay in Multica.</p></div></div>
+    <div class="card-body" hx-get="/machines/{{ row.name }}/workspaces" hx-trigger="load" hx-swap="innerHTML"><p class="loading"><span class="spinner" aria-hidden="true"></span> Scanning…</p></div>
+  </section>
+
+  <section class="card">
+    <div class="card-header"><div><h2>Free space</h2><p class="hint">Runs on the machine and can take a minute. Running containers and Nix store paths in use are kept.</p></div></div>
+    <div class="card-body stack">
+      <form method="post" action="/machines/{{ row.name }}/maintenance" class="stack" data-confirm="Run Docker prune on this machine?">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="action" value="docker-prune">
+        <div class="form-grid">
+          <label>Only objects older than (hours) <small>0 = all unused</small><input type="number" name="older_than" min="0" value="72"></label>
+          <label class="check"><input type="checkbox" name="all_images" value="1"> Also unused images (not only dangling)</label>
+          <label class="check"><input type="checkbox" name="volumes" value="1"> Also unused volumes</label>
+        </div>
+        <div class="form-actions"><button type="submit" class="secondary"{% if !online %} disabled{% endif %}>Docker prune</button></div>
+      </form>
+      <form method="post" action="/machines/{{ row.name }}/maintenance" class="stack" data-confirm="Run Nix garbage collection on this machine?">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="action" value="nix-gc">
+        <div class="form-grid">
+          <label>Delete generations older than (days) <small>0 = all old generations</small><input type="number" name="older_than" min="0" value="14"></label>
+        </div>
+        <div class="form-actions"><button type="submit" class="secondary"{% if !online %} disabled{% endif %}>Nix garbage collection</button></div>
+      </form>
+    </div>
+  </section>
+
+  <section class="card">
     <div class="card-header"><div><h2>Upload a file</h2><p class="hint">Into the home of <code>agent</code>. At most 1 MiB; readable only by <code>agent</code>.</p></div></div>
     <div class="card-body">
       <form method="post" action="/machines/{{ row.name }}/files" enctype="multipart/form-data" class="stack">

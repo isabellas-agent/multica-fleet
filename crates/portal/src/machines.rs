@@ -41,6 +41,9 @@ pub fn routes() -> Router<AppState> {
             "/machines/{name}/files",
             post(upload).layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024)),
         )
+        .route("/machines/{name}/workspaces", get(workspaces))
+        .route("/machines/{name}/workspaces/delete", post(workspace_delete))
+        .route("/machines/{name}/maintenance", post(maintenance))
         .route("/machines/{name}/pause", post(pause))
         .route("/machines/{name}/resume", post(resume))
         .route("/machines/{name}/delete", get(delete_confirm).post(delete))
@@ -1205,4 +1208,245 @@ async fn upload(
         StatusCode::OK
     };
     Ok((status, detail_page(&st, user, &a, &m, notice, error).await?).into_response())
+}
+
+// ------------------------------------------------------------ workspaces
+
+#[derive(Template)]
+#[template(path = "_machine_workspaces.html")]
+struct WorkspacesPartial {
+    user: Session,
+    name: String,
+    workspaces: Vec<crate::agent::WorkspaceData>,
+    total: String,
+    error: Option<String>,
+}
+
+/// Workspace data of the machine (lazy-loaded by the Storage tab: scanning can take seconds).
+async fn workspaces(
+    State(st): State<AppState>,
+    User(user): User,
+    Path(name): Path<String>,
+) -> Result<Response, AppError> {
+    let a = match account(&st, &user).await? {
+        Ok(a) => a,
+        Err(r) => return Ok(r),
+    };
+    let m = get_machine(&st, &a, &name).await?.ok_or_else(not_found)?;
+    let (workspaces, error) = if machine_online(&m) {
+        match st.0.agent_workspaces(&ns(&a), &name).await {
+            Ok(w) => (w.workspaces, None),
+            Err(e) => (vec![], Some(e)),
+        }
+    } else {
+        (vec![], Some("The machine is not running.".into()))
+    };
+    let total = crate::agent::human(&workspaces.iter().map(|w| w.size_bytes).sum());
+    Ok(Html(
+        WorkspacesPartial {
+            user,
+            name,
+            workspaces,
+            total,
+            error,
+        }
+        .render()?,
+    )
+    .into_response())
+}
+
+#[derive(Deserialize)]
+struct WorkspaceDeleteForm {
+    csrf: String,
+    /// Workspace directory; with `task` one task directory of it. Empty with `older_than_days`
+    /// set = every idle task directory unused for that many days.
+    #[serde(default)]
+    dir: String,
+    #[serde(default)]
+    task: String,
+    #[serde(default)]
+    older_than_days: Option<u32>,
+}
+
+async fn workspace_delete(
+    State(st): State<AppState>,
+    User(user): User,
+    Path(name): Path<String>,
+    Form(f): Form<WorkspaceDeleteForm>,
+) -> Result<Response, AppError> {
+    csrf_check(&user, &f.csrf)?;
+    let a = match account(&st, &user).await? {
+        Ok(a) => a,
+        Err(r) => return Ok(r),
+    };
+    let m = get_machine(&st, &a, &name).await?.ok_or_else(not_found)?;
+    let namespace = ns(&a);
+    // what to delete: confirmation is the directory name itself (the user confirmed in the dialog)
+    let items: Result<Vec<serde_json::Value>, String> = if !f.dir.is_empty() {
+        Ok(vec![if f.task.is_empty() {
+            json!({"dir": f.dir, "confirm": f.dir})
+        } else {
+            json!({"dir": f.dir, "task": f.task, "confirm": f.task})
+        }])
+    } else if let Some(days) = f.older_than_days {
+        let min_age = f64::from(days) * 86400.0;
+        st.0.agent_workspaces(&namespace, &name).await.map(|w| {
+            w.workspaces
+                .iter()
+                .flat_map(|ws| {
+                    ws.tasks
+                        .iter()
+                        .filter(|t| {
+                            t.deletable && t.last_activity_seconds.is_some_and(|s| s >= min_age)
+                        })
+                        .map(|t| json!({"dir": ws.dir, "task": t.name, "confirm": t.name}))
+                })
+                .collect()
+        })
+    } else {
+        Err("Nothing selected.".into())
+    };
+    let result = match items {
+        Ok(items) if items.is_empty() => Ok(None),
+        Ok(items) => {
+            st.0.agent_post::<crate::agent::DeleteOutcome>(
+                &namespace,
+                &name,
+                "/v1/workspaces/delete",
+                &json!({"items": items}),
+                Duration::from_secs(330),
+            )
+            .await
+            .map(Some)
+        }
+        Err(e) => Err(e),
+    };
+    let (notice, error) = match &result {
+        Ok(None) => (Some("Nothing to delete.".to_string()), None),
+        Ok(Some(o)) => {
+            let freed: u64 = o
+                .deleted
+                .iter()
+                .filter_map(|d| d["size_bytes"].as_u64())
+                .sum();
+            let mut msg = format!(
+                "Deleted {} director{} ({}).",
+                o.deleted.len(),
+                if o.deleted.len() == 1 { "y" } else { "ies" },
+                crate::agent::human(&freed)
+            );
+            if !o.skipped.is_empty() || !o.failed.is_empty() {
+                let why: Vec<String> = o
+                    .skipped
+                    .iter()
+                    .chain(&o.failed)
+                    .filter_map(|e| e["error"].as_str().map(String::from))
+                    .collect();
+                msg.push_str(&format!(" Not deleted: {}.", why.join("; ")));
+            }
+            (Some(msg), None)
+        }
+        Err(e) => (None, Some(format!("Delete failed: {e}"))),
+    };
+    let detail = if !f.dir.is_empty() {
+        format!("{}/{}", f.dir, f.task)
+    } else {
+        format!("older than {} days", f.older_than_days.unwrap_or_default())
+    };
+    audit(
+        &st,
+        &user,
+        "machine.workspace_delete",
+        &a,
+        &name,
+        &format!("{detail}{}", if error.is_some() { " (failed)" } else { "" }),
+    )
+    .await;
+    Ok(detail_page(&st, user, &a, &m, notice, error)
+        .await?
+        .into_response())
+}
+
+#[derive(Deserialize)]
+struct MaintenanceForm {
+    csrf: String,
+    action: String,
+    #[serde(default)]
+    older_than: Option<u32>,
+    #[serde(default)]
+    all_images: Option<String>,
+    #[serde(default)]
+    volumes: Option<String>,
+}
+
+/// Docker prune / Nix garbage collection on the machine.
+async fn maintenance(
+    State(st): State<AppState>,
+    User(user): User,
+    Path(name): Path<String>,
+    Form(f): Form<MaintenanceForm>,
+) -> Result<Response, AppError> {
+    csrf_check(&user, &f.csrf)?;
+    let a = match account(&st, &user).await? {
+        Ok(a) => a,
+        Err(r) => return Ok(r),
+    };
+    let m = get_machine(&st, &a, &name).await?.ok_or_else(not_found)?;
+    let older = f.older_than.unwrap_or(0).min(100_000);
+    let (body, label) = match f.action.as_str() {
+        "docker-prune" => (
+            json!({"action": "docker-prune", "older_than_hours": older,
+                "all_images": f.all_images.is_some(), "volumes": f.volumes.is_some()}),
+            "Docker prune",
+        ),
+        "nix-gc" => (
+            json!({"action": "nix-gc", "older_than_days": older}),
+            "Nix garbage collection",
+        ),
+        _ => return Err(AppError(StatusCode::BAD_REQUEST, "unknown action".into())),
+    };
+    let result =
+        st.0.agent_post::<serde_json::Value>(
+            &ns(&a),
+            &name,
+            "/v1/maintenance",
+            &body,
+            Duration::from_secs(930),
+        )
+        .await;
+    let (notice, error) = match &result {
+        Ok(v) if v["ok"].as_bool() == Some(true) => {
+            let out = v["output"].as_str().unwrap_or_default();
+            let last = out
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("done");
+            (Some(format!("{label}: {last}")), None)
+        }
+        Ok(v) => (
+            None,
+            Some(format!(
+                "{label} failed: {}",
+                v["error"].as_str().unwrap_or("unknown error")
+            )),
+        ),
+        Err(e) => (None, Some(format!("{label} failed: {e}"))),
+    };
+    audit(
+        &st,
+        &user,
+        "machine.maintenance",
+        &a,
+        &name,
+        &format!(
+            "{} {}",
+            f.action,
+            if error.is_some() { "(failed)" } else { "" }
+        ),
+    )
+    .await;
+    Ok(detail_page(&st, user, &a, &m, notice, error)
+        .await?
+        .into_response())
 }
