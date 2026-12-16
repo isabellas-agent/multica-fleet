@@ -178,12 +178,13 @@ def skills_source() -> str:
     return os.environ.get("AGENT_SKILLS_DIR") or "/etc/multica-agent-runtime/skills"
 
 
-def install_skills(ap, env: dict[str, str], cli: str) -> None:
+def install_skills(ap, env: dict[str, str], cli: str, sets: list[str]) -> None:
     """Copies the skill sets of the task's agent (`<AGENT_SKILLS_DIR>/<set>/<skill>.md`) into the
-    CLI's project skills directory in the task's workdir as `<set>-<skill>/SKILL.md`."""
+    CLI's project skills directory in the task's workdir as `<set>-<skill>/SKILL.md`. The sets are
+    already merged across the agent's profiles, so a set referenced twice is installed once."""
     if not env.get("MULTICA_TASK_ID") or cli not in SKILL_DIRS:
         return
-    sets = ap.agent_skillsets(env.get("MULTICA_AGENT_ID", ""))
+    sets = list(dict.fromkeys(s for s in sets if isinstance(s, str) and ap.SKILL_NAME.match(s)))
     if not sets:
         return
     target = os.path.join(os.getcwd(), SKILL_DIRS[cli])
@@ -601,10 +602,6 @@ def apply_mcp(ap, env: dict[str, str], cli: str, args: list[str], servers: dict,
 
 
 def apply(ap, env: dict[str, str], cli: str, args: list[str]) -> list[str]:
-    try:
-        install_skills(ap, env, cli)
-    except Exception as exc:  # noqa: BLE001 - skills must never stop the task
-        warn(f"skills not installed: {exc}")
     requested = [name.strip() for name in env.get("AGENT_ENV_PROFILE", "").split(",") if name.strip()]
     source = "AGENT_ENV_PROFILE"
     if not requested and env.get("MULTICA_AGENT_ID"):
@@ -612,9 +609,6 @@ def apply(ap, env: dict[str, str], cli: str, args: list[str]) -> list[str]:
         requested = ap.agent_chain(env["MULTICA_AGENT_ID"])
         source = "agents map"
     task = bool(env.get("MULTICA_TASK_ID"))
-    if not requested:
-        cleanup_stale_login_link(env, cli, task)
-        return args
     base = {
         "ts": round(time.time(), 3),
         "cli": cli,
@@ -624,7 +618,23 @@ def apply(ap, env: dict[str, str], cli: str, args: list[str]) -> list[str]:
     }
     # only tasks are reported: version/model probes carry no task and would repeat every warning
     task = bool(base["task_id"])
-    profiles = load_profiles(ap, task)
+    profiles = load_profiles(ap, task) if requested else {}
+    # Skill sets come from the agent's profiles (and the legacy agents.map list), deduplicated
+    # across profiles so two profiles naming the same set install it only once.
+    skill_sets = ap.agent_skillsets(env.get("MULTICA_AGENT_ID", ""))
+    for profile in requested:
+        entry = profiles.get(profile) if ap.PROFILE_NAME.match(profile) else None
+        if isinstance(entry, dict):
+            for set_name in ap.clean_skillsets(entry.get("skillsets", [])):
+                if set_name not in skill_sets:
+                    skill_sets.append(set_name)
+    try:
+        install_skills(ap, env, cli, skill_sets)
+    except Exception as exc:  # noqa: BLE001 - skills must never stop the task
+        warn(f"skills not installed: {exc}")
+    if not requested:
+        cleanup_stale_login_link(env, cli, task)
+        return args
     applied: list[str] = []
     missing: list[str] = []
     overridden: set[str] = set()

@@ -273,7 +273,7 @@ mod copy_tests {
             ),
             api::McpServer::new("docs", serde_yaml::from_str("url: https://d").unwrap()),
         ];
-        let doc = br#"{"description":"","vars":{"T":"x"},"mcpServers":["gitea","docs"]}"#;
+        let doc = br#"{"description":"","vars":{"T":"x"},"mcpServers":["gitea","docs"],"skillsets":["ops"]}"#;
         let data = BTreeMap::from([
             ("p.json".to_string(), ByteString(doc.to_vec())),
             ("junk.json".to_string(), ByteString(b"{oops".to_vec())),
@@ -283,6 +283,7 @@ mod copy_tests {
         let p: serde_json::Value = serde_json::from_slice(&out["p.json"].0).unwrap();
         assert_eq!(p["mcp"]["gitea"]["command"], "gitea-mcp");
         assert_eq!(p["mcp"]["docs"]["url"], "https://d");
+        assert_eq!(p["skillsets"], serde_json::json!(["ops"]));
         assert!(p.get("mcpServers").is_none());
         let out = resolve_profiles(Some(&data), &servers, &[], &[]);
         let p: serde_json::Value = serde_json::from_slice(&out["p.json"].0).unwrap();

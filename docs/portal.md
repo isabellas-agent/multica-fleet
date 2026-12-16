@@ -15,7 +15,7 @@ the browser never talks to Kubernetes, and no page needs inline JavaScript or st
 | Usage | `/usage` | user | each subscription's plan limits once (asked by the portal itself, no machine needed), then per machine its own logins and token usage (see below); loaded with a spinner |
 | Machine profiles | `/profiles` | user | read-only list of the admin-managed `MachineProfile`s, validity, "your machines" on each profile with their Multica runtimes (provider + online/offline), example YAML |
 | MCP servers | `/mcp` | user | own streamable-HTTP MCP servers (URL, headers) and a read-only table of the admin-configured ones (users see those available to them, admins all) |
-| Agent profiles | `/agent-profiles` | user | named sets of environment variables (values shown and editable: "List" tab with key/value rows or "Text" tab with one `KEY=value` box) and MCP servers visible to the user's groups (picked in the profile dialog); the list shows a profile's MCP servers and its number of variables |
+| Agent profiles | `/agent-profiles` | user | named sets of environment variables (values shown and editable: "List" tab with key/value rows or "Text" tab with one `KEY=value` box), MCP servers visible to the user's groups and skill sets (picked in the profile dialog); the list shows a profile's MCP servers, skill sets and its number of variables |
 | Skills | `/skills` | user | skill sets (folders) with skills (markdown files) in a tree next to the navigation; split-pane editor (CodeMirror 6 source, rendered preview, Ctrl/Cmd+S saves); upload a markdown file or a folder (a folder of `.md` files, or `<name>/SKILL.md`); agent profiles pick the sets |
 | Subscriptions | `/subscriptions` | user | CLI logins: one subscription = one CLI (harness) + one credential (a token, an API key or the CLI's login file, see below); "Open login terminal" runs a CLI's login command on a running machine |
 | Account | `/account` | user | without a linked Multica user: only the onboarding dialog (no navigation; says where in Multica to create a key); linked: account facts and "Replace Multica key" |
@@ -41,14 +41,15 @@ The portal acts with the user's own key against Multica, and only touches runtim
 
 ## Agent profiles and MCP servers
 
-An agent profile is one entry `<name>.json` = `{description, vars, mcpServers}` in the account's
-Secret `envp-<account>` (fleet-system); the controller copies it to `env-profiles` in
+An agent profile is one entry `<name>.json` = `{description, vars, mcpServers, skillsets}` in the
+account's Secret `envp-<account>` (fleet-system); the controller copies it to `env-profiles` in
 `fleet-<account>`, where every machine mounts it. `mcpServers` only holds *names*: the controller
 resolves them against the `McpServer` resources in `fleet-system` and the account owner's OIDC groups
 (`Account.spec.owner.groups`, refreshed at every login) and writes the full MCP configuration into
 the copy. A server the user may not see, or an invalid one, is dropped there. Users cannot write MCP
 configuration for the admin servers — the profile dialog lists the servers they may use, with the `${VAR}`
-placeholders a profile has to provide.
+placeholders a profile has to provide. `skillsets` also holds *names* of the account's skill sets;
+the profile dialog lists the account's sets with checkboxes.
 
 Users can add their own streamable-HTTP servers (URL + optional headers, no stdio) on the **MCP servers**
 page (`/mcp`, which also lists the admin `McpServer`s read-only). They live in key `user-mcp.map` of the
@@ -84,12 +85,14 @@ limits: 256 KiB per skill, 100 sets, 200 skills per set. The editor is a vendore
 esbuild); the Skills page alone allows inline styles in its CSP because CodeMirror injects them.
 Skills can also be uploaded from the Skills page: a markdown file becomes a skill named after its file (or front matter `name:`), a folder becomes all its `.md` files (`<dir>/SKILL.md` becomes `<dir>`). Limits are the same as in the editor (256 KiB per skill, 200 skills per set, 8 MiB per upload).
 
-An agent's picked sets are stored in its agents map entry (`skillsets`). On the machine,
-`agent-env-profile` copies them at task start from `$AGENT_SKILLS_DIR` (default
-`/etc/multica-agent-runtime/skills`, same layout without the account level; mount the account's
-directory there) into the CLI's project skills directory in the task's workdir as
-`<set>-<skill>/SKILL.md`: claude `.claude/skills`, codex `.agents/skills`, opencode
-`.opencode/skills`, pi `.pi/skills`, omp `.omp/skills`.
+Skill sets are picked on **agent profiles** (`skillsets` in the profile entry, edited in the
+profile dialog), not on the agent itself. An agent gets the union of the sets of its profiles (plus
+any legacy `skillsets` left in its agents map entry), deduplicated so two profiles naming the same
+set install its skills only once. On the machine, `agent-env-profile` copies them at task start
+from `$AGENT_SKILLS_DIR` (default `/etc/multica-agent-runtime/skills`, same layout without the
+account level; mount the account's directory there) into the CLI's project skills directory in the
+task's workdir as `<set>-<skill>/SKILL.md`: claude `.claude/skills`, codex `.agents/skills`,
+opencode `.opencode/skills`, pi `.pi/skills`, omp `.omp/skills`.
 
 ## Subscriptions
 

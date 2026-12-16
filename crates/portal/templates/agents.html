@@ -3,7 +3,7 @@
 {% block page %}agents{% endblock %}
 {% block nav %}{% include "_nav.html" %}{% endblock %}
 
-{% macro agent_form(ag, editing, runtimes, machines, profiles, skillsets, subscriptions, ws, csrf, action, form_id) %}
+{% macro agent_form(ag, editing, runtimes, machines, profiles, subscriptions, ws, csrf, action, form_id) %}
 <form method="post" action="{{ action }}" class="modal-card"{% if !ag.machine.is_empty() %} data-agent-machine="{{ ag.machine }}"{% endif %}>
   <header class="modal-head">
     <h2>{% if editing %}Edit agent <span class="hint">{{ ag.name }}</span>{% else %}New agent{% endif %}</h2>
@@ -33,7 +33,7 @@
       {% if !editing %}<label class="full">Instructions <textarea name="instructions" rows="3"></textarea></label>{% endif %}
     </div>
     <fieldset>
-      <legend>Agent profiles <small class="hint">variables and MCP servers for its tasks (<a href="/agent-profiles">manage</a>)</small></legend>
+      <legend>Agent profiles <small class="hint">variables, MCP servers and skill sets for its tasks (<a href="/agent-profiles">manage</a>)</small></legend>
       {% if profiles.is_empty() %}<p class="hint">No agent profiles yet.</p>{% endif %}
       <div class="choice-list">
       {% for p in profiles %}
@@ -44,18 +44,6 @@
       {% endfor %}
       </div>
       <p class="alert alert-error" data-collisions hidden></p>
-    </fieldset>
-    <fieldset>
-      <legend>Skill sets <small class="hint">skills its CLI can use (<a href="/skills">manage</a>)</small></legend>
-      {% if skillsets.is_empty() %}<p class="hint">No skill sets yet.</p>{% endif %}
-      <div class="choice-list">
-      {% for k in skillsets %}
-        <label class="choice">
-          <input type="checkbox" name="skillset:{{ k }}"{% if ag.uses_skillset(k.as_str()) %} checked{% endif %}>
-          <span class="choice-body"><strong>{{ k }}</strong></span>
-        </label>
-      {% endfor %}
-      </div>
     </fieldset>
   </div>
   <footer class="modal-foot">
@@ -114,7 +102,7 @@
           <button type="submit" class="secondary danger">Delete</button>
         </form>
       </div>
-      <dialog id="agent-edit-{{ ag.id }}" class="modal">{% call agent_form(ag, true, runtimes.as_slice(), self.runtime_machines(), profiles.as_slice(), skillsets.as_slice(), subscriptions.as_slice(), ws.as_str(), user.csrf.as_str(), format!("/agents/{}", ag.id), ag.id.as_str()) %}{% endcall %}</dialog>
+      <dialog id="agent-edit-{{ ag.id }}" class="modal">{% call agent_form(ag, true, runtimes.as_slice(), self.runtime_machines(), profiles.as_slice(), subscriptions.as_slice(), ws.as_str(), user.csrf.as_str(), format!("/agents/{}", ag.id), ag.id.as_str()) %}{% endcall %}</dialog>
       <dialog id="agent-activity-{{ ag.id }}" class="modal modal-wide" data-live="/agents/{{ ag.id }}/stream?ws={{ ws }}">
         <div class="modal-card">
           <header class="modal-head"><h2>{{ ag.name }} <span class="hint">live view</span></h2><button type="button" class="icon-button" data-close-dialog aria-label="Close">×</button></header>
@@ -130,6 +118,6 @@
 </section>
 
 {% if !runtimes.is_empty() %}
-<dialog id="agent-new" class="modal">{% call agent_form(new_agent(), false, runtimes.as_slice(), self.runtime_machines(), profiles.as_slice(), skillsets.as_slice(), subscriptions.as_slice(), ws.as_str(), user.csrf.as_str(), "/agents".to_string(), "new") %}{% endcall %}</dialog>
+<dialog id="agent-new" class="modal">{% call agent_form(new_agent(), false, runtimes.as_slice(), self.runtime_machines(), profiles.as_slice(), subscriptions.as_slice(), ws.as_str(), user.csrf.as_str(), "/agents".to_string(), "new") %}{% endcall %}</dialog>
 {% endif %}
 {% endblock %}

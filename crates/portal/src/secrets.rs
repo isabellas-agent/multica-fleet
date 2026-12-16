@@ -1,14 +1,17 @@
 //! Agent profiles (`/agent-profiles`): named sets of environment variables (tokens, API keys,
-//! settings) and MCP servers, applied to an agent's tasks. An agent picks none, one or several of
-//! them on the Agents page (`AGENT_ENV_PROFILE=a,b` in its custom env); the machine image applies
-//! them per task. They replace the former "Agent environments" and "Tokens & API keys" pages.
+//! settings), MCP servers and skill sets, applied to an agent's tasks. An agent picks none, one or
+//! several of them on the Agents page (`AGENT_ENV_PROFILE=a,b` in its custom env); the machine
+//! image applies them per task. They replace the former "Agent environments" and "Tokens & API
+//! keys" pages.
 //!
 //! Storage: one Secret `envp-<account>` in `fleet-system` (the portal's only Secret namespace), one
-//! key `<profile>.json` per profile: `{"description", "vars", "mcpServers": [names]}`. The
-//! controller copies it into `fleet-<account>` as `env-profiles` and resolves the MCP server names
-//! from the `McpServer` resources the account may use (`api::mcp`). Variables are plain
-//! environment variables: their values are shown and edited like any other setting. MCP servers
-//! cannot be configured here, only picked.
+//! key `<profile>.json` per profile:
+//! `{"description", "vars", "mcpServers": [names], "skillsets": [names]}`. The controller copies it
+//! into `fleet-<account>` as `env-profiles` and resolves the MCP server names from the `McpServer`
+//! resources the account may use (`api::mcp`). Variables are plain environment variables: their
+//! values are shown and edited like any other setting. MCP servers cannot be configured here, only
+//! picked. Skill sets are picked here too; the machine installs their skills into the task's
+//! workdir and keeps two profiles referencing the same set from adding its skills twice.
 
 use std::collections::BTreeMap;
 
@@ -222,8 +225,29 @@ pub fn mcp_of(p: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub fn profile_value(description: &str, vars: &BTreeMap<String, String>, mcp: &[String]) -> Value {
-    json!({"description": description.trim(), "vars": vars, PROFILE_REFS: mcp})
+/// Skill set names of a stored profile.
+pub fn skillsets_of(p: &Value) -> Vec<String> {
+    p["skillsets"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| {
+                    v.as_str()
+                        .filter(|n| crate::skills::valid_name(n))
+                        .map(String::from)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn profile_value(
+    description: &str,
+    vars: &BTreeMap<String, String>,
+    mcp: &[String],
+    skillsets: &[String],
+) -> Value {
+    json!({"description": description.trim(), "vars": vars, PROFILE_REFS: mcp, "skillsets": skillsets})
 }
 
 // ------------------------------------------------------------------ MCP servers
@@ -399,17 +423,23 @@ pub struct ProfileView {
     pub mcp_gone: Vec<String>,
     /// Variables the profile's MCP servers need that it does not set itself.
     pub mcp_needs: Vec<String>,
+    /// Skill sets picked by this profile.
+    pub skillsets: Vec<String>,
 }
 
 impl ProfileView {
     pub fn has_mcp(&self, name: &str) -> bool {
         self.mcp.iter().any(|m| m == name)
     }
+    pub fn has_skillset(&self, name: &str) -> bool {
+        self.skillsets.iter().any(|s| s == name)
+    }
 }
 
 fn view(name: &str, p: &Value, visible: &[McpView]) -> ProfileView {
     let vars = vars_of(p);
     let mcp = mcp_of(p);
+    let skillsets = skillsets_of(p);
     let mut needs: Vec<String> = visible
         .iter()
         .filter(|v| mcp.contains(&v.name))
@@ -430,6 +460,7 @@ fn view(name: &str, p: &Value, visible: &[McpView]) -> ProfileView {
             .collect(),
         mcp,
         mcp_needs: needs,
+        skillsets,
     }
 }
 
@@ -440,6 +471,8 @@ struct ProfilesPage {
     user: Session,
     profiles: Vec<ProfileView>,
     mcp: Vec<McpView>,
+    /// The account's skill sets (names) the profiles may pick.
+    skillsets: Vec<String>,
     /// The form to show again after an error (its dialog opens on load).
     form: ProfileView,
     /// `true`: the failed form edited an existing profile.
@@ -475,6 +508,9 @@ async fn render(
         .filter(|(n, _)| is_profile(n))
         .map(|(n, p)| view(n, p, &mcp))
         .collect();
+    let skillsets = crate::skills::Store::new(&st.0.config.portal_skills_dir, &acc)
+        .map(|s| s.list().into_iter().map(|x| x.name).collect())
+        .unwrap_or_default();
     Ok((
         status,
         page(ProfilesPage {
@@ -482,6 +518,7 @@ async fn render(
             user,
             profiles,
             mcp,
+            skillsets,
             form: shown.form,
             editing: shown.editing,
             error: shown.error,
@@ -547,6 +584,15 @@ async fn profile_save(
     let mut profiles = load_profiles(&st, &acc).await?;
     let mut visible = visible_mcp(&all_mcp(&st).await?, &user.groups);
     visible.extend(user_views(&profiles));
+    let available_skillsets: Vec<String> =
+        crate::skills::Store::new(&st.0.config.portal_skills_dir, &acc)
+            .map(|s| s.list().into_iter().map(|x| x.name).collect())
+            .unwrap_or_default();
+    let chosen_skillsets: Vec<String> = available_skillsets
+        .iter()
+        .filter(|n| f.extra.contains_key(&format!("skillset:{n}")))
+        .cloned()
+        .collect();
     let result = if !valid_name(&name) {
         Err("Name: lowercase letters, digits and -, at most 30.".to_string())
     } else if let Some(bad) = chosen
@@ -573,6 +619,7 @@ async fn profile_save(
                 description: f.description.clone(),
                 vars_text: f.vars.clone(),
                 mcp: chosen,
+                skillsets: chosen_skillsets,
                 ..Default::default()
             };
             let shown = Shown {
@@ -584,7 +631,10 @@ async fn profile_save(
             return render(&st, user, &a, shown).await;
         }
     };
-    profiles.insert(name.clone(), profile_value(&f.description, &vars, &chosen));
+    profiles.insert(
+        name.clone(),
+        profile_value(&f.description, &vars, &chosen, &chosen_skillsets),
+    );
     save_profiles(&st, &acc, &profiles).await?;
     let keys: Vec<_> = vars.keys().cloned().collect();
     st.0.audit
@@ -592,7 +642,12 @@ async fn profile_save(
             &user,
             "agent-profile.save",
             &format!("{acc}/{name}"),
-            format!("vars {} mcp {}", keys.join(","), chosen.join(",")),
+            format!(
+                "vars {} mcp {} skills {}",
+                keys.join(","),
+                chosen.join(","),
+                chosen_skillsets.join(",")
+            ),
         ))
         .await;
     Ok(Redirect::to("/agent-profiles").into_response())
@@ -660,8 +715,14 @@ mod tests {
     #[test]
     fn secret_and_views() {
         let vars = BTreeMap::from([("GH_TOKEN".to_string(), "t".to_string())]);
-        let p = profile_value(" Gitea ", &vars, &["gitea".into(), "gone".into()]);
+        let p = profile_value(
+            " Gitea ",
+            &vars,
+            &["gitea".into(), "gone".into()],
+            &["ops".into()],
+        );
         assert_eq!(p["description"], "Gitea");
+        assert_eq!(skillsets_of(&p), ["ops"]);
         let all = BTreeMap::from([("gitea".to_string(), p)]);
         let s = env_profiles_secret("alice-1", &all);
         assert_eq!(s.metadata.name.as_deref(), Some("envp-alice-1"));

@@ -199,6 +199,17 @@ AGENTS_MAP = "agents.map"
 AGENT_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 
+def clean_skillsets(raw: Any) -> list[str]:
+    """Skill set names from a profile's `skillsets` list, valid and deduplicated in order."""
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    for name in raw:
+        if isinstance(name, str) and SKILL_NAME.match(name) and name not in out:
+            out.append(name)
+    return out
+
+
 def agent_skillsets(agent_id: str, directory: str | None = None) -> list[str]:
     """The skill sets an agent gets (`"skillsets": ["a", "b"]` in its agents.map entry); unknown
     agent, no map or no sets -> []. Names that are not plain names are dropped."""
@@ -303,10 +314,10 @@ def load_declarative(directory: str) -> tuple[dict[str, Any], list[dict[str, str
             if not isinstance(doc, dict):
                 errors.append({"file": base, "error": f"profile {name}: not an object"})
                 continue
-            unknown = sorted(set(doc) - {"description", "vars", "mcp", "mcpServers"})
+            unknown = sorted(set(doc) - {"description", "vars", "mcp", "mcpServers", "skillsets"})
             if unknown:
                 errors.append({"file": base, "error": f"profile {name}: unknown key {', '.join(unknown)} (ignored)"})
-            entry = profiles.setdefault(name, {"description": "", "vars": {}, "mcp": {}, "files": {"vars": {}, "mcp": {}}})
+            entry = profiles.setdefault(name, {"description": "", "vars": {}, "mcp": {}, "skillsets": [], "files": {"vars": {}, "mcp": {}}})
             entry.setdefault("source_files", [])
             if base not in entry["source_files"]:
                 entry["source_files"].append(base)
@@ -324,6 +335,13 @@ def load_declarative(directory: str) -> tuple[dict[str, Any], list[dict[str, str
                     continue
                 entry["vars"][var] = value
                 entry["files"]["vars"][var] = base
+            skillsets = doc.get("skillsets", [])
+            if not isinstance(skillsets, list):
+                errors.append({"file": base, "error": f"profile {name}: skillsets must be a list"})
+            else:
+                for set_name in clean_skillsets(skillsets):
+                    if set_name not in entry["skillsets"]:
+                        entry["skillsets"].append(set_name)
             servers = doc.get("mcp", doc.get("mcpServers", {}))
             try:
                 servers = server_map(servers)
@@ -354,6 +372,7 @@ def merge(ui: dict[str, Any], declarative: dict[str, Any]) -> dict[str, Any]:
             "description": "",
             "vars": {},
             "mcp": {},
+            "skillsets": [],
             "origin": {"vars": {}, "mcp": {}},
             "shadowed": {"vars": [], "mcp": []},
             "ui": mine is not None,
@@ -372,6 +391,10 @@ def merge(ui: dict[str, Any], declarative: dict[str, Any]) -> dict[str, Any]:
                         entry["shadowed"][kind].append(key)
                     entry[kind][key] = value
                     entry["origin"][kind][key] = decl["files"][kind].get(key, "declarative")
+        for source in ([mine] if mine else []) + ([decl] if decl else []):
+            for set_name in clean_skillsets(source.get("skillsets", [])):
+                if set_name not in entry["skillsets"]:
+                    entry["skillsets"].append(set_name)
         entry["description"] = (decl or {}).get("description") or (str(mine.get("description") or "") if mine else "")
         out[name] = entry
     return out

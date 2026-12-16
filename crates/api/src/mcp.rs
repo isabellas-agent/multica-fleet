@@ -288,8 +288,8 @@ pub fn parse_user_map(raw: &Value) -> BTreeMap<String, UserMcp> {
 /// Key of an agent profile listing the MCP servers it uses (by name).
 pub const PROFILE_REFS: &str = "mcpServers";
 
-/// One stored agent profile (`{"description", "vars", "mcpServers": [names]}`) → the document the
-/// machine reads (`{"description", "vars", "mcp": {name: config}}`): servers the account may use
+/// One stored agent profile (`{"description", "vars", "mcpServers": [names], "skillsets": [names]}`)
+/// → the document the machine reads (`{"description", "vars", "mcp": {name: config}, "skillsets": [...]}`): servers the account may use
 /// and that are valid are resolved, unknown or forbidden names are dropped. MCP configuration
 /// written into a profile directly (`mcp`) is ignored: MCP servers come only from `McpServer`s.
 pub fn resolve_profile(
@@ -321,10 +321,17 @@ pub fn resolve_profile(
             mcp.insert(name.to_string(), server_config(&s.spec));
         }
     }
+    let skillsets: Vec<&str> = doc["skillsets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
     json!({
         "description": doc["description"].as_str().unwrap_or_default(),
         "vars": doc["vars"].as_object().cloned().unwrap_or_default(),
         "mcp": mcp,
+        "skillsets": skillsets,
     })
 }
 
@@ -381,10 +388,12 @@ mod tests {
             "description": "D",
             "vars": {"A": "1"},
             "mcpServers": ["gitea", "docs", "broken", "missing"],
+            "skillsets": ["ops", "dev"],
             "mcp": {"own": {"command": "evil"}}
         });
         let out = resolve_profile(&doc, &servers, &BTreeMap::new(), &["dev".into()]);
         assert_eq!(out["vars"], json!({"A": "1"}));
+        assert_eq!(out["skillsets"], json!(["ops", "dev"]));
         let names: Vec<_> = out["mcp"].as_object().unwrap().keys().cloned().collect();
         assert_eq!(names, ["docs", "gitea"]);
         let out = resolve_profile(&doc, &servers, &BTreeMap::new(), &[]);

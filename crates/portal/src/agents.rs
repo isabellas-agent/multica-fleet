@@ -130,6 +130,32 @@ pub fn set_skillsets(stored: &mut BTreeMap<String, Value>, agent: &str, sets: &[
     }
 }
 
+/// Skill sets an agent gets: legacy `skillsets` of its agents map entry plus the skill sets of
+/// its profiles, in order and without duplicates.
+pub fn effective_skillsets(
+    stored: &BTreeMap<String, Value>,
+    agent: &str,
+    profiles: &[String],
+) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut add = |name: String| {
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    };
+    for name in crate::skills::picked_sets(stored, agent) {
+        add(name);
+    }
+    for profile in profiles {
+        if let Some(entry) = stored.get(profile) {
+            for name in crate::secrets::skillsets_of(entry) {
+                add(name);
+            }
+        }
+    }
+    out
+}
+
 /// How an entry of the chain is shown: `subscription max` or the profile name.
 pub fn entry_label(name: &str) -> String {
     match name.strip_prefix(crate::secrets::SUBSCRIPTION_PREFIX) {
@@ -278,7 +304,7 @@ pub struct AgentRow {
     pub profiles: Vec<String>,
     /// Picked profiles that no longer exist.
     pub missing_profiles: Vec<String>,
-    /// Picked skill sets.
+    /// Effective skill sets (from its profiles, plus legacy agent-level picks).
     pub skillsets: Vec<String>,
     pub activity: Activity,
 }
@@ -296,9 +322,6 @@ impl AgentsPage {
 impl AgentRow {
     pub fn uses(&self, profile: &str) -> bool {
         self.profiles.iter().any(|p| p == profile)
-    }
-    pub fn uses_skillset(&self, set: &str) -> bool {
-        self.skillsets.iter().any(|p| p == set)
     }
 }
 
@@ -370,6 +393,10 @@ pub fn profile_options(profiles: &BTreeMap<String, Value>, key: &[u8]) -> Vec<Pr
             if !mcp.is_empty() {
                 parts.push(format!("MCP: {}", mcp.join(", ")));
             }
+            let skillsets = crate::secrets::skillsets_of(p);
+            if !skillsets.is_empty() {
+                parts.push(format!("skills: {}", skillsets.join(", ")));
+            }
             ProfileOption {
                 name: name.clone(),
                 description: p["description"].as_str().unwrap_or_default().into(),
@@ -412,8 +439,6 @@ struct AgentsPage {
     runtimes: Vec<RuntimeRow>,
     agents: Vec<AgentRow>,
     profiles: Vec<ProfileOption>,
-    /// The account's skill sets (names).
-    skillsets: Vec<String>,
     subscriptions: Vec<SubscriptionOption>,
     error: Option<String>,
 }
@@ -638,8 +663,9 @@ async fn list(
             },
         };
         let rt = runtimes.iter().find(|r| r.id == ag.runtime_id);
+        let skillsets = effective_skillsets(&stored, &ag.id, &profiles);
         agents.push(AgentRow {
-            skillsets: crate::skills::picked_sets(&stored, &ag.id),
+            skillsets,
             missing_profiles: profiles
                 .iter()
                 .filter(|p| !stored.contains_key(*p))
@@ -666,7 +692,6 @@ async fn list(
     Ok(page(AgentsPage {
         csrf: Some(user.csrf.clone()),
         profiles: profile_options(&stored, user.csrf.as_bytes()),
-        skillsets: skillset_names(&st, &a),
         subscriptions: subscription_options(&stored, user.csrf.as_bytes(), &statuses),
         user,
         workspaces: workspaces
@@ -771,15 +796,6 @@ struct AgentForm {
 }
 
 impl AgentForm {
-    /// Picked skill sets (checkboxes `skillset:<name>`) that exist.
-    fn picked_skillsets(&self, existing: &[String]) -> Vec<String> {
-        existing
-            .iter()
-            .filter(|n| self.extra.contains_key(&format!("skillset:{n}")))
-            .cloned()
-            .collect()
-    }
-
     /// Picked profiles, in the order of the stored profiles (the form lists them that way).
     fn picked(&self, stored: &BTreeMap<String, Value>) -> Vec<String> {
         stored
@@ -789,13 +805,6 @@ impl AgentForm {
             .cloned()
             .collect()
     }
-}
-
-/// Names of the account's skill sets (none when the storage is unavailable).
-fn skillset_names(st: &AppState, a: &Account) -> Vec<String> {
-    crate::skills::Store::new(&st.0.config.portal_skills_dir, &a.name_any())
-        .map(|s| s.list().into_iter().map(|x| x.name).collect())
-        .unwrap_or_default()
 }
 
 fn csrf_check(user: &Session, token: &str) -> Result<(), AppError> {
@@ -952,11 +961,6 @@ async fn create(
                 return Ok(back(&f.ws, Some(&multica_err(&server, e).1)));
             }
             set_assignment(&mut stored, &ag.id, f.subscription.trim(), &picked);
-            set_skillsets(
-                &mut stored,
-                &ag.id,
-                &f.picked_skillsets(&skillset_names(&st, &a)),
-            );
             crate::secrets::save_profiles(&st, &acc, &stored).await?;
             drop(guard);
             st.0.audit
@@ -1021,11 +1025,6 @@ async fn update(
         return Ok(back(&f.ws, Some(&multica_err(&server, e).1)));
     }
     set_assignment(&mut stored, &id, f.subscription.trim(), &profiles);
-    set_skillsets(
-        &mut stored,
-        &id,
-        &f.picked_skillsets(&skillset_names(&st, &a)),
-    );
     crate::secrets::save_profiles(&st, &acc, &stored).await?;
     drop(guard);
     // an AGENT_ENV_PROFILE of the old scheme would win over the map on the machine
@@ -1549,6 +1548,19 @@ mod tests {
         assert_eq!(crate::skills::picked_sets(&st, "ag-1"), ["ops"], "kept");
         set_skillsets(&mut st, "ag-1", &[]);
         assert!(!st.contains_key(crate::secrets::AGENTS_ENTRY));
+        // skill sets come from the agent's profiles, merged without duplicates
+        st.insert(
+            "p1".into(),
+            json!({"vars": {}, "skillsets": ["ops", "dev"]}),
+        );
+        st.insert(
+            "p2".into(),
+            json!({"vars": {}, "skillsets": ["dev", "web"]}),
+        );
+        assert_eq!(
+            effective_skillsets(&st, "ag-2", &["p1".into(), "p2".into()]),
+            ["ops", "dev", "web"]
+        );
         // profiles and subscriptions are offered separately
         assert_eq!(profile_options(&stored, b"k").len(), 2);
         let subs = subscription_options(&stored, b"k", &BTreeMap::new());
