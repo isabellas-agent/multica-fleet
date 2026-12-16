@@ -353,6 +353,45 @@
       show(location.hash.slice(1), false);
     });
   }
+  // The "New subscription" dialog keeps a draft (name, CLI, description, credential option; never a
+  // secret) in localStorage, so the login terminal opened in another tab can send the user back to the
+  // half-filled dialog: /subscriptions?resume=1.
+  function initSubscriptionDraft() {
+    var dlg = document.getElementById('sub-new');
+    var form = dlg && dlg.querySelector('form');
+    if (!form) return;
+    var KEY = 'fleet.subscriptionDraft';
+    function field(n) { return form.elements[n]; }
+    function save() {
+      var cli = field('harness') && field('harness').value;
+      var m = cli && form.querySelector('input[name=method_' + cli + ']:checked');
+      try {
+        localStorage.setItem(KEY, JSON.stringify({
+          name: field('name').value, harness: cli, description: field('description').value, method: m ? m.value : ''
+        }));
+      } catch (e) {}
+    }
+    function clear() { try { localStorage.removeItem(KEY); } catch (e) {} }
+    form.addEventListener('input', save);
+    form.addEventListener('change', save);
+    form.addEventListener('submit', clear);
+    dlg.querySelectorAll('[data-close-dialog]').forEach(function (b) { b.addEventListener('click', clear); });
+    if (!/[?&]resume=1/.test(location.search) || dlg.hasAttribute('data-open-on-load')) return;
+    var d;
+    try { d = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { d = null; }
+    if (!d) return;
+    field('name').value = d.name || '';
+    field('description').value = d.description || '';
+    var sel = field('harness');
+    if (sel && d.harness) { sel.value = d.harness; showCredential(sel); }
+    if (d.method) {
+      var r = form.querySelector('input[name=method_' + d.harness + '][value="' + d.method + '"]');
+      if (r) { r.checked = true; showCredOption(r.closest('[data-cred-for]')); }
+    }
+    openDialog('sub-new');
+    var tok = form.querySelector('[data-cred-option]:not([hidden]) input[type=password]');
+    if (tok) tok.focus();
+  }
   function initSubscriptionForms() {
     document.querySelectorAll('select[data-harness-select]').forEach(function (s) {
       if (s.closest('dialog') && !s.closest('dialog').open) {
@@ -530,6 +569,7 @@
     document.querySelectorAll('[data-kv]').forEach(kvInit);
     initSubscriptionForms();
     initTabs();
+    initSubscriptionDraft();
     document.querySelectorAll('select[data-machine-select]').forEach(function (m) {
       // start on the machine of the preselected runtime
       var rt = m.closest('form').querySelector('select[name=runtime_id]');

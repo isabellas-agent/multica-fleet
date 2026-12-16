@@ -9,7 +9,7 @@ the browser never talks to Kubernetes, and no page needs inline JavaScript or st
 | Page | Path | Who | What |
 |---|---|---|---|
 | Machines | `/` | user | list with live phase (SSE), create/edit (one name field — also the runtime name in Multica — + machine profile), pause/resume, delete, kept volumes |
-| Machine detail | `/machines/{name}` | user | state, "Running now" (the machine's active tasks), Multica runtimes, disk meters, machine profile facts, file upload; "Open shell" is a button in the header next to Edit/Pause/Delete (only if shells are enabled for the user; CLI logins are on Subscriptions) |
+| Machine detail | `/machines/{name}` | user | header with actions, then tabs: Overview (key-value summary + "Running now"), Runtimes (Multica), Storage & files (disk meters, file upload); "Open shell" is a button in the header next to Edit/Pause/Delete (only if shells are enabled for the user; CLI logins are on Subscriptions) |
 | Terminal | `/machines/{name}/terminal` | user (shell: per account/admin setting; login: allow-list, opened from Subscriptions) | xterm.js over a WebSocket proxied to `fleet-agent` |
 | Agents | `/agents` | user | list of agents with what each is doing right now; create/edit in a dialog (machine, then the CLI of that machine — both only at creation —, subscription of that CLI, model, agent profiles with live collision check); the agent's Multica description is generated and points back to its page here; activity dialog (current task + its latest steps) |
 | Usage | `/usage` | user | each subscription's plan limits once (asked by the portal itself, no machine needed), then per machine its own logins and token usage (see below); loaded with a spinner |

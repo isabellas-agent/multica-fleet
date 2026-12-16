@@ -302,7 +302,7 @@ async fn machine_page_and_upload_use_the_derived_token() {
     let a = || app_a(&k.uri(), Some(agent.uri()));
     let (st, _, body) = call(a(), get("/machines/web", &s)).await;
     assert_eq!(st, StatusCode::OK, "{body}");
-    assert!(body.contains(r#"<div class="value">3</div>"#), "{body}");
+    assert!(body.contains("<dt>Tasks running</dt><dd>3</dd>"), "{body}");
     // no raw daemon health document any more
     assert!(!body.contains("0.15.0") && !body.contains("Daemon health"));
     assert!(

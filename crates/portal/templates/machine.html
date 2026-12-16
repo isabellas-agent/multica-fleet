@@ -21,21 +21,34 @@
 {% if let Some(p) = row.problem %}<div class="alert alert-error" role="alert"><p>{{ p }}</p></div>{% endif %}
 {% if !row.pending.is_empty() %}<div class="alert alert-info" role="status"><p>Pending changes ({{ row.pending.join(", ") }}) are applied as soon as no task runs.</p></div>{% endif %}
 
-<div class="stats">
-  <div class="card stat"><div class="label">Daemon</div><div class="value">
-    {% match status %}{% when Ok with (s) %}{% if s.daemon_reachable %}<span class="state state-ok">online</span>{% else %}<span class="state state-failed">not reachable</span>{% endif %}{% when Err with (_e) %}<span class="state state-idle">{% if online %}unknown{% else %}stopped{% endif %}</span>{% endmatch %}
-  </div></div>
-  <div class="card stat"><div class="label">Tasks running</div><div class="value">{% match status %}{% when Ok with (s) %}{% if let Some(n) = s.active_task_count %}{{ n }}{% else %}–{% endif %}{% when Err with (_e) %}–{% endmatch %}</div></div>
-  <div class="card stat"><div class="label">CPU · memory</div><div class="value">{{ row.resources }}</div></div>
-  <div class="card stat"><div class="label">Runtimes</div><div class="value">{{ runtimes.len() }}</div></div>
-</div>
+<nav class="tabs" data-tabs role="tablist">
+  <button type="button" role="tab" data-tab="overview">Overview</button>
+  <button type="button" role="tab" data-tab="runtimes">Runtimes<span class="count">{{ runtimes.len() }}</span></button>
+  <button type="button" role="tab" data-tab="storage">Storage &amp; files</button>
+</nav>
+
+<div data-tab-panel="overview">
+<section class="card">
+  <div class="card-header"><h2>Machine</h2></div>
+  <div class="card-body">
+    <dl class="kv">
+      <dt>Daemon</dt><dd>{% match status %}{% when Ok with (s) %}{% if s.daemon_reachable %}<span class="state state-ok">online</span>{% else %}<span class="state state-failed">not reachable</span>{% endif %}{% when Err with (_e) %}<span class="state state-idle">{% if online %}unknown{% else %}stopped{% endif %}</span>{% endmatch %}</dd>
+      <dt>Tasks running</dt><dd>{% match status %}{% when Ok with (s) %}{% if let Some(n) = s.active_task_count %}{{ n }}{% else %}–{% endif %}{% when Err with (_e) %}–{% endmatch %}</dd>
+      <dt>CPU · memory</dt><dd>{{ row.resources }}</dd>
+      {% if let Some(p) = profile %}<dt>Profile</dt><dd><strong>{{ p.name }}</strong>{% if !p.description.is_empty() %} <span class="hint">{{ p.description }}</span>{% endif %}<small class="cell-sub">{{ p.summary }}</small></dd>{% else %}<dt>Profile</dt><dd class="error">{{ row.profile }} (missing)</dd>{% endif %}
+      <dt>Image</dt><dd>{% if image.is_empty() %}–{% else %}<code class="wrap">{{ image }}</code>{% endif %}</dd>
+      <dt>Node</dt><dd>{% if row.node.is_empty() %}–{% else %}<code>{{ row.node }}</code>{% endif %}</dd>
+    </dl>
+  </div>
+</section>
 
 <section class="card">
   <div class="card-header"><div><h2>Running now</h2><p class="hint">Agent CLIs on this machine, refreshed every 5 seconds. Follow a run in detail on the <a href="/agents">Agents</a> page.</p></div></div>
   <div class="card-body" hx-get="/machines/{{ row.name }}/running" hx-trigger="load, every 5s" hx-swap="innerHTML" data-poll><p class="loading"><span class="spinner" aria-hidden="true"></span> Loading…</p></div>
 </section>
+</div>
 
-<div class="grid-2">
+<div data-tab-panel="runtimes">
   <section class="card">
     <div class="card-header"><h2>Runtimes</h2><span class="hint">registered in Multica</span></div>
     {% if runtimes.is_empty() %}<div class="card-body"><p class="hint">None yet; they appear once the daemon is online.</p></div>{% else %}
@@ -50,6 +63,9 @@
     {% if let Some(n) = runtimes_note %}<div class="card-body"><p class="hint">{{ n }}</p></div>{% endif %}
   </section>
 
+</div>
+
+<div data-tab-panel="storage">
   <section class="card">
     <div class="card-header"><h2>Disk</h2></div>
     {% match disk %}
@@ -63,17 +79,6 @@
     </div>
     {% when Err with (e) %}<div class="card-body"><p class="hint">{{ e }}</p></div>
     {% endmatch %}
-  </section>
-
-  <section class="card">
-    <div class="card-header"><h2>Machine</h2></div>
-    <div class="card-body">
-      <dl class="kv">
-        {% if let Some(p) = profile %}<dt>Profile</dt><dd><strong>{{ p.name }}</strong>{% if !p.description.is_empty() %} <span class="hint">{{ p.description }}</span>{% endif %}<small class="cell-sub">{{ p.summary }}</small></dd>{% else %}<dt>Profile</dt><dd class="error">{{ row.profile }} (missing)</dd>{% endif %}
-        <dt>Image</dt><dd>{% if image.is_empty() %}–{% else %}<code class="wrap">{{ image }}</code>{% endif %}</dd>
-        <dt>Node</dt><dd>{% if row.node.is_empty() %}–{% else %}<code>{{ row.node }}</code>{% endif %}</dd>
-      </dl>
-    </div>
   </section>
 
   <section class="card">

@@ -11,7 +11,8 @@
   </div>
   <span class="badge ok" id="terminal-state">connected</span>
 </div>
-{% if label == "claude" %}<div class="alert alert-info"><p>This prints a long-lived token and stores nothing. Copy the <code>sk-ant-oat01-…</code> value, then go back to <a href="/subscriptions">Subscriptions</a> and paste it into the Claude token field of the subscription.</p></div>{% endif %}
+{% if label == "claude" %}<div class="alert alert-info" id="token-help"><p>This prints a long-lived token and stores nothing. When it appears, a <strong>Copy token</strong> button shows up here (the token is only read in this browser tab, never sent to the portal). Then go back to the subscription dialog and paste it.</p>
+  <div class="actions" id="token-actions" hidden><button type="button" id="copy-token">Copy token</button><a class="button secondary" href="/subscriptions?resume=1">Back to the subscription</a></div></div>{% endif %}
 <link rel="stylesheet" href="/static/xterm.css">
 <div id="terminal" data-ws="{{ ws_path }}"></div>
 <script src="/static/xterm.js" defer></script>
