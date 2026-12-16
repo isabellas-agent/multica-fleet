@@ -293,6 +293,20 @@ mod copy_tests {
         data.insert(api::AGENTS_MAP_KEY.into(), ByteString(map.clone()));
         let out = resolve_profiles(Some(&data), &servers, &[], &[]);
         assert_eq!(out[api::AGENTS_MAP_KEY].0, map);
+        // user servers are resolved by name and the map itself is not handed on
+        let doc = br#"{"vars":{},"mcpServers":["user-wiki","user-gone"]}"#;
+        let data = BTreeMap::from([
+            ("p.json".to_string(), ByteString(doc.to_vec())),
+            (
+                api::mcp::USER_MCP_KEY.to_string(),
+                ByteString(br#"{"wiki":{"url":"https://w/mcp","headers":{"X-Key":"k"}}}"#.to_vec()),
+            ),
+        ]);
+        let out = resolve_profiles(Some(&data), &servers, &[], &[]);
+        assert_eq!(out.len(), 1);
+        let p: serde_json::Value = serde_json::from_slice(&out["p.json"].0).unwrap();
+        assert_eq!(p["mcp"]["user-wiki"]["headers"]["X-Key"], "k");
+        assert!(p["mcp"].get("user-gone").is_none());
     }
 }
 
@@ -394,10 +408,18 @@ pub fn resolve_profiles(
     pi_providers: &[api::PiSharedProvider],
     groups: &[String],
 ) -> BTreeMap<String, ByteString> {
+    let user_servers = data
+        .and_then(|d| d.get(api::mcp::USER_MCP_KEY))
+        .and_then(|v| serde_json::from_slice(&v.0).ok())
+        .map(|raw| api::mcp::parse_user_map(&raw))
+        .unwrap_or_default();
     let mut out: BTreeMap<String, ByteString> = data
         .into_iter()
         .flatten()
         .filter_map(|(k, v)| {
+            if k == api::mcp::USER_MCP_KEY {
+                return None; // consumed above, not for the machine
+            }
             if k == api::AGENTS_MAP_KEY {
                 return Some((k.clone(), v.clone())); // copied as is
             }
@@ -405,7 +427,7 @@ pub fn resolve_profiles(
                 return None; // always replaced by the resolved catalog below
             }
             let doc: serde_json::Value = serde_json::from_slice(&v.0).ok()?;
-            let out = api::mcp::resolve_profile(&doc, servers, groups);
+            let out = api::mcp::resolve_profile(&doc, servers, &user_servers, groups);
             Some((k.clone(), ByteString(out.to_string().into_bytes())))
         })
         .collect();

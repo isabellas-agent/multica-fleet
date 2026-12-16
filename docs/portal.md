@@ -14,6 +14,7 @@ the browser never talks to Kubernetes, and no page needs inline JavaScript or st
 | Agents | `/agents` | user | list of agents with what each is doing right now; create/edit in a dialog (machine, then the CLI of that machine — both only at creation —, subscription of that CLI, model, agent profiles with live collision check); the agent's Multica description is generated and points back to its page here; activity dialog (current task + its latest steps) |
 | Usage | `/usage` | user | each subscription's plan limits once (asked by the portal itself, no machine needed), then per machine its own logins and token usage (see below); loaded with a spinner |
 | Machine profiles | `/profiles` | user | read-only list of the admin-managed `MachineProfile`s, validity, "your machines" on each profile with their Multica runtimes (provider + online/offline), example YAML |
+| MCP servers | `/mcp` | user | own streamable-HTTP MCP servers (URL, headers) and a read-only table of the admin-configured ones (users see those available to them, admins all) |
 | Agent profiles | `/agent-profiles` | user | named sets of environment variables (values shown and editable: "List" tab with key/value rows or "Text" tab with one `KEY=value` box) and MCP servers visible to the user's groups (picked in the profile dialog); the list shows a profile's MCP servers and its number of variables |
 | Subscriptions | `/subscriptions` | user | CLI logins: one subscription = one CLI (harness) + one credential (a token, an API key or the CLI's login file, see below); "Open login terminal" runs a CLI's login command on a running machine |
 | Account | `/account` | user | without a linked Multica user: only the onboarding dialog (no navigation; says where in Multica to create a key); linked: account facts and "Replace Multica key" |
@@ -45,8 +46,14 @@ Secret `envp-<account>` (fleet-system); the controller copies it to `env-profile
 resolves them against the `McpServer` resources in `fleet-system` and the account owner's OIDC groups
 (`Account.spec.owner.groups`, refreshed at every login) and writes the full MCP configuration into
 the copy. A server the user may not see, or an invalid one, is dropped there. Users cannot write MCP
-configuration in the web UI — the profile dialog only lists the servers they may use, with the `${VAR}`
+configuration for the admin servers — the profile dialog lists the servers they may use, with the `${VAR}`
 placeholders a profile has to provide.
+
+Users can add their own streamable-HTTP servers (URL + optional headers, no stdio) on the **MCP servers**
+page (`/mcp`, which also lists the admin `McpServer`s read-only). They live in key `user-mcp.map` of the
+same Secret (`{"<name>": {"url", "headers"}}`) and are picked in profiles as `user-<name>`; names starting
+with `user-` are only ever resolved from that map, so they cannot collide with admin servers. The
+controller resolves them like the others and does not hand the map to the machine.
 
 Which agent uses which subscription and profiles is stored by the portal in the **agents map**: key
 `agents.map` of the same Secret, `{"<Multica agent id>": {"subscription": "max", "profiles": ["a",

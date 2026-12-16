@@ -17,6 +17,7 @@ pub mod session;
 pub mod subscriptions;
 pub mod terminal;
 pub mod usage;
+pub mod user_mcp;
 
 use std::sync::Arc;
 
@@ -122,6 +123,7 @@ pub fn router(portal: Portal) -> Router {
         .merge(secrets::routes())
         .merge(subscriptions::routes())
         .merge(profiles::routes())
+        .merge(user_mcp::routes())
         .merge(agents::routes())
         .merge(admin::routes())
         .merge(audit::routes())

@@ -158,6 +158,8 @@ pub fn env_profiles_secret(account: &str, profiles: &BTreeMap<String, Value>) ->
                 .map(|(n, p)| {
                     let key = if n == AGENTS_ENTRY {
                         api::AGENTS_MAP_KEY.to_string()
+                    } else if n == USER_MCP_ENTRY {
+                        api::mcp::USER_MCP_KEY.to_string()
                     } else {
                         format!("{n}.json")
                     };
@@ -186,6 +188,8 @@ pub fn profiles_of(s: Option<&Secret>) -> BTreeMap<String, Value> {
         .filter_map(|(k, v)| {
             let name = if k == api::AGENTS_MAP_KEY {
                 AGENTS_ENTRY.to_string()
+            } else if k == api::mcp::USER_MCP_KEY {
+                USER_MCP_ENTRY.to_string()
             } else {
                 k.strip_suffix(".json")?.to_string()
             };
@@ -250,6 +254,29 @@ pub fn mcp_view(s: &McpServer) -> McpView {
     }
 }
 
+/// The account's own MCP servers (`@mcp` entry of the stored profiles), by short name.
+pub fn user_servers(stored: &BTreeMap<String, Value>) -> BTreeMap<String, api::mcp::UserMcp> {
+    stored
+        .get(USER_MCP_ENTRY)
+        .map(api::mcp::parse_user_map)
+        .unwrap_or_default()
+}
+
+/// The account's own servers as profile forms offer them, named `user-<name>`.
+pub fn user_views(stored: &BTreeMap<String, Value>) -> Vec<McpView> {
+    user_servers(stored)
+        .into_iter()
+        .map(|(n, m)| McpView {
+            name: api::mcp::user_name(&n),
+            description: "your own server".into(),
+            kind: "http".into(),
+            needs: api::mcp::user_placeholders(&m),
+            groups: vec![],
+            valid: Ok(()),
+        })
+        .collect()
+}
+
 /// All `McpServer`s in `fleet-system` (sorted).
 pub async fn all_mcp(st: &AppState) -> Result<Vec<McpServer>, AppError> {
     let mut items = Api::<McpServer>::namespaced(st.0.kube.clone(), SYSTEM_NAMESPACE)
@@ -288,7 +315,7 @@ pub(crate) fn ssa() -> PatchParams {
     PatchParams::apply(MANAGER).force()
 }
 
-fn csrf_check(user: &Session, token: &str) -> Result<(), AppError> {
+pub(crate) fn csrf_check(user: &Session, token: &str) -> Result<(), AppError> {
     if user.csrf_ok(token) {
         Ok(())
     } else {
@@ -302,8 +329,12 @@ pub const SUBSCRIPTION_PREFIX: &str = "sub_";
 
 /// `true` for a stored agent profile, `false` for a subscription entry.
 pub fn is_profile(name: &str) -> bool {
-    !name.starts_with(SUBSCRIPTION_PREFIX) && name != AGENTS_ENTRY
+    !name.starts_with(SUBSCRIPTION_PREFIX) && name != AGENTS_ENTRY && name != USER_MCP_ENTRY
 }
+
+/// The entry under which [`load_profiles`] returns the account's own MCP servers
+/// (`api::mcp::USER_MCP_KEY`, see `crate::user_mcp`). Not a valid profile or subscription name.
+pub const USER_MCP_ENTRY: &str = "@mcp";
 
 /// The entry under which [`load_profiles`] returns the agents map (`api::AGENTS_MAP_KEY`): which
 /// subscription and profiles each agent uses. Not a valid profile or subscription name.
@@ -436,9 +467,10 @@ async fn render(
         StatusCode::OK
     };
     let acc = a.name_any();
-    let mcp = visible_mcp(&all_mcp(st).await?, &user.groups);
-    let profiles = load_profiles(st, &acc)
-        .await?
+    let stored = load_profiles(st, &acc).await?;
+    let mut mcp = visible_mcp(&all_mcp(st).await?, &user.groups);
+    mcp.extend(user_views(&stored));
+    let profiles = stored
         .iter()
         .filter(|(n, _)| is_profile(n))
         .map(|(n, p)| view(n, p, &mcp))
@@ -513,7 +545,8 @@ async fn profile_save(
         .collect();
     let _guard = lock_profiles_write().await;
     let mut profiles = load_profiles(&st, &acc).await?;
-    let visible = visible_mcp(&all_mcp(&st).await?, &user.groups);
+    let mut visible = visible_mcp(&all_mcp(&st).await?, &user.groups);
+    visible.extend(user_views(&profiles));
     let result = if !valid_name(&name) {
         Err("Name: lowercase letters, digits and -, at most 30.".to_string())
     } else if let Some(bad) = chosen
