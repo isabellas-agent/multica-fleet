@@ -496,8 +496,14 @@ button.secondary.busy::after { border-color: color-mix(in srgb, var(--text) 25%,
 ul.plain { list-style: none; margin: 0; padding: 0; display: grid; gap: .35rem; }
 
 /* Skills page: tree + split-pane markdown editor */
-.skills { display: grid; grid-template-columns: 17rem minmax(0, 1fr); gap: 1rem; align-items: start; }
-.skills-tree { padding: 0; display: flex; flex-direction: column; position: sticky; top: 1rem; max-height: calc(100vh - 2rem); overflow: hidden; }
+.skills { display: grid; grid-template-columns: var(--tree-w, 17rem) 0 minmax(0, 1fr); gap: 0; align-items: stretch; height: calc(100vh - 12rem); min-height: 28rem; position: relative; }
+.skills-resizer { position: relative; z-index: 2; cursor: col-resize; touch-action: none; }
+.skills-resizer::before { content: ""; position: absolute; top: 0; bottom: 0; left: -3px; width: 6px; }
+.skills-resizer:hover::before, .skills-resizer.dragging::before { background: var(--accent); opacity: .6; }
+.skills-tree { border-top-right-radius: 0; border-bottom-right-radius: 0; border-right: 0; }
+.skills-main { border-top-left-radius: 0; border-bottom-left-radius: 0; }
+body.resizing { cursor: col-resize; user-select: none; }
+.skills-tree { padding: 0; display: flex; flex-direction: column; overflow: hidden; min-height: 0; }
 .tree-head { display: flex; align-items: center; justify-content: space-between; padding: .55rem .6rem .55rem .85rem; border-bottom: 1px solid var(--border); background: var(--surface-2); }
 .tree-title { font-size: .7rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
 .tree-tools { display: flex; gap: .15rem; }
@@ -529,9 +535,9 @@ ul.plain { list-style: none; margin: 0; padding: 0; display: grid; gap: .35rem; 
 .tree-input-row input { width: 100%; padding: .25rem .45rem; font-size: .88rem; border-radius: 5px; }
 .tree-input-row.top { margin-left: .75rem; }
 .skills-empty { padding: .75rem 1rem; margin: 0; }
-.skills-main { padding: 0; overflow: hidden; min-height: 70vh; }
+.skills-main { padding: 0; overflow: hidden; min-height: 0; }
 .skills-empty-main { padding: 3rem 2rem; text-align: center; }
-.skills-editor { display: flex; flex-direction: column; height: calc(100vh - 12rem); min-height: 28rem; }
+.skills-editor { display: flex; flex-direction: column; height: 100%; }
 .skills-bar { display: flex; align-items: center; gap: .75rem; padding: .6rem .9rem; border-bottom: 1px solid var(--border); }
 .skills-bar-actions { margin-left: auto; display: flex; gap: .5rem; }
 .skills-panes { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; }
@@ -548,4 +554,4 @@ ul.plain { list-style: none; margin: 0; padding: 0; display: grid; gap: .35rem; 
 .markdown pre code { background: none; border: 0; padding: 0; }
 .markdown blockquote { margin: .6em 0; padding-left: 1rem; border-left: 3px solid var(--border); color: var(--muted); }
 .markdown table { border-collapse: collapse; } .markdown th, .markdown td { border: 1px solid var(--border); padding: .25rem .6rem; }
-@media (max-width: 1100px) { .skills { grid-template-columns: 1fr; } .skills-tree { position: static; max-height: 24rem; } .skills-panes { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; } }
+@media (max-width: 1100px) { .skills { grid-template-columns: 1fr; height: auto; } .skills-resizer { display: none; } .skills-tree { max-height: 24rem; border-right: 1px solid var(--border); border-radius: var(--radius); } .skills-main { border-radius: var(--radius); min-height: 70vh; } .skills-panes { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; } }

@@ -3,6 +3,37 @@
 (function () {
   var root = document.querySelector('[data-skills]');
   if (!root) return;
+  // draggable divider between explorer and editor (like VS Code); width is remembered
+  (function () {
+    var bar = root.querySelector('[data-skills-resizer]');
+    if (!bar) return;
+    var KEY = 'skills-tree-width', MIN = 180;
+    function apply(w) {
+      w = Math.max(MIN, Math.min(w, root.clientWidth - 320));
+      root.style.setProperty('--tree-w', w + 'px');
+      return w;
+    }
+    try { var saved = parseInt(localStorage.getItem(KEY), 10); if (saved) apply(saved); } catch (e) {}
+    function store(w) { try { localStorage.setItem(KEY, String(Math.round(w))); } catch (e) {} }
+    bar.addEventListener('pointerdown', function (ev) {
+      ev.preventDefault();
+      bar.setPointerCapture(ev.pointerId);
+      bar.classList.add('dragging'); document.body.classList.add('resizing');
+      var left = root.getBoundingClientRect().left;
+      function move(e) { apply(e.clientX - left); }
+      function up(e) {
+        bar.classList.remove('dragging'); document.body.classList.remove('resizing');
+        bar.removeEventListener('pointermove', move); bar.removeEventListener('pointerup', up);
+        store(apply(e.clientX - left));
+      }
+      bar.addEventListener('pointermove', move); bar.addEventListener('pointerup', up);
+    });
+    bar.addEventListener('keydown', function (ev) {
+      if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
+      var cur = root.querySelector('.skills-tree').getBoundingClientRect().width;
+      store(apply(cur + (ev.key === 'ArrowRight' ? 16 : -16)));
+    });
+  })();
   var set = root.dataset.set, skill = root.dataset.skill, csrf = root.dataset.csrf;
   if (!set || !skill) return;
   var status = root.querySelector('[data-skills-status]');
