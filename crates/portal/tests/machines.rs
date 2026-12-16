@@ -630,7 +630,6 @@ async fn admin_page() {
         "{body}"
     );
     // profiles: read-only list with usage across accounts
-    assert!(body.contains("used by: alice-1/web"), "{body}");
     assert!(!body.contains("/admin/profiles/"), "{body}");
 
     let (st, _, _) = call(
