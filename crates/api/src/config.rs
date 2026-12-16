@@ -31,6 +31,8 @@ pub struct Config {
     pub portal_session_ttl: Duration,
     /// Directory for the audit log (daily JSONL files); unset = log output only.
     pub portal_audit_dir: Option<String>,
+    /// Directory with the users' skill sets (`<dir>/<account>/<set>/<skill>.md`); a mounted volume.
+    pub portal_skills_dir: String,
     /// Endpoints the portal asks for subscription plan limits (`off` disables one).
     pub portal_claude_limits_url: String,
     pub portal_opencode_go_url: String,
@@ -158,6 +160,7 @@ impl Config {
             portal_session_key_file: r.opt("FLEET_PORTAL_SESSION_KEY_FILE"),
             portal_session_ttl: r.duration("FLEET_PORTAL_SESSION_TTL", "8h")?,
             portal_audit_dir: r.opt("FLEET_PORTAL_AUDIT_DIR"),
+            portal_skills_dir: r.string("FLEET_PORTAL_SKILLS_DIR", "/var/lib/multica-fleet/skills"),
             portal_claude_limits_url: r.string(
                 "FLEET_PORTAL_CLAUDE_LIMITS_URL",
                 "https://api.anthropic.com/api/oauth/usage",

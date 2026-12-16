@@ -3,7 +3,7 @@
 {% block page %}agents{% endblock %}
 {% block nav %}{% include "_nav.html" %}{% endblock %}
 
-{% macro agent_form(ag, editing, runtimes, machines, profiles, subscriptions, ws, csrf, action, form_id) %}
+{% macro agent_form(ag, editing, runtimes, machines, profiles, skillsets, subscriptions, ws, csrf, action, form_id) %}
 <form method="post" action="{{ action }}" class="modal-card"{% if !ag.machine.is_empty() %} data-agent-machine="{{ ag.machine }}"{% endif %}>
   <header class="modal-head">
     <h2>{% if editing %}Edit agent <span class="hint">{{ ag.name }}</span>{% else %}New agent{% endif %}</h2>
@@ -44,6 +44,18 @@
       {% endfor %}
       </div>
       <p class="alert alert-error" data-collisions hidden></p>
+    </fieldset>
+    <fieldset>
+      <legend>Skill sets <small class="hint">skills its CLI can use (<a href="/skills">manage</a>)</small></legend>
+      {% if skillsets.is_empty() %}<p class="hint">No skill sets yet.</p>{% endif %}
+      <div class="choice-list">
+      {% for k in skillsets %}
+        <label class="choice">
+          <input type="checkbox" name="skillset:{{ k }}"{% if ag.uses_skillset(k.as_str()) %} checked{% endif %}>
+          <span class="choice-body"><strong>{{ k }}</strong></span>
+        </label>
+      {% endfor %}
+      </div>
     </fieldset>
   </div>
   <footer class="modal-foot">
@@ -90,6 +102,7 @@
           <span class="meta">on <a href="/machines/{{ ag.machine }}">{{ ag.machine }}</a></span>
           {% if !ag.subscription.is_empty() %}{% if ag.subscription_missing %}<span class="tag tag-missing" title="subscription does not exist">{{ ag.subscription }}?</span>{% else %}<span class="tag tag-sub" title="subscription">★ {{ ag.subscription }}</span>{% endif %}{% endif %}
           {% for p in ag.profiles %}<span class="tag tag-profile">{{ p }}</span>{% endfor %}
+          {% for k in ag.skillsets %}<span class="tag" title="skill set">✦ {{ k }}</span>{% endfor %}
           {% for p in ag.missing_profiles %}<span class="tag tag-missing" title="profile does not exist">{{ p }}?</span>{% endfor %}
         </div>
       </div>
@@ -97,7 +110,7 @@
         <button type="button" class="secondary" data-open-dialog="agent-activity-{{ ag.id }}">Activity</button>
         <button type="button" class="secondary" data-open-dialog="agent-edit-{{ ag.id }}">Edit</button>
       </div>
-      <dialog id="agent-edit-{{ ag.id }}" class="modal">{% call agent_form(ag, true, runtimes.as_slice(), self.runtime_machines(), profiles.as_slice(), subscriptions.as_slice(), ws.as_str(), user.csrf.as_str(), format!("/agents/{}", ag.id), ag.id.as_str()) %}{% endcall %}</dialog>
+      <dialog id="agent-edit-{{ ag.id }}" class="modal">{% call agent_form(ag, true, runtimes.as_slice(), self.runtime_machines(), profiles.as_slice(), skillsets.as_slice(), subscriptions.as_slice(), ws.as_str(), user.csrf.as_str(), format!("/agents/{}", ag.id), ag.id.as_str()) %}{% endcall %}</dialog>
       <dialog id="agent-activity-{{ ag.id }}" class="modal modal-wide" data-load="/agents/{{ ag.id }}/activity?ws={{ ws }}">
         <div class="modal-card">
           <header class="modal-head"><h2>{{ ag.name }} <span class="hint">activity</span></h2><button type="button" class="icon-button" data-close-dialog aria-label="Close">×</button></header>
@@ -112,6 +125,6 @@
 </section>
 
 {% if !runtimes.is_empty() %}
-<dialog id="agent-new" class="modal">{% call agent_form(new_agent(), false, runtimes.as_slice(), self.runtime_machines(), profiles.as_slice(), subscriptions.as_slice(), ws.as_str(), user.csrf.as_str(), "/agents".to_string(), "new") %}{% endcall %}</dialog>
+<dialog id="agent-new" class="modal">{% call agent_form(new_agent(), false, runtimes.as_slice(), self.runtime_machines(), profiles.as_slice(), skillsets.as_slice(), subscriptions.as_slice(), ws.as_str(), user.csrf.as_str(), "/agents".to_string(), "new") %}{% endcall %}</dialog>
 {% endif %}
 {% endblock %}

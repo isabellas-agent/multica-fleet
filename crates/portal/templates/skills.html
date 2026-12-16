@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}Skills · multica-fleet{% endblock %}
+{% block page %}skills{% endblock %}
+{% block nav %}{% include "_nav.html" %}{% endblock %}
+{% block main_class %} content-wide{% endblock %}
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Skills</h1>
+    <p>Skill sets are folders of markdown skills. Tick the sets an agent should get in its <a href="/agents">agent settings</a>.</p>
+  </div>
+</div>
+{% if let Some(e) = error %}<div class="alert alert-error" role="alert"><p>{{ e }}</p></div>{% endif %}
+
+<div class="skills" data-skills data-csrf="{{ user.csrf }}" data-set="{{ open_set }}" data-skill="{{ open_skill }}">
+  <aside class="skills-tree card">
+    <form method="post" action="/skills/sets" class="skills-new">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <input name="name" placeholder="New skill set" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_.\-]*" aria-label="New skill set name">
+      <button type="submit" title="Create skill set">+</button>
+    </form>
+    {% if sets.is_empty() %}<p class="hint skills-empty">No skill sets yet. Name one above, e.g. <code>devops</code>.</p>{% endif %}
+    {% for s in sets %}
+    <details class="skills-set"{% if s.name == open_set.as_str() %} open{% endif %}>
+      <summary><span class="skills-set-name">{{ s.name }}</span><span class="hint">{{ s.skills.len() }}</span></summary>
+      <ul>
+        {% for k in s.skills %}
+        <li><a href="/skills?set={{ s.name }}&amp;skill={{ k }}" data-skill-link data-set="{{ s.name }}" data-skill="{{ k }}"{% if s.name == open_set.as_str() %}{% if k.as_str() == open_skill.as_str() %} class="active"{% endif %}{% endif %}>{{ k }}</a></li>
+        {% endfor %}
+      </ul>
+      <form method="post" action="/skills/sets/{{ s.name }}/skills" class="skills-new">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}">
+        <input name="name" placeholder="New skill" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_.\-]*" aria-label="New skill name in {{ s.name }}">
+        <button type="submit" class="secondary" title="Create skill">+</button>
+      </form>
+      <div class="skills-set-actions">
+        <form method="post" action="/skills/sets/{{ s.name }}/rename" class="skills-new">
+          <input type="hidden" name="csrf" value="{{ user.csrf }}">
+          <input name="name" value="{{ s.name }}" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_.\-]*" aria-label="Rename {{ s.name }}">
+          <button type="submit" class="secondary">Rename</button>
+        </form>
+        <form method="post" action="/skills/sets/{{ s.name }}/delete" data-confirm="Delete the skill set {{ s.name }} and all its skills?">
+          <input type="hidden" name="csrf" value="{{ user.csrf }}">
+          <button type="submit" class="secondary danger">Delete set</button>
+        </form>
+      </div>
+    </details>
+    {% endfor %}
+  </aside>
+
+  <section class="skills-main card">
+    <div class="skills-empty-main" data-skills-empty{% if !open_skill.is_empty() %} hidden{% endif %}>
+      <h3>Pick or create a skill</h3>
+      <p class="hint">Skills are markdown files; a <code>name</code> and <code>description</code> in the front matter tell the agent when to use one.</p>
+    </div>
+    <div class="skills-editor" data-skills-editor{% if open_skill.is_empty() %} hidden{% endif %}>
+      <div class="skills-bar">
+        <strong data-skills-title>{{ open_set }} / {{ open_skill }}</strong>
+        <span class="hint" data-skills-status></span>
+        <span class="skills-bar-actions">
+          <button type="button" data-skills-save disabled>Save</button>
+          <form method="post" action="/skills/sets/{{ open_set }}/skills/{{ open_skill }}/delete" data-confirm="Delete this skill?">
+            <input type="hidden" name="csrf" value="{{ user.csrf }}">
+            <button type="submit" class="secondary danger">Delete</button>
+          </form>
+        </span>
+      </div>
+      <div class="skills-panes">
+        <div class="skills-source" data-skills-source></div>
+        <div class="skills-preview markdown" data-skills-preview></div>
+      </div>
+    </div>
+  </section>
+</div>
+<script src="/static/skills-editor.js" defer></script>
+<script src="/static/skills.js" defer></script>
+{% endblock %}

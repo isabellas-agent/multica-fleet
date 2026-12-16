@@ -14,6 +14,7 @@ pub mod profiles;
 pub mod providers;
 pub mod secrets;
 pub mod session;
+pub mod skills;
 pub mod subscriptions;
 pub mod terminal;
 pub mod usage;
@@ -116,6 +117,14 @@ pub fn router(portal: Portal) -> Router {
             "/static/terminal.js",
             get(|| async { asset(TERMINAL_JS, "text/javascript") }),
         )
+        .route(
+            "/static/skills.js",
+            get(|| async { asset(SKILLS_JS, "text/javascript") }),
+        )
+        .route(
+            "/static/skills-editor.js",
+            get(|| async { asset(SKILLS_EDITOR_JS, "text/javascript") }),
+        )
         .route("/machines/{name}/terminal", get(terminal::page_handler))
         .route("/machines/{name}/terminal/ws", get(terminal::ws_handler))
         .route("/static/portal.css", get(css))
@@ -123,6 +132,7 @@ pub fn router(portal: Portal) -> Router {
         .merge(secrets::routes())
         .merge(subscriptions::routes())
         .merge(profiles::routes())
+        .merge(skills::routes())
         .merge(user_mcp::routes())
         .merge(agents::routes())
         .merge(admin::routes())
@@ -590,6 +600,8 @@ const XTERM_FIT: &[u8] = include_bytes!("../static/xterm-addon-fit.js");
 const XTERM_CSS: &[u8] = include_bytes!("../static/xterm.css");
 const TERMINAL_JS: &[u8] = include_bytes!("../static/terminal.js");
 const PORTAL_JS: &[u8] = include_bytes!("../static/portal.js");
+const SKILLS_JS: &[u8] = include_bytes!("../static/skills.js");
+const SKILLS_EDITOR_JS: &[u8] = include_bytes!("../static/skills-editor.js");
 
 fn asset(body: &'static [u8], ty: &'static str) -> Response {
     (

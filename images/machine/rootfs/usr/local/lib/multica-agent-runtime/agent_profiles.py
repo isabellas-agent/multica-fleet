@@ -26,6 +26,7 @@ import os
 import re
 from typing import Any
 
+SKILL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 PROFILE_NAME = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 VAR_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$")
 # never set from a profile: the daemon protocol, the shim chain, the sandbox and the web UI's login
@@ -196,6 +197,24 @@ def declarative_dir(env: Any = None) -> str:
 
 AGENTS_MAP = "agents.map"
 AGENT_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+def agent_skillsets(agent_id: str, directory: str | None = None) -> list[str]:
+    """The skill sets an agent gets (`"skillsets": ["a", "b"]` in its agents.map entry); unknown
+    agent, no map or no sets -> []. Names that are not plain names are dropped."""
+    if not agent_id or not AGENT_ID.match(agent_id):
+        return []
+    path = os.path.join(directory or declarative_dir(), AGENTS_MAP)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except FileNotFoundError:
+        return []
+    entry = data.get(agent_id) if isinstance(data, dict) else None
+    sets = entry.get("skillsets") if isinstance(entry, dict) else None
+    if not isinstance(sets, list):
+        return []
+    return [n for n in sets if isinstance(n, str) and SKILL_NAME.match(n)]
 
 
 def agent_chain(agent_id: str, directory: str | None = None) -> list[str]:

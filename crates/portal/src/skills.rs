@@ -1,0 +1,548 @@
+//! Skills page (`/skills`): every user keeps skill sets (folders) of skills (markdown files) in a
+//! local directory, `<FLEET_PORTAL_SKILLS_DIR>/<account>/<set>/<skill>.md` (a mounted volume).
+//! The page has a tree of sets and skills next to the navigation and a split-pane markdown editor
+//! (CodeMirror 6 source, rendered preview). Agents pick skill sets with checkboxes (agents map,
+//! `skillsets`); the machine copies the picked sets into the CLI's skills directory per task.
+
+use std::path::{Path as FsPath, PathBuf};
+
+use askama::Template;
+use axum::body::Bytes;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use axum::{Form, Router};
+use kube::ResourceExt;
+use serde::Deserialize;
+
+use crate::session::{Session, User};
+use crate::{AppError, AppState};
+
+/// Largest skill file the editor saves.
+pub const MAX_SKILL_BYTES: usize = 256 * 1024;
+/// Limits per account, so a volume cannot be filled through the portal.
+pub const MAX_SETS: usize = 100;
+pub const MAX_SKILLS_PER_SET: usize = 200;
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        .route("/skills", get(page_handler))
+        .route("/skills/sets", post(create_set))
+        .route("/skills/sets/{set}/rename", post(rename_set))
+        .route("/skills/sets/{set}/delete", post(delete_set))
+        .route("/skills/sets/{set}/skills", post(create_skill))
+        .route(
+            "/skills/sets/{set}/skills/{skill}",
+            get(read_skill).put(write_skill),
+        )
+        .route(
+            "/skills/sets/{set}/skills/{skill}/delete",
+            post(delete_skill),
+        )
+}
+
+// ------------------------------------------------------------------ store (pure file handling)
+
+/// A set and its skills (names without `.md`), sorted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkillSet {
+    pub name: String,
+    pub skills: Vec<String>,
+}
+
+/// Set and skill names: a letter or digit first, then letters, digits, `_`, `-`, `.`.
+pub fn valid_name(n: &str) -> bool {
+    let mut c = n.chars();
+    n.len() <= 64
+        && c.next().is_some_and(|f| f.is_ascii_alphanumeric())
+        && c.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.'))
+        && !n.contains("..")
+        && !n.ends_with('.')
+}
+
+fn check(n: &str, what: &str) -> Result<(), String> {
+    if valid_name(n) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{what} names use letters, digits, `_`, `-` and `.` (at most 64 characters)."
+        ))
+    }
+}
+
+/// The skills of one account on disk.
+#[derive(Clone, Debug)]
+pub struct Store {
+    dir: PathBuf,
+}
+
+impl Store {
+    /// `root` is the skills directory; `account` the account's name (already a safe k8s name).
+    pub fn new(root: &str, account: &str) -> Result<Store, String> {
+        if !valid_name(account) {
+            return Err("invalid account name".into());
+        }
+        Ok(Store {
+            dir: FsPath::new(root).join(account),
+        })
+    }
+
+    fn set_dir(&self, set: &str) -> Result<PathBuf, String> {
+        check(set, "Skill set")?;
+        Ok(self.dir.join(set))
+    }
+
+    fn skill_file(&self, set: &str, skill: &str) -> Result<PathBuf, String> {
+        check(skill, "Skill")?;
+        Ok(self.set_dir(set)?.join(format!("{skill}.md")))
+    }
+
+    pub fn list(&self) -> Vec<SkillSet> {
+        let mut sets: Vec<SkillSet> = read_names(&self.dir, None)
+            .into_iter()
+            .filter(|n| valid_name(n) && self.dir.join(n).is_dir())
+            .map(|name| SkillSet {
+                skills: read_names(&self.dir.join(&name), Some("md")),
+                name,
+            })
+            .collect();
+        sets.sort_by(|a, b| a.name.cmp(&b.name));
+        sets
+    }
+
+    pub fn create_set(&self, set: &str) -> Result<(), String> {
+        let d = self.set_dir(set)?;
+        if d.exists() {
+            return Err(format!("The skill set {set} exists already."));
+        }
+        if self.list().len() >= MAX_SETS {
+            return Err(format!("At most {MAX_SETS} skill sets."));
+        }
+        std::fs::create_dir_all(&d).map_err(io)
+    }
+
+    pub fn rename_set(&self, from: &str, to: &str) -> Result<(), String> {
+        let (a, b) = (self.set_dir(from)?, self.set_dir(to)?);
+        if !a.is_dir() {
+            return Err("No such skill set.".into());
+        }
+        if b.exists() {
+            return Err(format!("The skill set {to} exists already."));
+        }
+        std::fs::rename(a, b).map_err(io)
+    }
+
+    pub fn delete_set(&self, set: &str) -> Result<(), String> {
+        std::fs::remove_dir_all(self.set_dir(set)?).map_err(io)
+    }
+
+    pub fn read(&self, set: &str, skill: &str) -> Result<String, String> {
+        std::fs::read_to_string(self.skill_file(set, skill)?).map_err(io)
+    }
+
+    /// Creates or replaces a skill; the write is atomic.
+    pub fn write(&self, set: &str, skill: &str, text: &str) -> Result<(), String> {
+        if text.len() > MAX_SKILL_BYTES {
+            return Err(format!(
+                "A skill may be {} KiB at most.",
+                MAX_SKILL_BYTES / 1024
+            ));
+        }
+        let f = self.skill_file(set, skill)?;
+        let d = self.set_dir(set)?;
+        if !d.is_dir() {
+            return Err("No such skill set.".into());
+        }
+        if !f.exists() && read_names(&d, Some("md")).len() >= MAX_SKILLS_PER_SET {
+            return Err(format!("At most {MAX_SKILLS_PER_SET} skills per set."));
+        }
+        let tmp = d.join(format!(".{skill}.tmp"));
+        std::fs::write(&tmp, text).map_err(io)?;
+        std::fs::rename(&tmp, &f).map_err(io)
+    }
+
+    pub fn delete(&self, set: &str, skill: &str) -> Result<(), String> {
+        std::fs::remove_file(self.skill_file(set, skill)?).map_err(io)
+    }
+}
+
+fn io(e: std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        "Not found.".into()
+    } else {
+        tracing::error!(error = %e, "skills storage");
+        "The skills storage is not available right now.".into()
+    }
+}
+
+/// File or directory names in `dir`; with `ext` only `<name>.<ext>` files (name returned).
+fn read_names(dir: &FsPath, ext: Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let n = e.file_name().into_string().ok()?;
+            match ext {
+                Some(x) => {
+                    let stem = n.strip_suffix(&format!(".{x}"))?;
+                    (e.path().is_file() && valid_name(stem)).then(|| stem.to_string())
+                }
+                None => Some(n),
+            }
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// The skill sets an agent has picked, from the agents map entry.
+pub fn picked_sets(
+    stored: &std::collections::BTreeMap<String, serde_json::Value>,
+    agent: &str,
+) -> Vec<String> {
+    stored
+        .get(crate::secrets::AGENTS_ENTRY)
+        .map(|m| &m[agent]["skillsets"])
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+// ------------------------------------------------------------------ pages and handlers
+
+#[derive(Template)]
+#[template(path = "skills.html")]
+struct SkillsPage {
+    csrf: Option<String>,
+    user: Session,
+    sets: Vec<SkillSet>,
+    /// The set and skill open in the editor (empty: none).
+    open_set: String,
+    open_skill: String,
+    error: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PageQuery {
+    #[serde(default)]
+    set: String,
+    #[serde(default)]
+    skill: String,
+    error: Option<String>,
+}
+
+async fn store_of(st: &AppState, user: &Session) -> Result<Result<Store, Response>, AppError> {
+    let Some(a) = st.0.account_of(user).await? else {
+        return Ok(Err(Redirect::to("/account").into_response()));
+    };
+    Store::new(&st.0.config.portal_skills_dir, &a.name_any())
+        .map(Ok)
+        .map_err(|e| AppError(StatusCode::INTERNAL_SERVER_ERROR, e))
+}
+
+fn csrf_check(user: &Session, token: &str) -> Result<(), AppError> {
+    if user.csrf_ok(token) {
+        Ok(())
+    } else {
+        Err(AppError(StatusCode::FORBIDDEN, "invalid CSRF token".into()))
+    }
+}
+
+fn csrf_header(user: &Session, h: &HeaderMap) -> Result<(), AppError> {
+    csrf_check(
+        user,
+        h.get("x-csrf-token")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default(),
+    )
+}
+
+fn enc(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+fn back(set: &str, skill: &str, error: Option<&str>) -> Response {
+    let mut url = format!("/skills?set={}&skill={}", enc(set), enc(skill));
+    if let Some(e) = error {
+        url.push_str(&format!("&error={}", enc(e)));
+    }
+    Redirect::to(&url).into_response()
+}
+
+fn text_err(e: String) -> Response {
+    let code = if e == "Not found." {
+        StatusCode::NOT_FOUND
+    } else {
+        StatusCode::BAD_REQUEST
+    };
+    (code, e).into_response()
+}
+
+async fn page_handler(
+    State(st): State<AppState>,
+    User(user): User,
+    Query(q): Query<PageQuery>,
+) -> Result<Response, AppError> {
+    let store = match store_of(&st, &user).await? {
+        Ok(s) => s,
+        Err(r) => return Ok(r),
+    };
+    let body = SkillsPage {
+        csrf: Some(user.csrf.clone()),
+        user,
+        sets: store.list(),
+        open_set: q.set,
+        open_skill: q.skill,
+        error: q.error,
+    }
+    .render()?;
+    // CodeMirror injects its own <style> elements: this page (only) allows inline styles.
+    let mut r = axum::response::Html(body).into_response();
+    r.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; \
+             img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; \
+             frame-ancestors 'none'",
+        ),
+    );
+    Ok(r)
+}
+
+#[derive(Deserialize)]
+struct NameForm {
+    csrf: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct CsrfForm {
+    csrf: String,
+}
+
+async fn create_set(
+    State(st): State<AppState>,
+    User(user): User,
+    Form(f): Form<NameForm>,
+) -> Result<Response, AppError> {
+    csrf_check(&user, &f.csrf)?;
+    let store = match store_of(&st, &user).await? {
+        Ok(s) => s,
+        Err(r) => return Ok(r),
+    };
+    let name = f.name.trim();
+    Ok(match store.create_set(name) {
+        Ok(()) => back(name, "", None),
+        Err(e) => back("", "", Some(&e)),
+    })
+}
+
+async fn rename_set(
+    State(st): State<AppState>,
+    User(user): User,
+    Path(set): Path<String>,
+    Form(f): Form<NameForm>,
+) -> Result<Response, AppError> {
+    csrf_check(&user, &f.csrf)?;
+    let store = match store_of(&st, &user).await? {
+        Ok(s) => s,
+        Err(r) => return Ok(r),
+    };
+    let name = f.name.trim();
+    Ok(match store.rename_set(&set, name) {
+        Ok(()) => back(name, "", None),
+        Err(e) => back(&set, "", Some(&e)),
+    })
+}
+
+async fn delete_set(
+    State(st): State<AppState>,
+    User(user): User,
+    Path(set): Path<String>,
+    Form(f): Form<CsrfForm>,
+) -> Result<Response, AppError> {
+    csrf_check(&user, &f.csrf)?;
+    let store = match store_of(&st, &user).await? {
+        Ok(s) => s,
+        Err(r) => return Ok(r),
+    };
+    Ok(match store.delete_set(&set) {
+        Ok(()) => back("", "", None),
+        Err(e) => back(&set, "", Some(&e)),
+    })
+}
+
+async fn create_skill(
+    State(st): State<AppState>,
+    User(user): User,
+    Path(set): Path<String>,
+    Form(f): Form<NameForm>,
+) -> Result<Response, AppError> {
+    csrf_check(&user, &f.csrf)?;
+    let store = match store_of(&st, &user).await? {
+        Ok(s) => s,
+        Err(r) => return Ok(r),
+    };
+    let name = f.name.trim().trim_end_matches(".md");
+    if store.read(&set, name).is_ok() {
+        return Ok(back(&set, name, None));
+    }
+    let template =
+        format!("---\nname: {name}\ndescription: When to use this skill\n---\n\n# {name}\n\n");
+    Ok(match store.write(&set, name, &template) {
+        Ok(()) => back(&set, name, None),
+        Err(e) => back(&set, "", Some(&e)),
+    })
+}
+
+async fn delete_skill(
+    State(st): State<AppState>,
+    User(user): User,
+    Path((set, skill)): Path<(String, String)>,
+    Form(f): Form<CsrfForm>,
+) -> Result<Response, AppError> {
+    csrf_check(&user, &f.csrf)?;
+    let store = match store_of(&st, &user).await? {
+        Ok(s) => s,
+        Err(r) => return Ok(r),
+    };
+    Ok(match store.delete(&set, &skill) {
+        Ok(()) => back(&set, "", None),
+        Err(e) => back(&set, &skill, Some(&e)),
+    })
+}
+
+async fn read_skill(
+    State(st): State<AppState>,
+    User(user): User,
+    Path((set, skill)): Path<(String, String)>,
+) -> Result<Response, AppError> {
+    let store = match store_of(&st, &user).await? {
+        Ok(s) => s,
+        Err(r) => return Ok(r),
+    };
+    Ok(match store.read(&set, &skill) {
+        Ok(t) => ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], t).into_response(),
+        Err(e) => text_err(e),
+    })
+}
+
+async fn write_skill(
+    State(st): State<AppState>,
+    User(user): User,
+    Path((set, skill)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, AppError> {
+    csrf_header(&user, &headers)?;
+    let store = match store_of(&st, &user).await? {
+        Ok(s) => s,
+        Err(r) => return Ok(r),
+    };
+    let Ok(text) = std::str::from_utf8(&body) else {
+        return Ok(text_err("The skill must be UTF-8 text.".into()));
+    };
+    Ok(match store.write(&set, &skill, text) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => text_err(e),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> Store {
+        let d = std::env::temp_dir().join(format!(
+            "skills-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        Store::new(d.to_str().unwrap(), "alice").unwrap()
+    }
+
+    #[test]
+    fn names_are_validated() {
+        for ok in ["a", "devops", "x_1-2.v3"] {
+            assert!(valid_name(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            ".hidden",
+            "a/b",
+            "..",
+            "a..b",
+            "-x",
+            "a b",
+            "a.",
+            &"x".repeat(65),
+        ] {
+            assert!(!valid_name(bad), "{bad:?}");
+        }
+        assert!(Store::new("/tmp", "../x").is_err());
+    }
+
+    #[test]
+    fn sets_and_skills_round_trip() {
+        let s = store();
+        assert!(s.list().is_empty());
+        s.create_set("devops").unwrap();
+        assert!(s.create_set("devops").unwrap_err().contains("exists"));
+        s.write("devops", "terraform", "# tf\n").unwrap();
+        s.write("devops", "ansible", "# an\n").unwrap();
+        assert_eq!(s.read("devops", "terraform").unwrap(), "# tf\n");
+        assert_eq!(
+            s.list(),
+            [SkillSet {
+                name: "devops".into(),
+                skills: vec!["ansible".into(), "terraform".into()]
+            }]
+        );
+        s.rename_set("devops", "ops").unwrap();
+        assert_eq!(s.list()[0].name, "ops");
+        s.delete("ops", "ansible").unwrap();
+        assert_eq!(s.list()[0].skills, ["terraform"]);
+        s.delete_set("ops").unwrap();
+        assert!(s.list().is_empty());
+    }
+
+    #[test]
+    fn refuses_traversal_missing_sets_and_large_files() {
+        let s = store();
+        s.create_set("a").unwrap();
+        assert!(s.read("a", "../../etc/passwd").is_err());
+        assert!(s.write("nope", "x", "").unwrap_err().contains("No such"));
+        assert!(
+            s.write("a", "big", &"x".repeat(MAX_SKILL_BYTES + 1))
+                .is_err()
+        );
+        assert_eq!(s.read("a", "missing").unwrap_err(), "Not found.");
+    }
+
+    #[test]
+    fn picked_sets_read_from_the_agents_map() {
+        let mut m = std::collections::BTreeMap::new();
+        m.insert(
+            crate::secrets::AGENTS_ENTRY.to_string(),
+            serde_json::json!({"ag1": {"skillsets": ["a", "b"]}}),
+        );
+        assert_eq!(picked_sets(&m, "ag1"), ["a", "b"]);
+        assert!(picked_sets(&m, "other").is_empty());
+    }
+}

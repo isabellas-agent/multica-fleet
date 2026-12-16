@@ -106,6 +106,21 @@ spec:
   {{- end }}
   resources: {requests: {storage: {{ $p.auditLog.size }}}}
 {{- end }}
+{{- if $p.skills.enabled }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}-skills
+  labels: {{- include "fleet.labels" . | nindent 4 }}
+  annotations: {helm.sh/resource-policy: keep}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with $p.skills.storageClassName }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources: {requests: {storage: {{ $p.skills.size }}}}
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -152,6 +167,9 @@ spec:
             {{- if $p.auditLog.enabled }}
             - {name: FLEET_PORTAL_AUDIT_DIR, value: /var/lib/multica-fleet/audit}
             {{- end }}
+            {{- if $p.skills.enabled }}
+            - {name: FLEET_PORTAL_SKILLS_DIR, value: /var/lib/multica-fleet/skills}
+            {{- end }}
             {{- with .Values.caBundle.configMap }}
             - {name: SSL_CERT_FILE, value: /etc/fleet/ca/{{ $.Values.caBundle.key }}}
             {{- end }}
@@ -172,6 +190,9 @@ spec:
             - {name: agent-key, mountPath: /etc/fleet/agent-key, readOnly: true}
             {{- if $p.auditLog.enabled }}
             - {name: audit, mountPath: /var/lib/multica-fleet/audit}
+            {{- end }}
+            {{- if $p.skills.enabled }}
+            - {name: skills, mountPath: /var/lib/multica-fleet/skills}
             {{- end }}
             {{- if .Values.caBundle.configMap }}
             - {name: ca-bundle, mountPath: /etc/fleet/ca, readOnly: true}
@@ -194,6 +215,10 @@ spec:
         {{- if $p.auditLog.enabled }}
         - name: audit
           persistentVolumeClaim: {claimName: {{ $name }}-audit}
+        {{- end }}
+        {{- if $p.skills.enabled }}
+        - name: skills
+          persistentVolumeClaim: {claimName: {{ $name }}-skills}
         {{- end }}
         {{- with .Values.caBundle.configMap }}
         - name: ca-bundle

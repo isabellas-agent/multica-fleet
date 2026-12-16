@@ -16,6 +16,7 @@ the browser never talks to Kubernetes, and no page needs inline JavaScript or st
 | Machine profiles | `/profiles` | user | read-only list of the admin-managed `MachineProfile`s, validity, "your machines" on each profile with their Multica runtimes (provider + online/offline), example YAML |
 | MCP servers | `/mcp` | user | own streamable-HTTP MCP servers (URL, headers) and a read-only table of the admin-configured ones (users see those available to them, admins all) |
 | Agent profiles | `/agent-profiles` | user | named sets of environment variables (values shown and editable: "List" tab with key/value rows or "Text" tab with one `KEY=value` box) and MCP servers visible to the user's groups (picked in the profile dialog); the list shows a profile's MCP servers and its number of variables |
+| Skills | `/skills` | user | skill sets (folders) with skills (markdown files) in a tree next to the navigation; split-pane editor (CodeMirror 6 source, rendered preview, Ctrl/Cmd+S saves); agents get sets via checkboxes in their dialog |
 | Subscriptions | `/subscriptions` | user | CLI logins: one subscription = one CLI (harness) + one credential (a token, an API key or the CLI's login file, see below); "Open login terminal" runs a CLI's login command on a running machine |
 | Account | `/account` | user | without a linked Multica user: only the onboarding dialog (no navigation; says where in Multica to create a key); linked: account facts and "Replace Multica key" |
 | Audit log | `/audit` | admin | the whole audit log with filters (action, who) |
@@ -73,6 +74,21 @@ tabs, only one is shown: "List" (one row per variable: name, value, remove) and 
 with one `KEY=value` per line, `#` comments allowed there); without JavaScript only the text box is
 shown. The web UI shows
 no example credentials or example manifests (those are in `operations.md`).
+
+## Skills
+
+Per account, skills live in a directory: `<FLEET_PORTAL_SKILLS_DIR>/<account>/<set>/<skill>.md` (chart: a
+PVC at `/var/lib/multica-fleet/skills`, `portal.skills`). Names: letters, digits, `_ - .`, 64 characters;
+limits: 256 KiB per skill, 100 sets, 200 skills per set. The editor is a vendored CodeMirror 6 +
+`marked` + DOMPurify bundle (`static/skills-editor.js`, built from `static/skills-editor.src.js` with
+esbuild); the Skills page alone allows inline styles in its CSP because CodeMirror injects them.
+
+An agent's picked sets are stored in its agents map entry (`skillsets`). On the machine,
+`agent-env-profile` copies them at task start from `$AGENT_SKILLS_DIR` (default
+`/etc/multica-agent-runtime/skills`, same layout without the account level; mount the account's
+directory there) into the CLI's project skills directory in the task's workdir as
+`<set>-<skill>/SKILL.md`: claude `.claude/skills`, codex `.agents/skills`, opencode
+`.opencode/skills`, pi `.pi/skills`, omp `.omp/skills`.
 
 ## Subscriptions
 

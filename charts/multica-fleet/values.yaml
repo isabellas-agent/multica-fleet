@@ -39,6 +39,10 @@ portal:
     enabled: true
     size: 1Gi
     storageClassName: ""
+  skills:                  # FLEET_PORTAL_SKILLS_DIR on a PVC: the users' skill sets (Skills page)
+    enabled: true
+    size: 1Gi
+    storageClassName: ""
   service:
     port: 80
   ingress:

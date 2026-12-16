@@ -162,6 +162,53 @@ def files_dir() -> str:
     return tempfile.mkdtemp(prefix="agent-env-profile-", dir="/tmp")
 
 
+# --- skills ----------------------------------------------------------------------------------------
+
+# where each CLI looks for project skills (`<dir>/<name>/SKILL.md`), below the task's workdir
+SKILL_DIRS = {
+    "claude": ".claude/skills",
+    "codex": ".agents/skills",
+    "opencode": ".opencode/skills",
+    "pi": ".pi/skills",
+    "omp": ".omp/skills",
+}
+
+
+def skills_source() -> str:
+    return os.environ.get("AGENT_SKILLS_DIR") or "/etc/multica-agent-runtime/skills"
+
+
+def install_skills(ap, env: dict[str, str], cli: str) -> None:
+    """Copies the skill sets of the task's agent (`<AGENT_SKILLS_DIR>/<set>/<skill>.md`) into the
+    CLI's project skills directory in the task's workdir as `<set>-<skill>/SKILL.md`."""
+    if not env.get("MULTICA_TASK_ID") or cli not in SKILL_DIRS:
+        return
+    sets = ap.agent_skillsets(env.get("MULTICA_AGENT_ID", ""))
+    if not sets:
+        return
+    target = os.path.join(os.getcwd(), SKILL_DIRS[cli])
+    count = 0
+    for name in sets:
+        folder = os.path.join(skills_source(), name)
+        try:
+            files = sorted(f for f in os.listdir(folder) if f.endswith(".md") and ap.SKILL_NAME.match(f[:-3]))
+        except OSError:
+            warn(f"skill set '{name}' not found in {skills_source()}")
+            continue
+        for f in files:
+            try:
+                with open(os.path.join(folder, f), encoding="utf-8") as handle:
+                    text = handle.read()
+                skill_dir = os.path.join(target, f"{name}-{f[:-3]}")
+                os.makedirs(skill_dir, exist_ok=True)
+                write_private(os.path.join(skill_dir, "SKILL.md"), text)
+                count += 1
+            except (OSError, UnicodeDecodeError) as exc:
+                warn(f"skill {name}/{f[:-3]} not installed: {exc}")
+    if count:
+        print(f"agent-env-profile: installed {count} skill(s) from {', '.join(sets)}", file=sys.stderr, flush=True)
+
+
 # --- login files of subscriptions -----------------------------------------------------------
 
 # variable -> (cli, path below the agent's home); codex prefers the task's $CODEX_HOME
@@ -554,6 +601,10 @@ def apply_mcp(ap, env: dict[str, str], cli: str, args: list[str], servers: dict,
 
 
 def apply(ap, env: dict[str, str], cli: str, args: list[str]) -> list[str]:
+    try:
+        install_skills(ap, env, cli)
+    except Exception as exc:  # noqa: BLE001 - skills must never stop the task
+        warn(f"skills not installed: {exc}")
     requested = [name.strip() for name in env.get("AGENT_ENV_PROFILE", "").split(",") if name.strip()]
     source = "AGENT_ENV_PROFILE"
     if not requested and env.get("MULTICA_AGENT_ID"):

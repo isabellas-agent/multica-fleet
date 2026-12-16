@@ -85,13 +85,40 @@ pub fn set_assignment(
         *map = json!({});
     }
     let obj = map.as_object_mut().expect("object");
-    if subscription.is_empty() && profiles.is_empty() {
+    // skill sets are kept: they have their own setter
+    let skillsets = obj.get(agent).map(|e| e["skillsets"].clone());
+    let mut entry = json!({"subscription": subscription, "profiles": profiles});
+    if let Some(sk) = skillsets.filter(|v| v.as_array().is_some_and(|a| !a.is_empty())) {
+        entry["skillsets"] = sk;
+    }
+    if subscription.is_empty() && profiles.is_empty() && entry.get("skillsets").is_none() {
         obj.remove(agent);
     } else {
-        obj.insert(
-            agent.to_string(),
-            json!({"subscription": subscription, "profiles": profiles}),
-        );
+        obj.insert(agent.to_string(), entry);
+    }
+    if obj.is_empty() {
+        stored.remove(crate::secrets::AGENTS_ENTRY);
+    }
+}
+
+/// Sets the skill sets an agent gets (call after `set_assignment`).
+pub fn set_skillsets(stored: &mut BTreeMap<String, Value>, agent: &str, sets: &[String]) {
+    let (subscription, profiles) = assignment_of(stored, agent);
+    let map = stored
+        .entry(crate::secrets::AGENTS_ENTRY.to_string())
+        .or_insert_with(|| json!({}));
+    if !map.is_object() {
+        *map = json!({});
+    }
+    let obj = map.as_object_mut().expect("object");
+    if sets.is_empty() && subscription.is_empty() && profiles.is_empty() {
+        obj.remove(agent);
+    } else {
+        let mut entry = json!({"subscription": subscription, "profiles": profiles});
+        if !sets.is_empty() {
+            entry["skillsets"] = json!(sets);
+        }
+        obj.insert(agent.to_string(), entry);
     }
     if obj.is_empty() {
         stored.remove(crate::secrets::AGENTS_ENTRY);
@@ -246,6 +273,8 @@ pub struct AgentRow {
     pub profiles: Vec<String>,
     /// Picked profiles that no longer exist.
     pub missing_profiles: Vec<String>,
+    /// Picked skill sets.
+    pub skillsets: Vec<String>,
     pub activity: Activity,
 }
 
@@ -262,6 +291,9 @@ impl AgentsPage {
 impl AgentRow {
     pub fn uses(&self, profile: &str) -> bool {
         self.profiles.iter().any(|p| p == profile)
+    }
+    pub fn uses_skillset(&self, set: &str) -> bool {
+        self.skillsets.iter().any(|p| p == set)
     }
 }
 
@@ -361,6 +393,7 @@ impl AgentsPage {
             subscription_missing: false,
             profiles: vec![],
             missing_profiles: vec![],
+            skillsets: vec![],
             activity: Activity::default(),
         }
     }
@@ -376,6 +409,8 @@ struct AgentsPage {
     runtimes: Vec<RuntimeRow>,
     agents: Vec<AgentRow>,
     profiles: Vec<ProfileOption>,
+    /// The account's skill sets (names).
+    skillsets: Vec<String>,
     subscriptions: Vec<SubscriptionOption>,
     error: Option<String>,
 }
@@ -601,6 +636,7 @@ async fn list(
         };
         let rt = runtimes.iter().find(|r| r.id == ag.runtime_id);
         agents.push(AgentRow {
+            skillsets: crate::skills::picked_sets(&stored, &ag.id),
             missing_profiles: profiles
                 .iter()
                 .filter(|p| !stored.contains_key(*p))
@@ -627,6 +663,7 @@ async fn list(
     Ok(page(AgentsPage {
         csrf: Some(user.csrf.clone()),
         profiles: profile_options(&stored, user.csrf.as_bytes()),
+        skillsets: skillset_names(&st, &a),
         subscriptions: subscription_options(&stored, user.csrf.as_bytes(), &statuses),
         user,
         workspaces: workspaces
@@ -672,6 +709,15 @@ struct AgentForm {
 }
 
 impl AgentForm {
+    /// Picked skill sets (checkboxes `skillset:<name>`) that exist.
+    fn picked_skillsets(&self, existing: &[String]) -> Vec<String> {
+        existing
+            .iter()
+            .filter(|n| self.extra.contains_key(&format!("skillset:{n}")))
+            .cloned()
+            .collect()
+    }
+
     /// Picked profiles, in the order of the stored profiles (the form lists them that way).
     fn picked(&self, stored: &BTreeMap<String, Value>) -> Vec<String> {
         stored
@@ -681,6 +727,13 @@ impl AgentForm {
             .cloned()
             .collect()
     }
+}
+
+/// Names of the account's skill sets (none when the storage is unavailable).
+fn skillset_names(st: &AppState, a: &Account) -> Vec<String> {
+    crate::skills::Store::new(&st.0.config.portal_skills_dir, &a.name_any())
+        .map(|s| s.list().into_iter().map(|x| x.name).collect())
+        .unwrap_or_default()
 }
 
 fn csrf_check(user: &Session, token: &str) -> Result<(), AppError> {
@@ -837,6 +890,11 @@ async fn create(
                 return Ok(back(&f.ws, Some(&multica_err(&server, e).1)));
             }
             set_assignment(&mut stored, &ag.id, f.subscription.trim(), &picked);
+            set_skillsets(
+                &mut stored,
+                &ag.id,
+                &f.picked_skillsets(&skillset_names(&st, &a)),
+            );
             crate::secrets::save_profiles(&st, &acc, &stored).await?;
             drop(guard);
             st.0.audit
@@ -901,6 +959,11 @@ async fn update(
         return Ok(back(&f.ws, Some(&multica_err(&server, e).1)));
     }
     set_assignment(&mut stored, &id, f.subscription.trim(), &profiles);
+    set_skillsets(
+        &mut stored,
+        &id,
+        &f.picked_skillsets(&skillset_names(&st, &a)),
+    );
     crate::secrets::save_profiles(&st, &acc, &stored).await?;
     drop(guard);
     // an AGENT_ENV_PROFILE of the old scheme would win over the map on the machine
@@ -1284,7 +1347,11 @@ mod tests {
             2,
             "the map is not a profile"
         );
+        set_skillsets(&mut st, "ag-1", &["ops".into()]);
+        assert_eq!(crate::skills::picked_sets(&st, "ag-1"), ["ops"]);
         set_assignment(&mut st, "ag-1", "", &[]);
+        assert_eq!(crate::skills::picked_sets(&st, "ag-1"), ["ops"], "kept");
+        set_skillsets(&mut st, "ag-1", &[]);
         assert!(!st.contains_key(crate::secrets::AGENTS_ENTRY));
         // profiles and subscriptions are offered separately
         assert_eq!(profile_options(&stored, b"k").len(), 2);
