@@ -20,8 +20,12 @@ next run resumes cheaply.
 
 ## Toolchain
 
-`nix develop -c cargo ...` (flake dev shell), or without flakes:
-`nix shell nixpkgs#cargo nixpkgs#rustc nixpkgs#gcc nixpkgs#rustfmt nixpkgs#clippy -c cargo ...`.
+Everything for development is in the flake dev shell: `nix develop -c cargo ...`, `nix develop -c helm ...`,
+`nix develop -c shellcheck ...`, `nix develop -c node ...`, `nix develop -c esbuild ...`,
+`nix develop -c python3 ...`, `nix develop -c jq ...`. It provides cargo, rustc, rustfmt, clippy,
+rust-analyzer, gcc, pkg-config, kubectl, kubernetes-helm (helm), kind, typst, shellcheck, nodejs,
+esbuild, python3 and jq. Without flakes, install the same set:
+`nix shell nixpkgs#cargo nixpkgs#rustc nixpkgs#gcc pkg-config nixpkgs#rustfmt nixpkgs#clippy nixpkgs#shellcheck nixpkgs#nodejs nixpkgs#esbuild nixpkgs#python3 nixpkgs#jq -c cargo ...`.
 No cluster access from agent runtimes: Kubernetes manifests are checked with unit tests / snapshots;
 cluster runs (spike, e2e) are done by a human and recorded in the issue.
 

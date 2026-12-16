@@ -253,7 +253,7 @@ The first real cluster run is a human step (no cluster access from agent runtime
 ## Local development
 
 ```sh
-nix develop                 # cargo, rustc, rustfmt, clippy, kubectl, helm, kind, typst
+nix develop                 # cargo, rustc, rustfmt, clippy, kubectl, helm, kind, typst, shellcheck, node, esbuild, python3, jq
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked          # unit + wiremock tests: no cluster needed

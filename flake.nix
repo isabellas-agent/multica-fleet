@@ -12,7 +12,8 @@
         default = pkgs.mkShell {
           packages = with pkgs; [
             cargo rustc rustfmt clippy rust-analyzer gcc pkg-config
-            kubectl kubernetes-helm kind typst
+            kubectl kubernetes-helm kind typst shellcheck
+            nodejs esbuild python3 jq
           ];
         };
       });
