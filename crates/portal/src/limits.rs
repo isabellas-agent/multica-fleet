@@ -33,6 +33,9 @@ use crate::usage::{LimitGroup, Window};
 
 /// How long one answer is reused.
 pub const TTL: Duration = Duration::from_secs(300);
+/// A manual refresh asks again only for answers at least this old: clicking the button over and
+/// over must not hammer the providers (Anthropic rate-limits its usage endpoint).
+pub const MIN_REFRESH: Duration = Duration::from_secs(30);
 const TIMEOUT: Duration = Duration::from_secs(8);
 /// How long the usage endpoint is skipped after a 429 without `Retry-After`.
 const RATE_LIMIT_BACKOFF: Duration = Duration::from_secs(900);
@@ -415,13 +418,16 @@ async fn fetch_claude(
         .map_err(|f| f.message)
 }
 
-/// The limit groups of one subscription: `(label, group)` per credential with limits.
+/// The limit groups of one subscription (answers are cached for [`TTL`]; `refresh` accepts only
+/// answers younger than [`MIN_REFRESH`]): `(label, group)` per credential with limits.
 pub async fn of_subscription(
     http: &reqwest::Client,
     cfg: &api::Config,
     sub: &Subscription,
+    refresh: bool,
 ) -> Vec<(&'static str, LimitGroup)> {
     let now = now_secs();
+    let max_age = if refresh { MIN_REFRESH } else { TTL };
     let mut out = vec![];
     for (kind, cred) in credentials(sub, now) {
         let enabled = match kind {
@@ -441,7 +447,7 @@ pub async fn of_subscription(
         let fresh = {
             let c = cache().lock().expect("limits cache");
             c.get(&key)
-                .filter(|e| e.at.elapsed() < TTL)
+                .filter(|e| e.at.elapsed() < max_age)
                 .map(|e| (e.result.clone(), e.last_good.clone(), e.checked_at))
         };
         let (result, last_good, checked_at) = match fresh {

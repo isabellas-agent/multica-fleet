@@ -22,7 +22,7 @@
 
 use askama::Template;
 use axum::Router;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::response::Html;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
@@ -655,7 +655,19 @@ async fn shell(State(st): State<AppState>, User(user): User) -> Result<Response,
     .into_response())
 }
 
-async fn data(State(st): State<AppState>, User(user): User) -> Result<Response, AppError> {
+#[derive(Deserialize, Default)]
+struct DataQuery {
+    /// Set by the Refresh button: ask the providers again (not more often than every 30 s).
+    #[serde(default)]
+    refresh: Option<String>,
+}
+
+async fn data(
+    State(st): State<AppState>,
+    User(user): User,
+    Query(q): Query<DataQuery>,
+) -> Result<Response, AppError> {
+    let refresh = q.refresh.is_some();
     let Some(a) = st.0.account_of(&user).await? else {
         return Ok(Redirect::to("/account").into_response());
     };
@@ -714,7 +726,7 @@ async fn data(State(st): State<AppState>, User(user): User) -> Result<Response, 
     let own = subs.iter().map(|sub| {
         let portal = portal.clone();
         async move {
-            let groups = crate::limits::of_subscription(&portal.http, &portal.config, sub).await;
+            let groups = crate::limits::of_subscription(&portal.http, &portal.config, sub, refresh).await;
             (sub.name.clone(), groups)
         }
     });
