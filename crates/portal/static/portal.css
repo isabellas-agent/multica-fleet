@@ -413,6 +413,15 @@ dialog.modal[open] { animation: pop .14s ease-out; }
 .step-error { background: var(--bad-soft); }
 .step-error .step-label, .step-error .step-body { color: var(--bad); }
 
+.live-head { padding: .7rem 1.25rem 0; margin: 0; }
+.live-console { display: grid; gap: .3rem; align-content: start; background: #0d1117; color: #d6dde6; font-family: var(--mono); margin: .6rem 1.25rem 1rem; border-radius: var(--radius-sm); padding: .8rem; }
+.live-console .step { background: transparent; padding: .1rem 0; font-size: .82rem; grid-template-columns: 5rem 1fr; }
+.live-console .step-text { grid-template-columns: 1fr; }
+.live-console .step-label, .live-console .step-result .step-body { color: #8b98a8; }
+.live-console .step-tool .step-label { color: #7fb2ff; }
+.live-console .step-error .step-label, .live-console .step-error .step-body { color: #ff8a8a; }
+.live-console .step-error { background: transparent; }
+
 .disk { display: grid; gap: .3rem; }
 .disk-head { display: flex; justify-content: space-between; gap: 1rem; font-size: .9rem; }
 progress.meter.meter-high::-webkit-progress-value { background: var(--warn); }
