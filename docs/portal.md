@@ -161,11 +161,20 @@ still opens the CLI's login command on a running machine (`claude` runs `claude 
 
 ## Agent activity
 
-The agents list shows per agent whether it works, what issue it works on and its latest step;
-"Activity" opens a dialog that refreshes every 5 s with the current task's last steps (tool
-calls, text, errors) from Multica's `GET /api/agents/{id}/tasks` and `GET /api/tasks/{id}/messages`.
-The machine page shows the machine's active tasks from `fleet-agent`'s `GET /v1/tasks`
-(`tasks_cli.py` in the image, cached 4 s).
+The agents list shows per agent whether it works, what issue it works on and its latest step.
+"Activity" opens a **live view** (popup, read-only): a console-style stream of the current run —
+text, thinking, tool calls, tool results (up to a few thousand characters each), errors — plus a
+header with state, task and status. It is a Server-Sent Events stream, `GET /agents/{id}/stream?ws=`
+(only for agents on the user's own machines, same check as before): the portal polls Multica's
+`GET /api/agents/{id}/tasks` and `GET /api/tasks/{id}/messages` every second and sends only messages
+newer than the last `seq` (`step` events; `head` on state change; `reset` when a new run starts;
+`problem` for errors). The browser inserts everything with `textContent`, keeps the last 1000 lines
+and has a "Follow" toggle; the stream closes with the dialog. Nothing can be written through it.
+
+It shows what the daemon reports to Multica (structured messages), not the CLI's raw stdout; latency
+is 1–2 s and a long tool call shows up when it finishes. `GET /agents/{id}/activity` (the old 5 s
+snapshot) remains. The machine page shows the machine's active tasks from `fleet-agent`'s
+`GET /v1/tasks` (`tasks_cli.py` in the image, cached 4 s).
 
 ## Model picker for agents
 

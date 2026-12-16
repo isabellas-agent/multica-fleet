@@ -116,6 +116,7 @@
       e.preventDefault();
       var d = openDialog(opener.getAttribute('data-open-dialog'));
       if (d && d.hasAttribute('data-load')) startLoading(d);
+      if (d && d.hasAttribute('data-live')) startLive(d);
       return;
     }
     var closer = e.target.closest('[data-close-dialog]');
@@ -149,6 +150,55 @@
         .then(function () { setTimeout(tick, 5000); });
     };
     tick();
+  }
+
+  // Dialogs with data-live="<url>" (agent live view) follow a read-only Server-Sent Events stream
+  // while open. Everything is inserted with textContent; the stream is closed with the dialog.
+  function startLive(d) {
+    if (d._live) return;
+    var body = d.querySelector('[data-live-body]');
+    var head = d.querySelector('[data-live-head]');
+    var status = d.querySelector('[data-live-status]');
+    var follow = d.querySelector('[data-live-follow]');
+    var es = new EventSource(d.getAttribute('data-live'), { withCredentials: true });
+    d._live = es;
+    var clear = function () { body.textContent = ''; };
+    var note = function (t) { if (status) status.textContent = t; };
+    var span = function (cls, text) {
+      var e = document.createElement('span');
+      e.className = cls; e.textContent = text; return e;
+    };
+    es.addEventListener('open', function () { note('Live · read-only'); });
+    es.addEventListener('error', function () { note('Reconnecting…'); });
+    es.addEventListener('reset', clear);
+    es.addEventListener('problem', function (e) { note(JSON.parse(e.data)); });
+    es.addEventListener('head', function (e) {
+      var h = JSON.parse(e.data);
+      head.textContent = '';
+      head.appendChild(span('state state-' + h.state, h.state));
+      head.appendChild(span('activity-what', h.what));
+      if (h.when) head.appendChild(span('hint', h.when));
+      if (h.status) head.appendChild(span('tag', h.status));
+    });
+    es.addEventListener('step', function (e) {
+      var s = JSON.parse(e.data);
+      var empty = body.querySelector('[data-live-empty]');
+      if (empty) empty.remove();
+      var row = document.createElement('div');
+      row.className = 'step step-' + s.kind;
+      if (s.label) row.appendChild(span('step-label', s.label));
+      row.appendChild(span('step-body', s.body));
+      body.appendChild(row);
+      while (body.children.length > 1000) body.removeChild(body.firstChild);
+      if (!follow || follow.checked) body.scrollTop = body.scrollHeight;
+    });
+    d.addEventListener('close', function () {
+      es.close(); d._live = null;
+      clear();
+      var p = document.createElement('p');
+      p.className = 'hint'; p.setAttribute('data-live-empty', ''); p.textContent = 'Connecting…';
+      body.appendChild(p);
+    }, { once: true });
   }
 
   // When the model changes, rebuild the thinking/effort dropdown from that model's discovered

@@ -19,19 +19,22 @@
 //!   CLI (runtime) changes (`/agents/models`).
 
 use std::collections::{BTreeMap, HashMap};
+use std::convert::Infallible;
 use std::time::Duration;
 
 use askama::Template;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Form, Router};
+use futures_util::StreamExt;
 use futures_util::future::join_all;
 use kube::api::ListParams;
 use kube::{Api, ResourceExt};
 use multica_client::{AgentTask, Client, ModelEntry, NewAgent, TaskMessage};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use api::{Account, Machine, SYSTEM_NAMESPACE};
@@ -45,6 +48,7 @@ pub fn routes() -> Router<AppState> {
         .route("/agents", get(list).post(create))
         .route("/agents/{id}", post(update))
         .route("/agents/{id}/activity", get(activity))
+        .route("/agents/{id}/stream", get(live))
         .route("/agents/models", get(models))
 }
 
@@ -1034,46 +1038,62 @@ pub fn tool_summary(input: Option<&serde_json::Map<String, Value>>) -> String {
         .unwrap_or_default()
 }
 
+/// Clip lengths for one transcript line: (text, thinking, tool result, error).
+const SHORT: [usize; 4] = [800, 300, 300, 600];
+const LONG: [usize; 4] = [8000, 4000, 6000, 6000];
+
+/// One transcript message as a step (`None` for unknown kinds and empty lines).
+fn step_of(m: &TaskMessage, lim: [usize; 4]) -> Option<Step> {
+    let s = match m.kind.as_str() {
+        "text" => Step {
+            kind: "text",
+            label: String::new(),
+            body: clip(&m.content, lim[0]),
+        },
+        "thinking" => Step {
+            kind: "thinking",
+            label: "thinking".into(),
+            body: clip(&m.content, lim[1]),
+        },
+        "tool_use" => Step {
+            kind: "tool",
+            label: if m.tool.is_empty() {
+                "tool".into()
+            } else {
+                m.tool.clone()
+            },
+            body: tool_summary(m.input.as_ref()),
+        },
+        "tool_result" => Step {
+            kind: "result",
+            label: "result".into(),
+            body: clip(&m.output, lim[2]),
+        },
+        "error" => Step {
+            kind: "error",
+            label: "error".into(),
+            body: clip(&m.content, lim[3]),
+        },
+        _ => return None,
+    };
+    (!(s.body.is_empty() && s.kind != "tool")).then_some(s)
+}
+
 /// The last `n` steps of a transcript, oldest first.
 pub fn steps(messages: &[TaskMessage], n: usize) -> Vec<Step> {
     let start = messages.len().saturating_sub(n);
     messages[start..]
         .iter()
-        .filter_map(|m| {
-            Some(match m.kind.as_str() {
-                "text" => Step {
-                    kind: "text",
-                    label: String::new(),
-                    body: clip(&m.content, 800),
-                },
-                "thinking" => Step {
-                    kind: "thinking",
-                    label: "thinking".into(),
-                    body: clip(&m.content, 300),
-                },
-                "tool_use" => Step {
-                    kind: "tool",
-                    label: if m.tool.is_empty() {
-                        "tool".into()
-                    } else {
-                        m.tool.clone()
-                    },
-                    body: tool_summary(m.input.as_ref()),
-                },
-                "tool_result" => Step {
-                    kind: "result",
-                    label: "result".into(),
-                    body: clip(&m.output, 300),
-                },
-                "error" => Step {
-                    kind: "error",
-                    label: "error".into(),
-                    body: clip(&m.content, 600),
-                },
-                _ => return None,
-            })
-        })
-        .filter(|s| !(s.body.is_empty() && s.kind != "tool"))
+        .filter_map(|m| step_of(m, SHORT))
+        .collect()
+}
+
+/// Steps of messages newer than `after` (by `seq`), with their seq, oldest first.
+pub fn new_steps(messages: &[TaskMessage], after: i64) -> Vec<(i64, Step)> {
+    let mut v: Vec<&TaskMessage> = messages.iter().filter(|m| m.seq > after).collect();
+    v.sort_by_key(|m| m.seq);
+    v.into_iter()
+        .filter_map(|m| step_of(m, LONG).map(|s| (m.seq, s)))
         .collect()
 }
 
@@ -1146,6 +1166,124 @@ async fn activity(
         },
     };
     Ok(Html(partial.render()?).into_response())
+}
+
+#[derive(Serialize)]
+struct LiveHead {
+    state: String,
+    what: String,
+    when: String,
+    status: String,
+    task: String,
+}
+
+fn live_event(name: &str, v: &impl Serialize) -> Result<Event, Infallible> {
+    Ok(Event::default()
+        .event(name)
+        .data(serde_json::to_string(v).unwrap_or_default()))
+}
+
+struct LiveState {
+    c: Client,
+    ws: String,
+    id: String,
+    task: String,
+    seq: i64,
+    head: String,
+    first: bool,
+}
+
+/// Read-only live view of an agent's work (Server-Sent Events). The portal polls Multica's run
+/// messages every second and sends only the new ones; `head` carries the state, `reset` marks a
+/// new run, `step` one transcript line. The stream never writes anything.
+async fn live(
+    State(st): State<AppState>,
+    User(user): User,
+    Path(id): Path<String>,
+    Query(q): Query<ActivityQuery>,
+) -> Result<Response, AppError> {
+    let a = match account(&st, &user).await? {
+        Ok(a) => a,
+        Err(r) => return Ok(r),
+    };
+    let server = st.0.config.multica_server_url.clone();
+    let c = client(&st, &a).await?;
+    let fleet = fleet_runtimes(&st, &a).await?;
+    let own = c
+        .agents(&q.ws)
+        .await
+        .map_err(|e| multica_err(&server, e))?
+        .into_iter()
+        .any(|ag| ag.id == id && fleet.contains_key(&ag.runtime_id));
+    if !own {
+        return Err(AppError(
+            StatusCode::NOT_FOUND,
+            "No such agent on your machines.".into(),
+        ));
+    }
+    let init = LiveState {
+        c,
+        ws: q.ws,
+        id,
+        task: String::new(),
+        seq: -1,
+        head: String::new(),
+        first: true,
+    };
+    let s = futures_util::stream::unfold(init, |mut s| async move {
+        if !s.first {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        s.first = false;
+        let mut out: Vec<Result<Event, Infallible>> = vec![];
+        match s.c.agent_tasks(&s.ws, &s.id, 1).await {
+            Ok(tasks) => {
+                let latest = tasks.first();
+                let act = activity_of(latest, time::OffsetDateTime::now_utc());
+                let head = LiveHead {
+                    state: act.state.clone(),
+                    what: act.what.clone(),
+                    when: act.when.clone(),
+                    status: latest.map(|t| t.status.clone()).unwrap_or_default(),
+                    task: latest.map(|t| t.id.clone()).unwrap_or_default(),
+                };
+                if head.task != s.task {
+                    s.task = head.task.clone();
+                    s.seq = -1;
+                    out.push(live_event("reset", &()));
+                }
+                if let Some(t) = latest {
+                    match s.c.task_messages(&s.ws, &t.id).await {
+                        Ok(m) => {
+                            for (seq, step) in new_steps(&m, s.seq) {
+                                s.seq = s.seq.max(seq);
+                                out.push(live_event(
+                                    "step",
+                                    &serde_json::json!({"kind": step.kind, "label": step.label, "body": step.body}),
+                                ));
+                            }
+                        }
+                        Err(e) => out.push(live_event(
+                            "problem",
+                            &format!("Transcript unavailable: {}", e.reason()),
+                        )),
+                    }
+                }
+                let key = serde_json::to_string(&head).unwrap_or_default();
+                if key != s.head {
+                    s.head = key;
+                    out.push(live_event("head", &head));
+                }
+            }
+            Err(e) => out.push(live_event(
+                "problem",
+                &format!("Status unavailable: {}", e.reason()),
+            )),
+        }
+        Some((futures_util::stream::iter(out), s))
+    })
+    .flatten();
+    Ok(Sse::new(s).keep_alive(KeepAlive::default()).into_response())
 }
 
 #[derive(Deserialize)]
@@ -1381,6 +1519,28 @@ mod tests {
         let fb: BTreeMap<String, String> = serde_json::from_str(&opts[1].fingerprints).unwrap();
         assert_eq!(fa["Y"], fb["Y"]);
         assert_ne!(fa["X"], fb["X"]);
+    }
+
+    #[test]
+    fn live_cursor() {
+        let m = |seq, kind: &str, content: &str| TaskMessage {
+            seq,
+            kind: kind.into(),
+            content: content.into(),
+            ..Default::default()
+        };
+        let all = vec![
+            m(2, "text", "b"),
+            m(1, "text", "a"),
+            m(3, "text", "c"),
+            m(4, "x", "?"),
+        ];
+        let v = new_steps(&all, -1);
+        assert_eq!(v.iter().map(|(s, _)| *s).collect::<Vec<_>>(), vec![1, 2, 3]);
+        let v = new_steps(&all, 2);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].1.body, "c");
+        assert!(new_steps(&all, 4).is_empty());
     }
 
     #[test]

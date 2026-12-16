@@ -111,11 +111,12 @@
         <button type="button" class="secondary" data-open-dialog="agent-edit-{{ ag.id }}">Edit</button>
       </div>
       <dialog id="agent-edit-{{ ag.id }}" class="modal">{% call agent_form(ag, true, runtimes.as_slice(), self.runtime_machines(), profiles.as_slice(), skillsets.as_slice(), subscriptions.as_slice(), ws.as_str(), user.csrf.as_str(), format!("/agents/{}", ag.id), ag.id.as_str()) %}{% endcall %}</dialog>
-      <dialog id="agent-activity-{{ ag.id }}" class="modal modal-wide" data-load="/agents/{{ ag.id }}/activity?ws={{ ws }}">
+      <dialog id="agent-activity-{{ ag.id }}" class="modal modal-wide" data-live="/agents/{{ ag.id }}/stream?ws={{ ws }}">
         <div class="modal-card">
-          <header class="modal-head"><h2>{{ ag.name }} <span class="hint">activity</span></h2><button type="button" class="icon-button" data-close-dialog aria-label="Close">×</button></header>
-          <div class="modal-body activity" data-load-target><p class="loading"><span class="spinner" aria-hidden="true"></span> Loading…</p></div>
-          <footer class="modal-foot"><span class="hint">Updates every 5 seconds while open.</span><button type="button" class="secondary" data-close-dialog>Close</button></footer>
+          <header class="modal-head"><h2>{{ ag.name }} <span class="hint">live view</span></h2><button type="button" class="icon-button" data-close-dialog aria-label="Close">×</button></header>
+          <div class="live-head activity-head" data-live-head><span class="state state-unknown">connecting</span></div>
+          <div class="modal-body activity live-console" data-live-body role="log" aria-live="off"><p class="hint" data-live-empty>Connecting…</p></div>
+          <footer class="modal-foot"><span class="hint" data-live-status>Read-only. Streams while open.</span><label class="hint"><input type="checkbox" data-live-follow checked> Follow</label><button type="button" class="secondary" data-close-dialog>Close</button></footer>
         </div>
       </dialog>
     </li>
