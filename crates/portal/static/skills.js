@@ -64,3 +64,70 @@
     })
     .catch(function (e) { status.textContent = 'Could not load the skill: ' + e.message; });
 })();
+
+// Explorer tree: VS Code style inline "new set / new skill / rename / delete" (the server routes are plain POST forms).
+(function () {
+  var root = document.querySelector('[data-skills]');
+  if (!root) return;
+  var body = root.querySelector('.tree-body');
+  var formTpl = root.querySelector('[data-tree-form-tpl]');
+  var postTpl = root.querySelector('[data-tree-post-tpl]');
+  var selected = root.dataset.set || '';
+  var enc = encodeURIComponent;
+
+  function mark() {
+    root.querySelectorAll('.tree-set').forEach(function (d) { d.classList.toggle('selected', d.dataset.setName === selected); });
+  }
+  mark();
+  function cancel() { root.querySelectorAll('.tree-input-row').forEach(function (f) { f.remove(); }); }
+  function inlineInput(host, where, action, value, cls) {
+    cancel();
+    var f = formTpl.content.firstElementChild.cloneNode(true);
+    f.action = action;
+    if (cls) f.classList.add(cls);
+    var i = f.querySelector('input[name=name]');
+    i.value = value || '';
+    i.placeholder = where;
+    host(f);
+    i.focus(); i.select();
+    i.addEventListener('keydown', function (e) { if (e.key === 'Escape') { e.preventDefault(); cancel(); } });
+    i.addEventListener('blur', function () { setTimeout(function () { if (f.isConnected && !i.value) f.remove(); }, 120); });
+    f.addEventListener('submit', function (e) { if (!f.checkValidity()) { e.preventDefault(); f.reportValidity(); } });
+  }
+  function newSet() {
+    inlineInput(function (f) { body.insertBefore(f, body.firstChild); var m = body.querySelector('[data-tree-empty]'); if (m) m.hidden = true; }, 'New skill set name', '/skills/sets', '', 'top');
+    body.scrollTop = 0;
+  }
+  function newSkill(set) {
+    var d = set ? root.querySelector('.tree-set[data-set-name="' + CSS.escape(set) + '"]') : null;
+    if (!d) { var h = root.querySelector('.tree-head'); h.classList.add('nudge'); newSet(); return; }
+    d.open = true; selected = set; mark();
+    inlineInput(function (f) { d.appendChild(f); }, 'New skill name', '/skills/sets/' + enc(set) + '/skills');
+  }
+  function post(action, confirmMsg) {
+    if (confirmMsg && !window.confirm(confirmMsg)) return;
+    var f = postTpl.content.firstElementChild.cloneNode(true);
+    f.action = action; root.appendChild(f); f.submit();
+  }
+
+  root.addEventListener('click', function (e) {
+    var t = e.target.closest('button, a, summary');
+    if (!t || !root.contains(t)) return;
+    var d = t.closest('.tree-set');
+    if (t.matches('[data-tree-new-set]')) return newSet();
+    if (t.matches('[data-tree-new-skill]')) return newSkill(selected);
+    if (t.matches('[data-tree-collapse]')) { root.querySelectorAll('.tree-set').forEach(function (x) { x.open = false; }); return; }
+    if (d && t.matches('[data-tree-add]')) { e.preventDefault(); return newSkill(d.dataset.setName); }
+    if (d && t.matches('[data-tree-rename]')) {
+      e.preventDefault();
+      var s = d.dataset.setName, sum = d.querySelector('summary');
+      return inlineInput(function (f) { f.style.marginLeft = '.75rem'; sum.insertAdjacentElement('afterend', f); d.open = true; }, 'Rename set', '/skills/sets/' + enc(s) + '/rename', s);
+    }
+    if (d && t.matches('[data-tree-delete]')) {
+      e.preventDefault();
+      var n = d.dataset.setName;
+      return post('/skills/sets/' + enc(n) + '/delete', 'Delete the skill set ' + n + ' and all its skills?');
+    }
+    if (t.tagName === 'SUMMARY' && d) { selected = d.dataset.setName; mark(); }
+  });
+})();

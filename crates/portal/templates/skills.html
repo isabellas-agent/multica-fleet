@@ -13,39 +13,47 @@
 {% if let Some(e) = error %}<div class="alert alert-error" role="alert"><p>{{ e }}</p></div>{% endif %}
 
 <div class="skills" data-skills data-csrf="{{ user.csrf }}" data-set="{{ open_set }}" data-skill="{{ open_skill }}">
-  <aside class="skills-tree card">
-    <form method="post" action="/skills/sets" class="skills-new">
-      <input type="hidden" name="csrf" value="{{ user.csrf }}">
-      <input name="name" placeholder="New skill set" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_.\-]*" aria-label="New skill set name">
-      <button type="submit" title="Create skill set">+</button>
-    </form>
-    {% if sets.is_empty() %}<p class="hint skills-empty">No skill sets yet. Name one above, e.g. <code>devops</code>.</p>{% endif %}
+  <aside class="skills-tree card" aria-label="Skill explorer">
+    <div class="tree-head">
+      <span class="tree-title">Explorer</span>
+      <span class="tree-tools">
+        <button type="button" class="icon-btn" data-tree-new-set title="New skill set" aria-label="New skill set"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3.5A1 1 0 0 1 2.5 2.5h3l1.5 1.5h6.5a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1zM8 6.5v4M6 8.5h4"/></svg></button>
+        <button type="button" class="icon-btn" data-tree-new-skill title="New skill in the selected set" aria-label="New skill in the selected set"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9 1.5H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V5.5zM9 1.5v4h4M8 8v4M6 10h4"/></svg></button>
+        <button type="button" class="icon-btn" data-tree-collapse title="Collapse all" aria-label="Collapse all"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3.5h10M3 8h10M3 12.5h10M5.5 6l2.5-2 2.5 2M5.5 10l2.5 2 2.5-2"/></svg></button>
+      </span>
+    </div>
+    <div class="tree-body" role="tree">
+    {% if sets.is_empty() %}<p class="hint skills-empty" data-tree-empty>No skill sets yet. Use the folder button above to create one, e.g. <code>devops</code>.</p>{% endif %}
     {% for s in sets %}
-    <details class="skills-set"{% if s.name == open_set.as_str() %} open{% endif %}>
-      <summary><span class="skills-set-name">{{ s.name }}</span><span class="hint">{{ s.skills.len() }}</span></summary>
-      <ul>
+    <details class="tree-set" data-set-name="{{ s.name }}"{% if s.name == open_set.as_str() %} open{% endif %}>
+      <summary role="treeitem">
+        <svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
+        <svg class="ico ico-folder" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3.5A1 1 0 0 1 2.5 2.5h3l1.5 1.5h6.5a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z"/></svg>
+        <span class="tree-label">{{ s.name }}</span>
+        <span class="tree-count">{{ s.skills.len() }}</span>
+        <span class="tree-actions">
+          <button type="button" class="icon-btn" data-tree-add title="New skill in {{ s.name }}" aria-label="New skill in {{ s.name }}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></button>
+          <button type="button" class="icon-btn" data-tree-rename title="Rename {{ s.name }}" aria-label="Rename {{ s.name }}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 13.5v-2.8l7.7-7.7 2.8 2.8-7.7 7.7zM9 4.3l2.8 2.8"/></svg></button>
+          <button type="button" class="icon-btn danger" data-tree-delete title="Delete {{ s.name }}" aria-label="Delete {{ s.name }}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.5 8.5h6l.5-8.5M7 7v4M9 7v4"/></svg></button>
+        </span>
+      </summary>
+      <ul class="tree-children" role="group">
         {% for k in s.skills %}
-        <li><a href="/skills?set={{ s.name }}&amp;skill={{ k }}" data-skill-link data-set="{{ s.name }}" data-skill="{{ k }}"{% if s.name == open_set.as_str() %}{% if k.as_str() == open_skill.as_str() %} class="active"{% endif %}{% endif %}>{{ k }}</a></li>
+        <li><a href="/skills?set={{ s.name }}&amp;skill={{ k }}" role="treeitem" data-skill-link data-set="{{ s.name }}" data-skill="{{ k }}"{% if s.name == open_set.as_str() %}{% if k.as_str() == open_skill.as_str() %} class="active" aria-current="true"{% endif %}{% endif %}><svg class="ico ico-file" viewBox="0 0 16 16" aria-hidden="true"><path d="M9 1.5H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V5.5zM9 1.5v4h4"/></svg><span class="tree-label">{{ k }}</span></a></li>
         {% endfor %}
       </ul>
-      <form method="post" action="/skills/sets/{{ s.name }}/skills" class="skills-new">
-        <input type="hidden" name="csrf" value="{{ user.csrf }}">
-        <input name="name" placeholder="New skill" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_.\-]*" aria-label="New skill name in {{ s.name }}">
-        <button type="submit" class="secondary" title="Create skill">+</button>
-      </form>
-      <div class="skills-set-actions">
-        <form method="post" action="/skills/sets/{{ s.name }}/rename" class="skills-new">
-          <input type="hidden" name="csrf" value="{{ user.csrf }}">
-          <input name="name" value="{{ s.name }}" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_.\-]*" aria-label="Rename {{ s.name }}">
-          <button type="submit" class="secondary">Rename</button>
-        </form>
-        <form method="post" action="/skills/sets/{{ s.name }}/delete" data-confirm="Delete the skill set {{ s.name }} and all its skills?">
-          <input type="hidden" name="csrf" value="{{ user.csrf }}">
-          <button type="submit" class="secondary danger">Delete set</button>
-        </form>
-      </div>
     </details>
     {% endfor %}
+    </div>
+    <template data-tree-form-tpl>
+      <form method="post" class="tree-input-row">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}">
+        <input name="name" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_.\-]*" autocomplete="off" spellcheck="false" title="Letters, digits, _ . and - (must start with a letter or digit)">
+      </form>
+    </template>
+    <template data-tree-post-tpl>
+      <form method="post" hidden><input type="hidden" name="csrf" value="{{ user.csrf }}"></form>
+    </template>
   </aside>
 
   <section class="skills-main card">
