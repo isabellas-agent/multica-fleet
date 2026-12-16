@@ -19,7 +19,7 @@
     </div>
     {% call kv::kv_editor("vars", p.vars_text, "Variables", "tokens, API keys, settings") %}{% endcall %}
     <fieldset>
-      <legend>MCP servers <small class="hint">defined by the admins for your groups</small></legend>
+      <legend>MCP servers <small class="hint">defined by the admins for your groups, and <a href="/mcp">your own</a> (<code>user-…</code>)</small></legend>
       {% if mcp.is_empty() %}<p class="hint">No MCP servers are available to you.</p>{% endif %}
       <div class="choice-list">
       {% for m in mcp %}

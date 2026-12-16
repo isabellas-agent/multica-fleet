@@ -195,6 +195,96 @@ pub fn placeholders(s: &McpServerSpec) -> Vec<String> {
     out
 }
 
+/// Prefix of the names under which a user's own MCP servers are offered and stored in agent
+/// profiles; keeps them apart from the admin-managed `McpServer`s (names starting with it are
+/// never resolved from those).
+pub const USER_PREFIX: &str = "user-";
+
+/// Key in the agent profiles Secret holding the account's own MCP servers
+/// (`{name: {"url", "headers"}}`, names without the prefix). Consumed by the controller, never
+/// handed to a machine.
+pub const USER_MCP_KEY: &str = "user-mcp.map";
+
+/// A streamable-HTTP MCP server configured by a user in the portal.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct UserMcp {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+}
+
+/// Name a user server (stored as `name`) goes by in agent profiles and on the machine.
+pub fn user_name(name: &str) -> String {
+    format!("{USER_PREFIX}{name}")
+}
+
+/// Short name of a user server: letters, digits, `_` and `-`, so that `user-<name>` stays a valid
+/// server name.
+pub fn valid_user_name(n: &str) -> bool {
+    n.len() <= 64 - USER_PREFIX.len() && valid_name(n)
+}
+
+/// HTTP header field name (token characters).
+pub fn valid_header_name(n: &str) -> bool {
+    !n.is_empty()
+        && n.len() <= 128
+        && n.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+}
+
+pub fn validate_user(name: &str, m: &UserMcp) -> Result<(), String> {
+    if !valid_user_name(name) {
+        return Err("name: 1–58 characters of A-Z a-z 0-9 _ -".into());
+    }
+    let url = m.url.trim();
+    if !(url.starts_with("http://") || url.starts_with("https://"))
+        || url.contains(char::is_whitespace)
+    {
+        return Err("the URL must start with http:// or https://".into());
+    }
+    if m.headers.len() > 50 {
+        return Err("at most 50 headers".into());
+    }
+    for (k, v) in &m.headers {
+        if !valid_header_name(k) {
+            return Err(format!("{k:?} is not a valid header name"));
+        }
+        if v.len() > 8 * 1024 || v.contains(['\r', '\n', '\0']) {
+            return Err(format!("the value of header {k} is not valid"));
+        }
+    }
+    Ok(())
+}
+
+/// The user server in the machine image's profile format.
+pub fn user_server_config(m: &UserMcp) -> Value {
+    let mut c = Map::new();
+    c.insert("type".into(), json!("http"));
+    c.insert("url".into(), json!(m.url.trim()));
+    if !m.headers.is_empty() {
+        c.insert("headers".into(), json!(m.headers));
+    }
+    Value::Object(c)
+}
+
+/// `${VAR}` placeholders (see [`placeholders`]) in a user server's URL and headers.
+pub fn user_placeholders(m: &UserMcp) -> Vec<String> {
+    placeholders(&McpServerSpec {
+        url: Some(m.url.clone()),
+        headers: m.headers.clone(),
+        ..Default::default()
+    })
+}
+
+/// The account's own servers from the stored map (invalid entries are dropped).
+pub fn parse_user_map(raw: &Value) -> BTreeMap<String, UserMcp> {
+    serde_json::from_value::<BTreeMap<String, UserMcp>>(raw.clone())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(n, m)| validate_user(n, m).is_ok())
+        .collect()
+}
+
 /// Key of an agent profile listing the MCP servers it uses (by name).
 pub const PROFILE_REFS: &str = "mcpServers";
 
@@ -202,7 +292,12 @@ pub const PROFILE_REFS: &str = "mcpServers";
 /// machine reads (`{"description", "vars", "mcp": {name: config}}`): servers the account may use
 /// and that are valid are resolved, unknown or forbidden names are dropped. MCP configuration
 /// written into a profile directly (`mcp`) is ignored: MCP servers come only from `McpServer`s.
-pub fn resolve_profile(doc: &Value, servers: &[McpServer], groups: &[String]) -> Value {
+pub fn resolve_profile(
+    doc: &Value,
+    servers: &[McpServer],
+    user_servers: &BTreeMap<String, UserMcp>,
+    groups: &[String],
+) -> Value {
     let mut mcp = Map::new();
     for name in doc[PROFILE_REFS]
         .as_array()
@@ -210,6 +305,12 @@ pub fn resolve_profile(doc: &Value, servers: &[McpServer], groups: &[String]) ->
         .flatten()
         .filter_map(Value::as_str)
     {
+        if let Some(short) = name.strip_prefix(USER_PREFIX) {
+            if let Some(m) = user_servers.get(short) {
+                mcp.insert(name.to_string(), user_server_config(m));
+            }
+            continue;
+        }
         let found = servers
             .iter()
             .find(|s| s.metadata.name.as_deref() == Some(name));
@@ -282,12 +383,51 @@ mod tests {
             "mcpServers": ["gitea", "docs", "broken", "missing"],
             "mcp": {"own": {"command": "evil"}}
         });
-        let out = resolve_profile(&doc, &servers, &["dev".into()]);
+        let out = resolve_profile(&doc, &servers, &BTreeMap::new(), &["dev".into()]);
         assert_eq!(out["vars"], json!({"A": "1"}));
         let names: Vec<_> = out["mcp"].as_object().unwrap().keys().cloned().collect();
         assert_eq!(names, ["docs", "gitea"]);
-        let out = resolve_profile(&doc, &servers, &[]);
+        let out = resolve_profile(&doc, &servers, &BTreeMap::new(), &[]);
         let names: Vec<_> = out["mcp"].as_object().unwrap().keys().cloned().collect();
         assert_eq!(names, ["docs"]);
+    }
+
+    #[test]
+    fn user_servers() {
+        let m = UserMcp {
+            url: "https://mcp.example/mcp".into(),
+            headers: BTreeMap::from([("Authorization".into(), "Bearer ${KEY}".into())]),
+        };
+        assert_eq!(validate_user("docs", &m), Ok(()));
+        assert_eq!(user_placeholders(&m), ["KEY"]);
+        for (n, url, h) in [
+            ("a.b", "https://x", "X"),
+            ("a", "ftp://x", "X"),
+            ("a", "https://x y", "X"),
+            ("a", "https://x", "Bad Name"),
+        ] {
+            let m = UserMcp {
+                url: url.into(),
+                headers: BTreeMap::from([(h.into(), "v".into())]),
+            };
+            assert!(validate_user(n, &m).is_err(), "{n} {url} {h}");
+        }
+        let bad_val = UserMcp {
+            url: "https://x".into(),
+            headers: BTreeMap::from([("X".into(), "a\nb".into())]),
+        };
+        assert!(validate_user("a", &bad_val).is_err());
+        let users = BTreeMap::from([("docs".to_string(), m)]);
+        // an admin server named like a user server is never used for the prefix
+        let servers = [server("user-docs", "url: https://admin")];
+        let doc = json!({"mcpServers": ["user-docs", "user-gone"]});
+        let out = resolve_profile(&doc, &servers, &users, &[]);
+        assert_eq!(out["mcp"]["user-docs"]["url"], "https://mcp.example/mcp");
+        assert_eq!(out["mcp"]["user-docs"]["type"], "http");
+        assert_eq!(out["mcp"].as_object().unwrap().len(), 1);
+        assert_eq!(
+            parse_user_map(&json!({"ok": {"url": "https://x"}, "bad": {"url": "nope"}})).len(),
+            1
+        );
     }
 }
