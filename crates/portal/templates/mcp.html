@@ -44,14 +44,13 @@
   {% else %}
   <div class="table-wrap">
   <table class="machines">
-    <thead><tr><th>Name</th><th>URL</th><th>Headers</th><th>Used by</th><th></th></tr></thead>
+    <thead><tr><th>Name</th><th>URL</th><th>Headers</th><th></th></tr></thead>
     <tbody>
     {% for s in servers %}
       <tr>
         <td><strong>{{ s.full }}</strong></td>
         <td><code>{{ s.url }}</code></td>
         <td>{% for h in s.header_names %}<span class="tag">{{ h }}</span> {% else %}<span class="hint">none</span>{% endfor %}</td>
-        <td>{% if s.used_by.is_empty() %}<span class="hint">no agent profile</span>{% else %}{{ s.used_by.join(", ") }}{% endif %}</td>
         <td class="actions end">
           <button type="button" class="secondary" data-open-dialog="mcp-edit-{{ s.name }}">Edit</button>
           <form method="post" action="/mcp/{{ s.name }}/delete" data-confirm="Delete MCP server {{ s.full }}?"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary danger" type="submit">Delete</button></form>
