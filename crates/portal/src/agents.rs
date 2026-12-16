@@ -823,6 +823,7 @@ async fn create(
         instructions: f.instructions.trim().into(),
         model: f.model.trim().into(),
         thinking_level: f.thinking_level.trim().into(),
+        max_concurrent_tasks: Some(multica_client::MAX_AGENT_CONCURRENCY),
         ..Default::default()
     };
     match c.create_agent(&f.ws, &new).await {

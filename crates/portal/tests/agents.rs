@@ -179,7 +179,7 @@ async fn multica() -> MockServer {
     Mock::given(method("POST"))
         .and(path("/api/agents"))
         .and(body_partial_json(
-            json!({"name": "Rev", "runtime_id": "rt-1"}),
+            json!({"name": "Rev", "runtime_id": "rt-1", "max_concurrent_tasks": 50}),
         ))
         .respond_with(ResponseTemplate::new(201).set_body_json(
             json!({"id": "ag-3", "workspace_id": "ws-1", "name": "Rev", "runtime_id": "rt-1"}),
