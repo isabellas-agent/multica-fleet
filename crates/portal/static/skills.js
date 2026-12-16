@@ -146,6 +146,14 @@
     if (!t || !root.contains(t)) return;
     var d = t.closest('.tree-set');
     if (t.matches('[data-tree-new-set]')) return newSet();
+    if (t.matches('[data-tree-upload]')) {
+      var dlg = document.getElementById('skills-upload');
+      if (!dlg) return;
+      var sel = dlg.querySelector('[data-upload-set]');
+      if (sel && selected) sel.value = selected;
+      if (typeof dlg.showModal === 'function' && !dlg.open) dlg.showModal();
+      return;
+    }
     if (t.matches('[data-tree-new-skill]')) return newSkill(selected);
     if (t.matches('[data-tree-collapse]')) { root.querySelectorAll('.tree-set').forEach(function (x) { x.open = false; }); return; }
     if (d && t.matches('[data-tree-add]')) { e.preventDefault(); return newSkill(d.dataset.setName); }
@@ -160,5 +168,20 @@
       return post('/skills/sets/' + enc(n) + '/delete', 'Delete the skill set ' + n + ' and all its skills?');
     }
     if (t.tagName === 'SUMMARY' && d) { selected = d.dataset.setName; mark(); }
+  });
+})();
+
+// Upload dialog: at least one markdown file or a folder must be chosen.
+(function () {
+  var form = document.querySelector('[data-skill-upload-form]');
+  if (!form) return;
+  form.addEventListener('submit', function (e) {
+    var inputs = form.querySelectorAll('input[name=files]');
+    var any = false;
+    inputs.forEach(function (i) { if (i.files && i.files.length) any = true; });
+    if (!any) {
+      e.preventDefault();
+      window.alert('Choose a markdown file or a folder to upload.');
+    }
   });
 })();

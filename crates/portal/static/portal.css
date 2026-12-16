@@ -394,6 +394,7 @@ dialog.modal[open] { animation: pop .14s ease-out; }
 .modal-head h2 { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
 .modal-body { padding: 1.25rem; overflow-y: auto; }
 .modal-foot { display: flex; align-items: center; justify-content: flex-end; gap: .6rem; padding: .85rem 1.25rem; border-top: 1px solid var(--border); background: var(--surface-2); border-radius: 0 0 var(--radius) var(--radius); }
+.modal-foot button { min-width: 8rem; }
 .modal-foot .hint { margin-right: auto; }
 .icon-button { background: transparent; border: 0; color: var(--muted); font-size: 1.4rem; line-height: 1; padding: .1rem .45rem; box-shadow: none; }
 .icon-button:hover { background: var(--surface-2); color: var(--text); border: 0; }
@@ -539,7 +540,9 @@ body.resizing { cursor: col-resize; user-select: none; }
 .skills-empty-main { padding: 3rem 2rem; text-align: center; }
 .skills-editor { display: flex; flex-direction: column; height: 100%; }
 .skills-bar { display: flex; align-items: center; gap: .75rem; padding: .6rem .9rem; border-bottom: 1px solid var(--border); }
-.skills-bar-actions { margin-left: auto; display: flex; gap: .5rem; }
+.skills-bar-actions { margin-left: auto; display: flex; gap: .5rem; align-items: center; }
+.skills-bar-actions form { margin: 0; display: flex; }
+.skills-bar-actions button { min-width: 5.5rem; padding: .5rem .95rem; font-size: .92rem; line-height: 1.5; }
 .skills-panes { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; }
 .skills-source { min-width: 0; min-height: 0; border-right: 1px solid var(--border); overflow: hidden; }
 .skills-source .cm-editor { height: 100%; }

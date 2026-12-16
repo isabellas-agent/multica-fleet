@@ -8,7 +8,7 @@ use std::path::{Path as FsPath, PathBuf};
 
 use askama::Template;
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
@@ -24,6 +24,8 @@ pub const MAX_SKILL_BYTES: usize = 256 * 1024;
 /// Limits per account, so a volume cannot be filled through the portal.
 pub const MAX_SETS: usize = 100;
 pub const MAX_SKILLS_PER_SET: usize = 200;
+/// Largest multipart upload (a folder of skills) accepted at once.
+pub const MAX_UPLOAD_BYTES: usize = 8 * 1024 * 1024;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -32,6 +34,10 @@ pub fn routes() -> Router<AppState> {
         .route("/skills/sets/{set}/rename", post(rename_set))
         .route("/skills/sets/{set}/delete", post(delete_set))
         .route("/skills/sets/{set}/skills", post(create_skill))
+        .route(
+            "/skills/upload",
+            post(upload_skills).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
+        )
         .route(
             "/skills/sets/{set}/skills/{skill}",
             get(read_skill).put(write_skill),
@@ -226,6 +232,7 @@ struct SkillsPage {
     open_set: String,
     open_skill: String,
     error: Option<String>,
+    notice: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -235,6 +242,7 @@ struct PageQuery {
     #[serde(default)]
     skill: String,
     error: Option<String>,
+    notice: Option<String>,
 }
 
 async fn store_of(st: &AppState, user: &Session) -> Result<Result<Store, Response>, AppError> {
@@ -307,6 +315,7 @@ async fn page_handler(
         open_set: q.set,
         open_skill: q.skill,
         error: q.error,
+        notice: q.notice,
     }
     .render()?;
     // CodeMirror injects its own <style> elements: this page (only) allows inline styles.
@@ -406,6 +415,187 @@ async fn create_skill(
         Ok(()) => back(&set, name, None),
         Err(e) => back(&set, "", Some(&e)),
     })
+}
+
+/// A skill name from an uploaded path: `foo.md` -> `foo`; a Claude-style `<dir>/SKILL.md` ->
+/// `<dir>`. Otherwise fall back to the front matter `name:`.
+fn uploaded_name(path: &str, text: &str) -> Option<String> {
+    let path = path.replace('\\', "/");
+    let parts: Vec<&str> = path
+        .split('/')
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect();
+    let base = parts.last()?;
+    let lower = base.to_ascii_lowercase();
+    let stem = lower
+        .strip_suffix(".markdown")
+        .or_else(|| lower.strip_suffix(".md"))?;
+    if stem == "skill" {
+        if parts.len() >= 2 {
+            let parent = parts[parts.len() - 2];
+            if valid_name(parent) {
+                return Some(parent.to_string());
+            }
+        }
+    } else if valid_name(stem) {
+        return Some(stem.to_string());
+    }
+    front_matter_name(text).filter(|n| valid_name(n))
+}
+
+fn front_matter_name(text: &str) -> Option<String> {
+    let mut lines = text.lines();
+    if lines.next()?.trim() != "---" {
+        return None;
+    }
+    for line in lines {
+        let line = line.trim();
+        if line == "---" {
+            break;
+        }
+        if let Some(rest) = line.strip_prefix("name:") {
+            let v = rest.trim().trim_matches('"').trim_matches('\'');
+            if valid_name(v) {
+                return Some(v.to_string());
+            }
+        }
+    }
+    None
+}
+
+async fn upload_skills(
+    State(st): State<AppState>,
+    User(user): User,
+    mut multipart: Multipart,
+) -> Result<Response, AppError> {
+    let store = match store_of(&st, &user).await? {
+        Ok(s) => s,
+        Err(r) => return Ok(r),
+    };
+    let mut csrf = String::new();
+    let mut set = String::new();
+    let mut files: Vec<(String, String)> = vec![];
+    let mut error: Option<String> = None;
+    let mut total = 0usize;
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| AppError(StatusCode::BAD_REQUEST, format!("Upload failed: {e}")))?
+    {
+        let field_name = field.name().unwrap_or_default().to_string();
+        if field_name == "csrf" {
+            csrf = field
+                .text()
+                .await
+                .map_err(|e| AppError(StatusCode::BAD_REQUEST, format!("Upload failed: {e}")))?;
+            continue;
+        }
+        if field_name == "set" {
+            set = field
+                .text()
+                .await
+                .map_err(|e| AppError(StatusCode::BAD_REQUEST, format!("Upload failed: {e}")))?;
+            continue;
+        }
+        if field_name != "files" {
+            continue;
+        }
+        let filename = field.file_name().unwrap_or_default().to_string();
+        let data = field
+            .bytes()
+            .await
+            .map_err(|e| AppError(StatusCode::BAD_REQUEST, format!("Upload failed: {e}")))?;
+        total += data.len();
+        if total > MAX_UPLOAD_BYTES {
+            error = Some(format!(
+                "The upload is larger than {} MiB.",
+                MAX_UPLOAD_BYTES / (1024 * 1024)
+            ));
+            break;
+        }
+        if filename.is_empty() {
+            continue;
+        }
+        let path = filename.replace('\\', "/");
+        let lower = path.to_ascii_lowercase();
+        let is_md = lower.ends_with(".md") || lower.ends_with(".markdown");
+        if !is_md {
+            // Folder uploads often contain images and other supporting files: skip those.
+            if path.contains('/') {
+                continue;
+            }
+            error = Some(format!(
+                "{filename}: only markdown (.md) files can be uploaded as skills."
+            ));
+            continue;
+        }
+        if data.len() > MAX_SKILL_BYTES {
+            error = Some(format!(
+                "{filename}: a skill may be {} KiB at most.",
+                MAX_SKILL_BYTES / 1024
+            ));
+            continue;
+        }
+        let Ok(text) = std::str::from_utf8(&data) else {
+            error = Some(format!("{filename}: the skill must be UTF-8 text."));
+            continue;
+        };
+        let Some(name) = uploaded_name(&filename, text) else {
+            error = Some(format!(
+                "{filename}: cannot use this as a skill name (letters, digits, `_`, `-`, `.`; at most 64 characters)."
+            ));
+            continue;
+        };
+        files.push((name, text.to_string()));
+    }
+    csrf_check(&user, &csrf)?;
+    let set = set.trim();
+    if error.is_none() {
+        if files.is_empty() {
+            error = Some("No markdown skill files found in the upload.".into());
+        } else if store.list().iter().all(|s| s.name != set) {
+            error = Some("No such skill set.".into());
+        } else {
+            let existing: std::collections::BTreeSet<String> = store
+                .list()
+                .into_iter()
+                .find(|s| s.name == set)
+                .map(|s| s.skills.into_iter().collect())
+                .unwrap_or_default();
+            let additions: std::collections::BTreeSet<&str> = files
+                .iter()
+                .map(|(n, _)| n.as_str())
+                .filter(|n| !existing.contains(*n))
+                .collect();
+            if existing.len() + additions.len() > MAX_SKILLS_PER_SET {
+                error = Some(format!("At most {MAX_SKILLS_PER_SET} skills per set."));
+            }
+        }
+    }
+    if let Some(e) = error {
+        return Ok(back(set, "", Some(&e)));
+    }
+    let mut names = vec![];
+    for (name, text) in &files {
+        if let Err(e) = store.write(set, name, text) {
+            return Ok(back(set, "", Some(&e)));
+        }
+        names.push(name.as_str());
+    }
+    let first = names.first().copied().unwrap_or_default();
+    let notice = if names.len() == 1 {
+        format!("Uploaded {}.", names[0])
+    } else {
+        format!("Uploaded {} skills.", names.len())
+    };
+    let url = format!(
+        "/skills?set={}&skill={}&notice={}",
+        enc(set),
+        enc(first),
+        enc(&notice)
+    );
+    Ok(Redirect::to(&url).into_response())
 }
 
 async fn delete_skill(
@@ -544,5 +734,31 @@ mod tests {
         );
         assert_eq!(picked_sets(&m, "ag1"), ["a", "b"]);
         assert!(picked_sets(&m, "other").is_empty());
+    }
+
+    #[test]
+    fn uploads_take_names_from_paths_and_front_matter() {
+        assert_eq!(
+            uploaded_name("wasser.md", "---\nname: other\n---\n"),
+            Some("wasser".into())
+        );
+        assert_eq!(
+            uploaded_name("my-skill/SKILL.md", "---\nname: nope\n---\n"),
+            Some("my-skill".into())
+        );
+        assert_eq!(
+            uploaded_name("SKILL.md", "---\nname: from-matter\n---\n"),
+            Some("from-matter".into())
+        );
+        assert_eq!(
+            uploaded_name("folder/sub/thing.markdown", "x"),
+            Some("thing".into())
+        );
+        assert_eq!(uploaded_name("bad name.md", "x"), None);
+        assert_eq!(uploaded_name("notes.txt", "x"), None);
+        assert_eq!(
+            uploaded_name("SKILL.md", "---\nname: bad name\n---\n"),
+            None
+        );
     }
 }

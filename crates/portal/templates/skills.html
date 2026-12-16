@@ -11,6 +11,7 @@
   </div>
 </div>
 {% if let Some(e) = error %}<div class="alert alert-error" role="alert"><p>{{ e }}</p></div>{% endif %}
+{% if let Some(n) = notice %}<div class="alert alert-ok" role="status"><p>{{ n }}</p></div>{% endif %}
 
 <div class="skills" data-skills data-csrf="{{ user.csrf }}" data-set="{{ open_set }}" data-skill="{{ open_skill }}">
   <aside class="skills-tree card" aria-label="Skill explorer">
@@ -19,6 +20,7 @@
       <span class="tree-tools">
         <button type="button" class="icon-btn" data-tree-new-set title="New skill set" aria-label="New skill set"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3.5A1 1 0 0 1 2.5 2.5h3l1.5 1.5h6.5a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1zM8 6.5v4M6 8.5h4"/></svg></button>
         <button type="button" class="icon-btn" data-tree-new-skill title="New skill in the selected set" aria-label="New skill in the selected set"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9 1.5H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V5.5zM9 1.5v4h4M8 8v4M6 10h4"/></svg></button>
+        <button type="button" class="icon-btn" data-tree-upload title="Upload skill file or folder" aria-label="Upload skill file or folder"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 10.5V2.5M5 5.5l3-3 3 3M2.5 9.5v3a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-3"/></svg></button>
         <button type="button" class="icon-btn" data-tree-collapse title="Collapse all" aria-label="Collapse all"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3.5h10M3 8h10M3 12.5h10M5.5 6l2.5-2 2.5 2M5.5 10l2.5 2 2.5-2"/></svg></button>
       </span>
     </div>
@@ -81,6 +83,29 @@
     </div>
   </section>
 </div>
+<dialog id="skills-upload" class="modal">
+  <form method="post" action="/skills/upload" enctype="multipart/form-data" class="modal-card" data-skill-upload-form>
+    <header class="modal-head">
+      <h2>Upload skills</h2>
+      <button type="button" class="icon-button" data-close-dialog aria-label="Close">×</button>
+    </header>
+    <div class="modal-body stack">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <label>Skill set <small>uploads go into this set</small>
+        <select name="set" data-upload-set required>
+          {% for s in sets %}<option value="{{ s.name }}"{% if s.name == open_set.as_str() %} selected{% endif %}>{{ s.name }}</option>{% endfor %}
+        </select>
+      </label>
+      {% if sets.is_empty() %}<p class="hint">Create a skill set first (the folder button in the explorer), then upload into it.</p>{% endif %}
+      <label>Markdown file(s) <small>one skill per .md file</small><input type="file" name="files" accept=".md,.markdown,text/markdown" multiple></label>
+      <label>Folder <small>a folder of .md skills, or a skill folder with SKILL.md</small><input type="file" name="files" webkitdirectory></label>
+    </div>
+    <footer class="modal-foot">
+      <button type="button" class="secondary" data-close-dialog>Cancel</button>
+      <button type="submit"{% if sets.is_empty() %} disabled{% endif %}>Upload</button>
+    </footer>
+  </form>
+</dialog>
 <script src="/static/skills-editor.js" defer></script>
 <script src="/static/skills.js" defer></script>
 {% endblock %}
