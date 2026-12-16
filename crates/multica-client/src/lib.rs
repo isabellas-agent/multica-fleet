@@ -551,6 +551,22 @@ impl Client {
         .await
     }
 
+    /// Removes an agent: Multica "archives" agents (`POST /api/agents/{id}/archive`), which is
+    /// what its own delete button does; the agent's history stays, it can no longer be assigned.
+    pub async fn archive_agent(&self, workspace: &str, id: &str) -> Result<()> {
+        Self::send(
+            self.req(
+                Method::POST,
+                &format!("/api/agents/{id}/archive"),
+                Some(workspace),
+            )
+            .header("content-type", "application/json")
+            .body("{}"),
+        )
+        .await?;
+        Ok(())
+    }
+
     /// Asks the daemon to list the models of a runtime's CLI (`POST /api/runtimes/{id}/models`).
     /// `force` bypasses the server's catalog cache. The answer may still be pending: poll it with
     /// [`Client::model_list_request`].
@@ -761,6 +777,18 @@ mod tests {
         };
         let rt = client.update_runtime("ws1", "r1", &upd).await.unwrap();
         assert_eq!(rt.shared_with, ["u2"]);
+    }
+
+    #[tokio::test]
+    async fn archive_agent_posts_to_archive() {
+        let (server, client) = setup().await;
+        Mock::given(method("POST"))
+            .and(path("/api/agents/a1/archive"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        client.archive_agent("ws1", "a1").await.unwrap();
     }
 
     #[tokio::test]

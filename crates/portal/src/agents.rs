@@ -47,6 +47,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/agents", get(list).post(create))
         .route("/agents/{id}", post(update))
+        .route("/agents/{id}/delete", post(delete))
         .route("/agents/{id}/activity", get(activity))
         .route("/agents/{id}/stream", get(live))
         .route("/agents/models", get(models))
@@ -687,6 +688,65 @@ async fn list(
         error: q.error,
     })?
     .into_response())
+}
+
+#[derive(Deserialize)]
+struct DeleteForm {
+    csrf: String,
+    ws: String,
+}
+
+/// Deletes an agent of one of the account's machines (Multica archives it) and forgets its
+/// subscription / profile / skill set assignment.
+async fn delete(
+    State(st): State<AppState>,
+    User(user): User,
+    Path(id): Path<String>,
+    Form(f): Form<DeleteForm>,
+) -> Result<Response, AppError> {
+    csrf_check(&user, &f.csrf)?;
+    let a = match account(&st, &user).await? {
+        Ok(a) => a,
+        Err(r) => return Ok(r),
+    };
+    let server = st.0.config.multica_server_url.clone();
+    let c = client(&st, &a).await?;
+    let fleet = fleet_runtimes(&st, &a).await?;
+    let current = c
+        .agents(&f.ws)
+        .await
+        .map_err(|e| multica_err(&server, e))?
+        .into_iter()
+        .find(|ag| ag.id == id);
+    let Some(current) = current.filter(|ag| fleet.contains_key(&ag.runtime_id)) else {
+        return Ok(back(&f.ws, Some("No such agent on your machines.")));
+    };
+    if let Err(e) = c.archive_agent(&f.ws, &id).await {
+        return Ok(back(&f.ws, Some(&multica_err(&server, e).1)));
+    }
+    let acc = a.name_any();
+    let guard = crate::secrets::lock_profiles_write().await;
+    let mut stored = crate::secrets::load_profiles(&st, &acc).await?;
+    if let Some(map) = stored
+        .get_mut(crate::secrets::AGENTS_ENTRY)
+        .and_then(Value::as_object_mut)
+    {
+        map.remove(&id);
+        if map.is_empty() {
+            stored.remove(crate::secrets::AGENTS_ENTRY);
+        }
+    }
+    crate::secrets::save_profiles(&st, &acc, &stored).await?;
+    drop(guard);
+    st.0.audit
+        .record(crate::audit::Audit::event(
+            &user,
+            "agent.delete",
+            &id,
+            current.name.clone(),
+        ))
+        .await;
+    Ok(back(&f.ws, None))
 }
 
 #[derive(Deserialize)]

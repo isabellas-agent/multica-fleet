@@ -109,6 +109,10 @@
       <div class="actions end">
         <button type="button" class="secondary" data-open-dialog="agent-activity-{{ ag.id }}">Activity</button>
         <button type="button" class="secondary" data-open-dialog="agent-edit-{{ ag.id }}">Edit</button>
+        <form method="post" action="/agents/{{ ag.id }}/delete" data-confirm="Delete agent {{ ag.name }}? Its runs stay in Multica, but it can no longer be assigned work.">
+          <input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="ws" value="{{ ws }}">
+          <button type="submit" class="secondary danger">Delete</button>
+        </form>
       </div>
       <dialog id="agent-edit-{{ ag.id }}" class="modal">{% call agent_form(ag, true, runtimes.as_slice(), self.runtime_machines(), profiles.as_slice(), skillsets.as_slice(), subscriptions.as_slice(), ws.as_str(), user.csrf.as_str(), format!("/agents/{}", ag.id), ag.id.as_str()) %}{% endcall %}</dialog>
       <dialog id="agent-activity-{{ ag.id }}" class="modal modal-wide" data-live="/agents/{{ ag.id }}/stream?ws={{ ws }}">
