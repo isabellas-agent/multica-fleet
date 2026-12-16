@@ -726,7 +726,8 @@ async fn data(
     let own = subs.iter().map(|sub| {
         let portal = portal.clone();
         async move {
-            let groups = crate::limits::of_subscription(&portal.http, &portal.config, sub, refresh).await;
+            let groups =
+                crate::limits::of_subscription(&portal.http, &portal.config, sub, refresh).await;
             (sub.name.clone(), groups)
         }
     });
