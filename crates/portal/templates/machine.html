@@ -23,7 +23,6 @@
 
 <nav class="tabs" data-tabs role="tablist">
   <button type="button" role="tab" data-tab="overview">Overview</button>
-  <button type="button" role="tab" data-tab="runtimes">Runtimes<span class="count">{{ runtimes.len() }}</span></button>
   <button type="button" role="tab" data-tab="storage">Storage &amp; files</button>
 </nav>
 
@@ -46,23 +45,6 @@
   <div class="card-header"><div><h2>Running now</h2><p class="hint">Agent CLIs on this machine, refreshed every 5 seconds. Follow a run in detail on the <a href="/agents">Agents</a> page.</p></div></div>
   <div class="card-body" hx-get="/machines/{{ row.name }}/running" hx-trigger="load, every 5s" hx-swap="innerHTML" data-poll><p class="loading"><span class="spinner" aria-hidden="true"></span> Loading…</p></div>
 </section>
-</div>
-
-<div data-tab-panel="runtimes">
-  <section class="card">
-    <div class="card-header"><h2>Runtimes</h2><span class="hint">registered in Multica</span></div>
-    {% if runtimes.is_empty() %}<div class="card-body"><p class="hint">None yet; they appear once the daemon is online.</p></div>{% else %}
-    <ul class="item-list compact">
-    {% for r in runtimes %}
-      <li class="item"><div class="agent-avatar provider-{{ r.provider }}" aria-hidden="true">{{ r.provider.chars().next().unwrap_or('?') }}</div>
-        <div class="item-main"><div class="item-title"><strong>{{ r.provider }}</strong> <span class="hint">{{ r.name }}</span></div></div>
-        {% if r.online %}<span class="state state-ok">online</span>{% else %}<span class="state state-idle">{{ r.status }}</span>{% endif %}</li>
-    {% endfor %}
-    </ul>
-    {% endif %}
-    {% if let Some(n) = runtimes_note %}<div class="card-body"><p class="hint">{{ n }}</p></div>{% endif %}
-  </section>
-
 </div>
 
 <div data-tab-panel="storage">

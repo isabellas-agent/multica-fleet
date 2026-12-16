@@ -21,6 +21,14 @@ pub fn routes() -> Router<AppState> {
     Router::new().route("/profiles", get(list))
 }
 
+/// A machine on a profile and the runtimes Multica knows for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProfileMachine {
+    pub name: String,
+    pub runtimes: Vec<crate::machines::RuntimeView>,
+    pub note: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProfileRow {
     pub name: String,
@@ -42,6 +50,8 @@ pub struct ProfileRow {
     pub valid: Result<(), String>,
     /// Machines of the viewer's account that use it.
     pub used_by: Vec<String>,
+    /// The account's machines on this profile with their Multica runtimes (profiles page only).
+    pub machines: Vec<ProfileMachine>,
 }
 
 pub fn row(p: &MachineProfile, cfg: &api::Config) -> ProfileRow {
@@ -79,6 +89,7 @@ pub fn row(p: &MachineProfile, cfg: &api::Config) -> ProfileRow {
         placement,
         valid: api::profile::validate(s, cfg),
         used_by: vec![],
+        machines: vec![],
     }
 }
 
@@ -115,23 +126,34 @@ async fn list(State(st): State<AppState>, User(user): User) -> Result<Response, 
         Err(r) => return Ok(r),
     };
     let ns = api::account_namespace(&a.name_any());
-    let mut used: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for m in Api::<Machine>::namespaced(st.0.kube.clone(), &ns)
+    let machines = Api::<Machine>::namespaced(st.0.kube.clone(), &ns)
         .list(&ListParams::default())
         .await
         .map_err(AppError::kube)?
-        .items
-    {
+        .items;
+    let views = futures_util::future::join_all(
+        machines
+            .iter()
+            .map(|m| crate::machines::runtime_views(&st, &a, m)),
+    )
+    .await;
+    let mut used: BTreeMap<String, Vec<ProfileMachine>> = BTreeMap::new();
+    for (m, (runtimes, note)) in machines.iter().zip(views) {
         used.entry(m.spec.profile.clone())
             .or_default()
-            .push(m.name_any());
+            .push(ProfileMachine {
+                name: m.name_any(),
+                runtimes,
+                note,
+            });
     }
     let profiles = shared(&st)
         .await?
         .iter()
         .map(|p| {
             let mut r = row(p, &st.0.config);
-            r.used_by = used.remove(&r.name).unwrap_or_default();
+            r.machines = used.remove(&r.name).unwrap_or_default();
+            r.used_by = r.machines.iter().map(|m| m.name.clone()).collect();
             r
         })
         .collect();

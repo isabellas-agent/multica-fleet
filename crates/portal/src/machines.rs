@@ -897,6 +897,7 @@ spec:
 // ------------------------------------------------------------------ machine page
 
 /// A runtime of the machine as Multica reports it.
+#[derive(Clone, Debug, PartialEq)]
 pub struct RuntimeView {
     pub name: String,
     pub provider: String,
@@ -912,8 +913,6 @@ struct DetailPage {
     row: Row,
     image: String,
     profile: Option<ProfileChoice>,
-    runtimes: Vec<RuntimeView>,
-    runtimes_note: Option<String>,
     status: Result<crate::agent::AgentStatus, String>,
     disk: Result<Vec<crate::agent::DiskUsage>, String>,
     notice: Option<String>,
@@ -930,7 +929,7 @@ fn machine_online(m: &Machine) -> bool {
 }
 
 /// The machine's runtimes with name, CLI and status from Multica (one call per workspace).
-async fn runtime_views(
+pub(crate) async fn runtime_views(
     st: &AppState,
     a: &Account,
     m: &Machine,
@@ -996,7 +995,7 @@ async fn detail_page(
     let namespace = ns(a);
     let name = m.name_any();
     let online = machine_online(m);
-    let ((status, disk), (runtimes, runtimes_note), profiles) = tokio::join!(
+    let ((status, disk), profiles) = tokio::join!(
         async {
             if online {
                 tokio::join!(
@@ -1010,7 +1009,6 @@ async fn detail_page(
                 )
             }
         },
-        runtime_views(st, a, m),
         crate::profiles::shared(st),
     );
     let profiles = profiles?;
@@ -1025,8 +1023,6 @@ async fn detail_page(
             .find(|p| p.name_any() == m.spec.profile)
             .map(|p| choice(p, &st.0.config)),
         image: ms.image.unwrap_or_default(),
-        runtimes,
-        runtimes_note,
         status,
         disk,
         notice,

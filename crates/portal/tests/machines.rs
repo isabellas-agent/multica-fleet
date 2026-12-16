@@ -574,7 +574,10 @@ async fn profiles_page_is_read_only() {
         body.contains("<code>default</code>") && body.contains("<code>img:1</code>"),
         "{body}"
     );
-    assert!(body.contains("used by: web"), "{body}");
+    assert!(
+        body.contains(r#"<a href="/machines/web"><code>web</code></a>"#),
+        "{body}"
+    );
     assert!(body.contains("kubectl / GitOps"), "{body}");
     // no write routes: profiles are declarative
     for path in [
