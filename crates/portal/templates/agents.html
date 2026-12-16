@@ -24,7 +24,7 @@
       <label class="full">Subscription <small>the login of its CLI (<a href="/subscriptions">manage</a>)</small>
         <select name="subscription" data-subscription{% if editing %} data-provider="{{ ag.provider }}"{% endif %}>
           <option value="" data-vars="{}">None — the machine's own login of the CLI</option>
-          {% for s in subscriptions %}{% if !editing || s.harness == ag.provider %}<option value="{{ s.name }}" data-harness="{{ s.harness }}"{% if !s.machine.is_empty() %} data-machine="{{ s.machine }}"{% endif %} data-profile="{{ s.label }}" data-vars="{{ s.fingerprints }}"{% if s.name == ag.subscription %} selected{% endif %}>{{ s.name }}{% if !s.description.is_empty() %} — {{ s.description }}{% endif %}{% if !s.status_note.is_empty() %} [{{ s.status_note }}]{% endif %}</option>{% endif %}{% endfor %}
+          {% for s in subscriptions %}{% if !editing || s.harness == ag.provider %}<option value="{{ s.name }}" data-harness="{{ s.harness }}"{% if !s.machine.is_empty() %} data-machine="{{ s.machine }}"{% endif %} data-profile="{{ s.label }}" data-vars="{{ s.fingerprints }}"{% if s.name == ag.subscription %} selected{% endif %}>{{ s.name }}{% if !s.status_note.is_empty() %} [{{ s.status_note }}]{% endif %}</option>{% endif %}{% endfor %}
           {% if ag.subscription_missing %}<option value="" selected>{{ ag.subscription }} (deleted — pick another)</option>{% endif %}
         </select></label>
       <label class="full">Model <small>the models the chosen CLI offers</small>

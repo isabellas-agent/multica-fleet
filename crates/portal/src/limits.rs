@@ -262,6 +262,17 @@ pub async fn of_subscription(
                 (result, last_good, now)
             }
         };
+        // a long-lived `claude setup-token` token has no profile scope: it never can read the
+        // plan limits, so that is a property of the token, not an error to show (the usage
+        // page notes it instead)
+        if kind == Kind::Claude
+            && result
+                .as_ref()
+                .is_err_and(|e| e.starts_with("this token cannot"))
+            && last_good.is_none()
+        {
+            continue;
+        }
         // a Zen key is not a Go login: nothing to show
         if kind == Kind::Go
             && result

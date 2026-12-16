@@ -492,7 +492,7 @@ async fn subscriptions() {
         post(
             "/subscriptions",
             &s,
-            "name=max&harness=claude&description=Max&method_claude=token&cred_claude_token=sk-ant-oat01-abcdef0123456789%20abc",
+            "name=max&harness=claude&method_claude=token&cred_claude_token=sk-ant-oat01-abcdef0123456789%20abc",
         ),
     )
     .await;

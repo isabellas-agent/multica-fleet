@@ -305,7 +305,6 @@ impl AgentRow {
 pub struct SubscriptionOption {
     pub name: String,
     pub harness: String,
-    pub description: String,
     /// Machine a login-file subscription is tied to (empty: not tied).
     pub machine: String,
     /// Status line for a login-file subscription (empty: none/unknown).
@@ -340,7 +339,6 @@ pub fn subscription_options(
                 fingerprints: fingerprints(&s.vars, key),
                 name: s.name,
                 harness: s.harness,
-                description: s.description,
                 machine: s.machine.unwrap_or_default(),
                 status_note,
             }

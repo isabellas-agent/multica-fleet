@@ -21,7 +21,7 @@
     <li class="item">
       <div class="agent-avatar provider-{{ s.harness }}" aria-hidden="true">{{ s.name.chars().next().unwrap_or('?') }}</div>
       <div class="item-main stack">
-        <div class="item-title"><strong>{{ s.name }}</strong> <span class="tag">{{ s.cli }}</span>{% if !s.description.is_empty() %} <span class="hint">{{ s.description }}</span>{% endif %}</div>
+        <div class="item-title"><strong>{{ s.name }}</strong> <span class="tag">{{ s.cli }}</span></div>
         {% if let Some(n) = s.note %}<p class="hint">{{ n }}</p>{% endif %}
         {% for (label, g) in s.groups %}<div class="usage-section"><div class="usage-head"><h3>{{ label }}</h3></div><div class="limit-groups">{% call limit_group(g) %}{% endcall %}</div></div>{% endfor %}
       </div>

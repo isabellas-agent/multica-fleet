@@ -4,7 +4,7 @@
 //! Each agent uses at most one subscription of its CLI, picked on the Agents page.
 //!
 //! Storage: the agent profiles Secret (`crate::secrets`), entry `sub_<name>.json` =
-//! `{"description", "harness", "vars", "machine", "mcpServers": []}`. Login-file subscriptions are
+//! `{"harness", "vars", "machine", "mcpServers": []}`. Login-file subscriptions are
 //! tied to the machine their login came from (`machine`); the machine keeps the one shared login
 //! file per subscription under `/data/fleet-subscriptions/<name>/auth.json` and links it into the
 //! agent homes, so OAuth refresh-token rotation affects all agents of that subscription together.
@@ -320,7 +320,6 @@ impl LoginStatusView {
 pub struct Subscription {
     pub name: String,
     pub harness: String,
-    pub description: String,
     pub vars: BTreeMap<String, String>,
     /// Machine a login-file subscription is tied to (HOME-25).
     pub machine: Option<String>,
@@ -396,7 +395,6 @@ impl Subscription {
     }
     pub fn value(&self) -> Value {
         let mut v = json!({
-            "description": self.description.trim(),
             "harness": self.harness,
             "vars": self.vars,
             api::mcp::PROFILE_REFS: [],
@@ -422,7 +420,6 @@ pub fn subscriptions_of(stored: &BTreeMap<String, Value>) -> Vec<Subscription> {
             Some(Subscription {
                 name: k.strip_prefix(SUBSCRIPTION_PREFIX)?.to_string(),
                 harness: harness_id,
-                description: v["description"].as_str().unwrap_or_default().to_string(),
                 vars,
                 machine: v["machine"]
                     .as_str()
@@ -442,7 +439,6 @@ pub fn subscriptions_of(stored: &BTreeMap<String, Value>) -> Vec<Subscription> {
 pub fn check(
     name: &str,
     harness_id: &str,
-    description: &str,
     cred_id: &str,
     credential: &str,
     machine: Option<&str>,
@@ -518,7 +514,6 @@ pub fn check(
     Ok(Subscription {
         name: name.to_string(),
         harness: harness_id.to_string(),
-        description: description.trim().chars().take(200).collect(),
         vars,
         machine: bound_machine,
         cred_id: cred.id.to_string(),
@@ -776,8 +771,6 @@ struct SubscriptionForm {
     editing: String,
     #[serde(default)]
     harness: String,
-    #[serde(default)]
-    description: String,
     #[serde(flatten)]
     fields: BTreeMap<String, String>,
 }
@@ -885,7 +878,6 @@ async fn save(
         check(
             &f.name,
             &harness_id,
-            &f.description,
             &chosen_id,
             &credential,
             bound_machine,
@@ -901,7 +893,6 @@ async fn save(
             let form = Subscription {
                 name: f.name.trim().into(),
                 harness: harness_id,
-                description: f.description.clone(),
                 vars: BTreeMap::new(),
                 machine: (!machine.is_empty()).then_some(machine.clone()),
                 cred_id: chosen_id,
@@ -917,7 +908,6 @@ async fn save(
             let form = Subscription {
                 name: f.name.trim().into(),
                 harness: sub.harness.clone(),
-                description: f.description.clone(),
                 vars: BTreeMap::new(),
                 machine: Some(bound.clone()),
                 cred_id: chosen_id,
@@ -1038,7 +1028,6 @@ mod tests {
         let ok = check(
             "max",
             "claude",
-            " Max plan ",
             "token",
             "sk-ant-oat01-abcdef0123456789",
             None,
@@ -1048,7 +1037,6 @@ mod tests {
             false,
         )
         .unwrap();
-        assert_eq!(ok.description, "Max plan");
         let v = ok.value();
         assert_eq!(v["harness"], "claude");
         assert_eq!(v["vars"][CLAUDE_TOKEN_VAR], "sk-ant-oat01-abcdef0123456789");
@@ -1058,7 +1046,7 @@ mod tests {
 
         let err =
             |n: &str, h: &str, cred_id: &str, cred: &str, machine: Option<&str>, exists: bool| {
-                check(n, h, "", cred_id, cred, machine, None, None, false, exists).unwrap_err()
+                check(n, h, cred_id, cred, machine, None, None, false, exists).unwrap_err()
             };
         assert!(err("Max", "claude", "token", "x", None, false).contains("Name"));
         assert!(err("max", "claude", "token", "x", None, true).contains("exists"));
@@ -1080,7 +1068,6 @@ mod tests {
         let pi = check(
             "p",
             "pi",
-            "",
             "login-file",
             " {\"anthropic\": {\"type\": \"oauth\"}}\n",
             Some("web"),
@@ -1098,7 +1085,6 @@ mod tests {
         let pi_token = check(
             "p2",
             "pi",
-            "",
             "claude-token",
             "sk-ant-oat01-abcdef0123456789",
             None,
@@ -1115,7 +1101,6 @@ mod tests {
         let codex = check(
             "c",
             "codex",
-            "",
             "api-key",
             "sk-openai-12345",
             None,
@@ -1129,7 +1114,6 @@ mod tests {
         let oc = check(
             "o",
             "opencode",
-            "",
             "api-key",
             " sk-abcdef12 ",
             None,
@@ -1146,7 +1130,6 @@ mod tests {
         let kept = check(
             "max",
             "claude",
-            "new",
             "token",
             "",
             None,
@@ -1161,7 +1144,6 @@ mod tests {
         let replaced = check(
             "max",
             "claude",
-            "",
             "token",
             "sk-ant-oat01-abcdef0123456789",
             None,

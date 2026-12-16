@@ -67,7 +67,6 @@
       {% else %}
       <p class="full">CLI: <strong>{{ s.harness_label() }}</strong></p>
       {% endif %}
-      <label class="full">Description <input name="description" value="{{ s.description }}" maxlength="200"></label>
     </div>
     {% for h in harnesses %}{% if !editing || h.id == s.harness %}{% call cred_block(h, s, editing, machines, all_machines) %}{% endcall %}{% endif %}{% endfor %}
   </div>
@@ -100,7 +99,7 @@
     <li class="item">
       <div class="agent-avatar provider-{{ s.harness }}" aria-hidden="true">{{ s.name.chars().next().unwrap_or('?') }}</div>
       <div class="item-main">
-        <div class="item-title"><strong>{{ s.name }}</strong> <span class="tag">{{ s.harness_label() }}</span>{% if !s.description.is_empty() %} <span class="hint">{{ s.description }}</span>{% endif %}</div>
+        <div class="item-title"><strong>{{ s.name }}</strong> <span class="tag">{{ s.harness_label() }}</span></div>
         <div class="item-meta">
           <span class="tag tag-var">{{ s.credential_summary() }}</span>
           {% if s.is_login_file() %}{% if let Some(m) = s.machine %}<span class="tag" title="login file is tied to this machine">on {{ m }}</span>{% endif %}{% endif %}

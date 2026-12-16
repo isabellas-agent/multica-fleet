@@ -94,7 +94,7 @@ async fn kube() -> MockServer {
                 "gitea.json": enc(json!({"description": "Gitea", "vars": {"X": "1"}, "mcpServers": ["gitea"]})),
                 "other.json": enc(json!({"vars": {"X": "2"}})),
                 "docs.json": enc(json!({"vars": {"Y": "y"}})),
-                "sub_max.json": enc(json!({"harness": "claude", "description": "Max plan", "vars": {"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-secret"}})),
+                "sub_max.json": enc(json!({"harness": "claude", "vars": {"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-secret"}})),
                 "sub_cx.json": enc(json!({"harness": "codex", "vars": {"OPENAI_API_KEY": "k"}})),
                 // which agent uses what (the machine looks up MULTICA_AGENT_ID here)
                 "agents.map": enc(json!({"ag-1": {"subscription": "", "profiles": ["gitea", "gone"]}}))

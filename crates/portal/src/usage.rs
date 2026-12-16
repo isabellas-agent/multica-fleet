@@ -418,7 +418,6 @@ pub struct SubscriptionUsage {
     pub name: String,
     pub harness: String,
     pub cli: String,
-    pub description: String,
     /// `(collector, limits)`: "Plan limits" (Claude), "OpenCode Go".
     pub groups: Vec<(&'static str, GroupView)>,
     pub note: Option<String>,
@@ -465,7 +464,7 @@ pub fn subscription_usage(
             let note = if !groups.is_empty() {
                 None
             } else if matches!(sub.harness.as_str(), "claude" | "opencode" | "pi" | "omp") {
-                Some("No plan limits to show for this credential (only Claude subscription logins and OpenCode Go keys have them).".to_string())
+                Some("No plan limits to show for this credential (only Claude subscription logins and OpenCode Go keys have them; a `claude setup-token` token cannot read plan limits — the token usage of the machines below still counts).".to_string())
             } else {
                 Some(format!("No usage source for {} yet.", sub.harness_label()))
             };
@@ -473,7 +472,6 @@ pub fn subscription_usage(
                 name: sub.name.clone(),
                 harness: sub.harness.clone(),
                 cli: sub.harness_label(),
-                description: sub.description.clone(),
                 groups,
                 note,
             }
