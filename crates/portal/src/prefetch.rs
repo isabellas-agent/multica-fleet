@@ -1,12 +1,12 @@
-//! Machine image prefetch (Admin page, HOME-25): pulls the machine images onto every node ahead of
+//! Machine image prefetch (Admin page, HOME-25/28): pulls machine images onto every node ahead of
 //! time, so the next machine start or update does not wait for a multi-GB pull.
 //!
-//! "Prefetch images" applies the DaemonSet `machine-image-prefetch` in `fleet-system`: one init
-//! container per machine image (every `MachineProfile` image and `FLEET_MACHINE_IMAGE`) with
-//! `imagePullPolicy: Always` that only runs `true`, then a tiny `sleep` container (the first image,
-//! nothing else to pull) that keeps the pod — and with it the images — on the node, so the kubelet's
-//! image GC keeps them. A new click changes a pod-template annotation: the pods are replaced and pull
-//! the current digest of moving tags (e.g. `:main`) again. "Remove" deletes the DaemonSet.
+//! One DaemonSet per image, `machine-image-prefetch-<hash>` in `fleet-system`: a single container
+//! (`imagePullPolicy: Always`, `sleep infinity`) keeps the pod, and with it the image, on every node,
+//! so the kubelet's image GC keeps it. A new click changes a pod-template annotation: the pods are
+//! replaced and pull the current digest of moving tags (e.g. `:main`) again. Prefetching one image
+//! or all of them is the same call with a different image list; "Remove" deletes the DaemonSets.
+//! The pre-HOME-28 single DaemonSet `machine-image-prefetch` is deleted on the next start/remove.
 //!
 //! Kata: the image is pulled by the node's containerd, which Kata's runtime classes share (unless a
 //! confidential guest-pull setup is used, where nothing can be prefetched on the host).
@@ -24,26 +24,35 @@ use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
 use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
 use kube::Api;
-use kube::api::{DeleteParams, ObjectMeta, Patch, PatchParams};
+use kube::api::{DeleteParams, ListParams, ObjectMeta, Patch, PatchParams};
 
 use api::SYSTEM_NAMESPACE;
 
 pub const NAME: &str = "machine-image-prefetch";
 const STAMP: &str = "fleet.niki-on-github.github.io/prefetch-at";
 
-/// The DaemonSet for these images (deduplicated, in order); `stamp` forces new pods.
-pub fn daemonset(images: &[String], stamp: &str) -> DaemonSet {
-    let mut seen = vec![];
-    for i in images {
-        if !i.trim().is_empty() && !seen.contains(i) {
-            seen.push(i.clone());
-        }
+/// DaemonSet name for one image (stable, DNS-safe: FNV-1a hash of the reference).
+pub fn name_for(image: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in image.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
     }
+    format!("{NAME}-{:08x}", h as u32)
+}
+
+/// The DaemonSet for one image; `stamp` forces new pods.
+pub fn daemonset(image: &str, stamp: &str) -> DaemonSet {
+    let name = name_for(image);
     let labels = BTreeMap::from([
         ("app.kubernetes.io/name".to_string(), NAME.to_string()),
         (
             "app.kubernetes.io/managed-by".to_string(),
             crate::account::MANAGER.to_string(),
+        ),
+        (
+            "fleet.niki-on-github.github.io/prefetch".to_string(),
+            name.clone(),
         ),
     ]);
     let tiny = ResourceRequirements {
@@ -63,24 +72,18 @@ pub fn daemonset(images: &[String], stamp: &str) -> DaemonSet {
         }),
         ..Default::default()
     };
-    let container = |name: String, image: &str, command: Vec<&str>, policy: &str| Container {
-        name,
+    let hold = Container {
+        name: "hold".into(),
         image: Some(image.to_string()),
-        image_pull_policy: Some(policy.into()),
-        command: Some(command.into_iter().map(String::from).collect()),
-        resources: Some(tiny.clone()),
-        security_context: Some(locked.clone()),
+        image_pull_policy: Some("Always".into()),
+        command: Some(vec!["sleep".into(), "infinity".into()]),
+        resources: Some(tiny),
+        security_context: Some(locked),
         ..Default::default()
     };
-    let init = seen
-        .iter()
-        .enumerate()
-        .map(|(n, i)| container(format!("pull-{n}"), i, vec!["true"], "Always"))
-        .collect();
-    let hold = seen.first().map(String::as_str).unwrap_or("busybox");
     DaemonSet {
         metadata: ObjectMeta {
-            name: Some(NAME.into()),
+            name: Some(name),
             namespace: Some(SYSTEM_NAMESPACE.into()),
             labels: Some(labels.clone()),
             ..Default::default()
@@ -104,13 +107,7 @@ pub fn daemonset(images: &[String], stamp: &str) -> DaemonSet {
                     ..Default::default()
                 }),
                 spec: Some(PodSpec {
-                    init_containers: Some(init),
-                    containers: vec![container(
-                        "hold".into(),
-                        hold,
-                        vec!["sleep", "infinity"],
-                        "IfNotPresent",
-                    )],
+                    containers: vec![hold],
                     automount_service_account_token: Some(false),
                     enable_service_links: Some(false),
                     termination_grace_period_seconds: Some(1),
@@ -139,17 +136,28 @@ pub fn daemonset(images: &[String], stamp: &str) -> DaemonSet {
     }
 }
 
-/// What the Admin page shows about the prefetch.
-pub struct Status {
-    pub images: Vec<String>,
-    /// `None`: not running.
+/// Prefetch state of one image.
+pub struct ImageStatus {
+    pub image: String,
+    /// `None`: not running. Otherwise (nodes wanted, nodes with the current pull ready).
     pub nodes: Option<(i32, i32)>,
     pub started: String,
 }
 
-impl Status {
+impl ImageStatus {
     pub fn done(&self) -> bool {
         matches!(self.nodes, Some((want, ready)) if want > 0 && ready >= want)
+    }
+}
+
+/// What the Admin page shows about the prefetch.
+pub struct Status {
+    pub images: Vec<ImageStatus>,
+}
+
+impl Status {
+    pub fn any_running(&self) -> bool {
+        self.images.iter().any(|i| i.nodes.is_some())
     }
 }
 
@@ -157,47 +165,86 @@ fn api(kube: &kube::Client) -> Api<DaemonSet> {
     Api::namespaced(kube.clone(), SYSTEM_NAMESPACE)
 }
 
-/// Current state (a missing DaemonSet or an API error = not running).
+/// Current state per image (a missing DaemonSet or an API error = not running).
 pub async fn status(kube: &kube::Client, images: Vec<String>) -> Status {
-    let ds = api(kube).get_opt(NAME).await.ok().flatten();
-    let nodes = ds.as_ref().and_then(|d| d.status.as_ref()).map(|s| {
-        // pods of an older template do not count: they hold the previous pull
-        (
-            s.desired_number_scheduled,
-            s.updated_number_scheduled.unwrap_or(0).min(s.number_ready),
-        )
-    });
-    let started = ds
-        .as_ref()
-        .and_then(|d| d.spec.as_ref())
-        .and_then(|s| s.template.metadata.as_ref())
-        .and_then(|m| m.annotations.as_ref())
-        .and_then(|a| a.get(STAMP).cloned())
-        .unwrap_or_default();
-    Status {
-        images,
-        nodes: ds.map(|_| nodes.unwrap_or((0, 0))),
-        started,
-    }
-}
-
-pub async fn start(kube: &kube::Client, images: &[String], stamp: &str) -> Result<(), kube::Error> {
-    api(kube)
-        .patch(
-            NAME,
-            &PatchParams::apply(crate::account::MANAGER).force(),
-            &Patch::Apply(&daemonset(images, stamp)),
-        )
+    let list = api(kube)
+        .list(&ListParams::default().labels(&format!("app.kubernetes.io/name={NAME}")))
         .await
-        .map(|_| ())
+        .map(|l| l.items)
+        .unwrap_or_default();
+    let images = images
+        .into_iter()
+        .map(|image| {
+            let want = name_for(&image);
+            let ds = list
+                .iter()
+                .find(|d| d.metadata.name.as_deref() == Some(&want));
+            // pods of an older template do not count: they hold the previous pull
+            let nodes = ds.map(|d| {
+                d.status
+                    .as_ref()
+                    .map(|s| {
+                        (
+                            s.desired_number_scheduled,
+                            s.updated_number_scheduled.unwrap_or(0).min(s.number_ready),
+                        )
+                    })
+                    .unwrap_or((0, 0))
+            });
+            let started = ds
+                .and_then(|d| d.spec.as_ref())
+                .and_then(|s| s.template.metadata.as_ref())
+                .and_then(|m| m.annotations.as_ref())
+                .and_then(|a| a.get(STAMP).cloned())
+                .unwrap_or_default();
+            ImageStatus {
+                image,
+                nodes,
+                started,
+            }
+        })
+        .collect();
+    Status { images }
 }
 
-pub async fn stop(kube: &kube::Client) -> Result<(), kube::Error> {
-    match api(kube).delete(NAME, &DeleteParams::background()).await {
+/// (Re)starts the prefetch of these images and drops the legacy single DaemonSet.
+pub async fn start(kube: &kube::Client, images: &[String], stamp: &str) -> Result<(), kube::Error> {
+    delete(kube, NAME).await?;
+    for image in images {
+        api(kube)
+            .patch(
+                &name_for(image),
+                &PatchParams::apply(crate::account::MANAGER).force(),
+                &Patch::Apply(&daemonset(image, stamp)),
+            )
+            .await?;
+    }
+    Ok(())
+}
+
+async fn delete(kube: &kube::Client, name: &str) -> Result<(), kube::Error> {
+    match api(kube).delete(name, &DeleteParams::background()).await {
         Ok(_) => Ok(()),
         Err(kube::Error::Api(e)) if e.code == 404 => Ok(()),
         Err(e) => Err(e),
     }
+}
+
+/// Removes the prefetch of one image, or of all (also the legacy DaemonSet and images no longer in use).
+pub async fn stop(kube: &kube::Client, image: Option<&str>) -> Result<(), kube::Error> {
+    if let Some(image) = image {
+        return delete(kube, &name_for(image)).await;
+    }
+    delete(kube, NAME).await?;
+    let list = api(kube)
+        .list(&ListParams::default().labels(&format!("app.kubernetes.io/name={NAME}")))
+        .await?;
+    for d in list.items {
+        if let Some(n) = d.metadata.name {
+            delete(kube, &n).await?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -205,21 +252,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn one_pull_per_image_and_a_tiny_holder() {
-        let ds = daemonset(
-            &["a:1".into(), "b:main".into(), "a:1".into(), " ".into()],
-            "t1",
-        );
+    fn one_daemonset_per_image_that_holds_it() {
+        let ds = daemonset("b:main", "t1");
         let pod = ds.spec.as_ref().unwrap().template.spec.as_ref().unwrap();
-        let init = pod.init_containers.as_ref().unwrap();
-        assert_eq!(init.len(), 2);
-        assert_eq!(init[1].image.as_deref(), Some("b:main"));
-        assert_eq!(init[1].image_pull_policy.as_deref(), Some("Always"));
-        assert_eq!(init[0].command.as_ref().unwrap(), &["true"]);
-        assert_eq!(pod.containers[0].image.as_deref(), Some("a:1"));
+        assert!(pod.init_containers.is_none());
+        assert_eq!(pod.containers.len(), 1);
+        assert_eq!(pod.containers[0].image.as_deref(), Some("b:main"));
         assert_eq!(
             pod.containers[0].image_pull_policy.as_deref(),
-            Some("IfNotPresent")
+            Some("Always")
         );
         assert_eq!(
             pod.tolerations.as_ref().unwrap()[0].operator.as_deref(),
@@ -239,5 +280,8 @@ mod tests {
             .unwrap();
         assert_eq!(ann[STAMP], "t1");
         assert_eq!(ds.metadata.namespace.as_deref(), Some("fleet-system"));
+        assert_eq!(ds.metadata.name, Some(name_for("b:main")));
+        assert_ne!(name_for("b:main"), name_for("a:1"));
+        assert_eq!(name_for("b:main"), name_for("b:main"));
     }
 }

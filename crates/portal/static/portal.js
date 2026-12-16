@@ -329,6 +329,30 @@
       if (a) a.setAttribute('href', '/subscriptions/login?machine=' + encodeURIComponent(e.target.value) + '&login=' + encodeURIComponent(login));
     }
   });
+  // Tabs: <nav data-tabs><button data-tab="x">…</button></nav> + panels [data-tab-panel="x"] in the
+  // same container. Without JS every panel shows. The choice lives in the URL hash.
+  function initTabs() {
+    document.querySelectorAll('[data-tabs]').forEach(function (nav) {
+      var root = nav.parentElement;
+      var tabs = Array.prototype.slice.call(nav.querySelectorAll('[data-tab]'));
+      function show(id, push) {
+        if (!tabs.some(function (t) { return t.getAttribute('data-tab') === id; })) id = tabs[0].getAttribute('data-tab');
+        tabs.forEach(function (t) {
+          var on = t.getAttribute('data-tab') === id;
+          t.setAttribute('aria-selected', on ? 'true' : 'false');
+          t.classList.toggle('active', on);
+        });
+        root.querySelectorAll('[data-tab-panel]').forEach(function (p) { p.hidden = p.getAttribute('data-tab-panel') !== id; });
+        if (push && history.replaceState) history.replaceState(null, '', '#' + id);
+      }
+      nav.addEventListener('click', function (e) {
+        var t = e.target.closest('[data-tab]');
+        if (t) show(t.getAttribute('data-tab'), true);
+      });
+      window.addEventListener('hashchange', function () { show(location.hash.slice(1), false); });
+      show(location.hash.slice(1), false);
+    });
+  }
   function initSubscriptionForms() {
     document.querySelectorAll('select[data-harness-select]').forEach(function (s) {
       if (s.closest('dialog') && !s.closest('dialog').open) {
@@ -505,6 +529,7 @@
   function init() {
     document.querySelectorAll('[data-kv]').forEach(kvInit);
     initSubscriptionForms();
+    initTabs();
     document.querySelectorAll('select[data-machine-select]').forEach(function (m) {
       // start on the machine of the preselected runtime
       var rt = m.closest('form').querySelector('select[name=runtime_id]');

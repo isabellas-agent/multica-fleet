@@ -672,37 +672,52 @@ async fn admin_page() {
     assert_eq!(applied[1].1, json!({"spec": {"paused": true}}));
     assert_eq!(applied.len(), 2);
 
-    // machine image prefetch: a DaemonSet in fleet-system with one pull per image
+    // machine image prefetch: one DaemonSet per image in fleet-system
     assert!(
-        body.contains("Machine image prefetch") && body.contains("not running"),
+        body.contains("Machine images") && body.contains("not prefetched"),
         "{body}"
     );
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, ResponseTemplate};
-    let ds_path = "/apis/apps/v1/namespaces/fleet-system/daemonsets/machine-image-prefetch";
+    let ds_path = format!(
+        "/apis/apps/v1/namespaces/fleet-system/daemonsets/{}",
+        portal::prefetch::name_for("img:1")
+    );
     Mock::given(method("PATCH"))
-        .and(path(ds_path))
+        .and(path(ds_path.clone()))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "apiVersion": "apps/v1", "kind": "DaemonSet",
-            "metadata": {"name": "machine-image-prefetch", "namespace": "fleet-system"}
+            "metadata": {"name": "x", "namespace": "fleet-system"}
         })))
         .mount(&k)
         .await;
-    let (st, loc, _) = call(app(&k.uri()), post("/admin/prefetch/start", &admin, "")).await;
+    let (st, loc, _) = call(
+        app(&k.uri()),
+        post("/admin/prefetch/start", &admin, "image=img%3A1"),
+    )
+    .await;
     assert_eq!(
         (st, loc.as_deref()),
-        (StatusCode::SEE_OTHER, Some("/admin#prefetch"))
+        (StatusCode::SEE_OTHER, Some("/admin#images"))
     );
     let applied = common::applied(&k).await;
-    let (p, ds) = applied.last().unwrap();
-    assert!(p.starts_with(&format!("PATCH {ds_path}")), "{p}");
-    let init = &ds["spec"]["template"]["spec"]["initContainers"];
-    assert!(
-        init.as_array()
-            .unwrap()
-            .iter()
-            .any(|c| c["image"] == "img:1"),
-        "{ds}"
+    let (p, ds) = applied
+        .iter()
+        .find(|(p, _)| p.starts_with(&format!("PATCH {ds_path}")))
+        .expect("patched the image's DaemonSet");
+    assert_eq!(
+        ds["spec"]["template"]["spec"]["containers"][0]["image"], "img:1",
+        "{p} {ds}"
+    );
+    // an image that is not in use is rejected
+    assert_eq!(
+        call(
+            app(&k.uri()),
+            post("/admin/prefetch/start", &admin, "image=evil%3A1")
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
     );
     // users cannot
     assert_eq!(

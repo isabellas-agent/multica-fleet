@@ -253,19 +253,34 @@ struct CsrfOnly {
     csrf: String,
 }
 
+#[derive(Deserialize)]
+struct PrefetchForm {
+    csrf: String,
+    /// One image to act on; empty = all images in use.
+    #[serde(default)]
+    image: String,
+}
+
 /// Starts (again) or removes the machine image prefetch DaemonSet.
 async fn prefetch_action(
     State(st): State<AppState>,
     User(user): User,
     Path(action): Path<String>,
-    Form(f): Form<CsrfOnly>,
+    Form(f): Form<PrefetchForm>,
 ) -> Result<Response, AppError> {
     require_admin(&user)?;
     csrf_check(&user, &f.csrf)?;
     let kube = &st.0.kube;
+    let one = Some(f.image.trim()).filter(|i| !i.is_empty());
     let detail = match action.as_str() {
         "start" => {
-            let images = machine_images(&crate::profiles::shared(&st).await?, &st.0.config);
+            let mut images = machine_images(&crate::profiles::shared(&st).await?, &st.0.config);
+            if let Some(i) = one {
+                if !images.iter().any(|x| x == i) {
+                    return Err(AppError(StatusCode::BAD_REQUEST, "unknown image".into()));
+                }
+                images = vec![i.to_string()];
+            }
             let stamp = time::OffsetDateTime::now_utc()
                 .format(&time::format_description::well_known::Rfc3339)
                 .unwrap_or_default();
@@ -275,8 +290,10 @@ async fn prefetch_action(
             images.join(",")
         }
         "stop" => {
-            crate::prefetch::stop(kube).await.map_err(AppError::kube)?;
-            String::new()
+            crate::prefetch::stop(kube, one)
+                .await
+                .map_err(AppError::kube)?;
+            one.unwrap_or_default().to_string()
         }
         _ => return Err(AppError(StatusCode::NOT_FOUND, "unknown action".into())),
     };
@@ -288,7 +305,7 @@ async fn prefetch_action(
             detail,
         ))
         .await;
-    Ok(Redirect::to("/admin#prefetch").into_response())
+    Ok(Redirect::to("/admin#images").into_response())
 }
 
 async fn machine_action(

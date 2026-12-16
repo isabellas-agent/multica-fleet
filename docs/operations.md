@@ -119,14 +119,15 @@ them.
 ## Machine image prefetch
 
 Machine images are large; the first start of a machine (or an update to a new image) on a node waits
-for the pull. Admin → "Machine image prefetch" → **Prefetch images** pulls every image in use (all
-`MachineProfile` images and `FLEET_MACHINE_IMAGE`) onto every Linux node ahead of time: the portal
-applies the DaemonSet `machine-image-prefetch` in `fleet-system` (one init container per image with
-`imagePullPolicy: Always` that only runs `true`, then a `sleep` container of 1m CPU / 8Mi that keeps
-the pod — and so the images — on the node, protected from the kubelet's image GC). It tolerates all
-taints. Click it again after a new image was published (moving tags like `:main` are pulled again);
-**Remove** deletes the DaemonSet. The page shows how many nodes are done. The portal's Role allows
-only `get/patch/delete` on that one DaemonSet. Kata runtime classes use the images the node's
+for the pull. Admin → tab "Machine images" lists every image in use (all `MachineProfile` images and
+`FLEET_MACHINE_IMAGE`) with a **Prefetch** button each and **Prefetch all** on top. Prefetching an image
+applies one DaemonSet `machine-image-prefetch-<hash>` in `fleet-system`: a single `sleep infinity`
+container of 1m CPU / 8Mi with `imagePullPolicy: Always`, which pulls the image onto every Linux node
+and keeps the pod — and so the image — there, protected from the kubelet's image GC. It tolerates all
+taints. Click again after a new image was published (moving tags like `:main` are pulled again);
+**Remove** (per image, or **Remove all**) deletes the DaemonSet(s). The page shows how many nodes are
+done per image. The portal's Role allows `get/list/patch/delete` on DaemonSets in `fleet-system` (the
+names depend on the image, so no `resourceNames`). Kata runtime classes use the images the node's
 containerd pulled; with a confidential guest-pull setup nothing can be prefetched on the host.
 
 ## Kept volumes and quota

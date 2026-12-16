@@ -18,7 +18,16 @@
   <div class="card stat"><div class="label">Nodes</div><div class="value">{{ nodes.len() }}</div></div>
 </div>
 
-<section class="card">
+<nav class="tabs" data-tabs role="tablist">
+  <button type="button" role="tab" data-tab="accounts">Accounts<span class="count">{{ accounts.len() }}</span></button>
+  <button type="button" role="tab" data-tab="machines">Machines<span class="count">{{ machines.len() }}</span></button>
+  <button type="button" role="tab" data-tab="profiles">Machine profiles<span class="count">{{ profiles.len() }}</span></button>
+  <button type="button" role="tab" data-tab="images">Machine images<span class="count">{{ prefetch.images.len() }}</span></button>
+  <button type="button" role="tab" data-tab="mcp">MCP servers<span class="count">{{ mcp.len() }}</span></button>
+  <button type="button" role="tab" data-tab="capacity">Capacity<span class="count">{{ nodes.len() }}</span></button>
+</nav>
+
+<section class="card" data-tab-panel="accounts">
   <div class="card-header"><div><h2>Accounts</h2><p class="hint">Empty limit = installation default ({{ default_max }}); shell "default" = {% if shell_users %}on{% else %}off{% endif %} for users, admins per installation setting.</p></div></div>
   <div class="table-wrap">
   <table class="machines">
@@ -38,7 +47,7 @@
   </div>
 </section>
 
-<section class="card">
+<section class="card" data-tab-panel="machines">
   <div class="card-header"><h2>Machines</h2></div>
   <div class="table-wrap">
   <table class="machines">
@@ -58,7 +67,7 @@
   </div>
 </section>
 
-<section class="card">
+<section class="card" data-tab-panel="profiles">
   <div class="card-header"><div><h2>Machine profiles</h2><p class="hint">Declarative: manage <code>MachineProfile</code> resources in <code>fleet-system</code> with kubectl / GitOps (<code>kubectl -n fleet-system get machineprofiles</code>). The portal never writes them.</p></div><a class="button secondary" href="/profiles">Details</a></div>
   <div class="table-wrap">
   <table class="machines">
@@ -75,19 +84,26 @@
   </div>
 </section>
 
-<section class="card" id="prefetch">
-  <div class="card-header"><div><h2>Machine image prefetch</h2><p class="hint">Pulls the machine images onto every node now, so the next machine start or update does not wait for the download. Runs as the DaemonSet <code>machine-image-prefetch</code> in <code>fleet-system</code>, which keeps the images on the nodes; run it again after a new image was published.</p></div>
+<section class="card" id="images" data-tab-panel="images">
+  <div class="card-header"><div><h2>Machine images</h2><p class="hint">Pulls a machine image onto every node now, so the next machine start or update does not wait for the download. One DaemonSet per image (<code>machine-image-prefetch-…</code> in <code>fleet-system</code>) keeps the image on the nodes; prefetch again after a new image was published.</p></div>
     <div class="actions">
-      <form method="post" action="/admin/prefetch/start"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button type="submit">{% if prefetch.nodes.is_some() %}Prefetch again{% else %}Prefetch images{% endif %}</button></form>
-      {% if prefetch.nodes.is_some() %}<form method="post" action="/admin/prefetch/stop"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button type="submit" class="secondary">Remove</button></form>{% endif %}
+      <form method="post" action="/admin/prefetch/start"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button type="submit">{% if prefetch.any_running() %}Prefetch all again{% else %}Prefetch all{% endif %}</button></form>
+      {% if prefetch.any_running() %}<form method="post" action="/admin/prefetch/stop"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button type="submit" class="secondary">Remove all</button></form>{% endif %}
     </div></div>
-  <div class="card-body">
-    <p>{% match prefetch.nodes %}{% when Some with ((want, ready)) %}{% if prefetch.done() %}<span class="badge ok">done</span> on {{ ready }} of {{ want }} nodes{% else %}<span class="badge warn">pulling</span> {{ ready }} of {{ want }} nodes ready{% endif %}{% if !prefetch.started.is_empty() %} <span class="hint">· started {{ prefetch.started }}</span>{% endif %} <a href="/admin#prefetch">refresh</a>{% when None %}<span class="badge idle">not running</span>{% endmatch %}</p>
-    <p class="hint">Images: {% for i in prefetch.images %}<code>{{ i }}</code> {% endfor %}</p>
-  </div>
+  <ul class="item-list">
+  {% for i in prefetch.images %}
+    <li class="item"><div class="item-main"><div class="image-row">
+      <div><code class="wrap">{{ i.image }}</code>
+        <small class="cell-sub">{% match i.nodes %}{% when Some with ((want, ready)) %}{% if i.done() %}<span class="badge ok">done</span> on {{ ready }} of {{ want }} nodes{% else %}<span class="badge warn">pulling</span> {{ ready }} of {{ want }} nodes ready{% endif %}{% if !i.started.is_empty() %} · started {{ i.started }}{% endif %} · <a href="/admin#images">refresh</a>{% when None %}<span class="badge idle">not prefetched</span>{% endmatch %}</small></div>
+      <div class="actions">
+        <form method="post" action="/admin/prefetch/start"><input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="image" value="{{ i.image }}"><button type="submit" class="secondary">{% if i.nodes.is_some() %}Prefetch again{% else %}Prefetch{% endif %}</button></form>
+        {% if i.nodes.is_some() %}<form method="post" action="/admin/prefetch/stop"><input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="image" value="{{ i.image }}"><button type="submit" class="secondary">Remove</button></form>{% endif %}
+      </div></div></div></li>
+  {% else %}<li class="item"><p class="hint">No machine images in use.</p></li>{% endfor %}
+  </ul>
 </section>
 
-<section class="card">
+<section class="card" data-tab-panel="mcp">
   <div class="card-header"><div><h2>MCP servers</h2><p class="hint">Declarative: <code>McpServer</code> resources in <code>fleet-system</code> (<code>kubectl -n fleet-system get mcpservers</code>). Users in one of a server's groups can add it to their agent profiles; there is no MCP configuration in the web UI.</p></div><span class="count">{{ mcp.len() }}</span></div>
   <div class="table-wrap">
   <table class="machines">
@@ -104,7 +120,7 @@
   </div>
 </section>
 
-<section class="card">
+<section class="card" data-tab-panel="capacity">
   <div class="card-header"><h2>Capacity</h2></div>
   <div class="table-wrap">
   <table class="machines">
