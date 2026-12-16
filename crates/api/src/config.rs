@@ -36,6 +36,10 @@ pub struct Config {
     /// Endpoints the portal asks for subscription plan limits (`off` disables one).
     pub portal_claude_limits_url: String,
     pub portal_opencode_go_url: String,
+    /// Fallback for Claude plan limits: a 1-token Messages API request whose
+    /// `anthropic-ratelimit-unified-*` response headers carry the windows (`off` disables it).
+    pub portal_claude_probe_url: String,
+    pub portal_claude_probe_model: String,
     // Machines
     pub machine_image: String,
     pub machine_runtime_class: String,
@@ -169,6 +173,12 @@ impl Config {
                 "FLEET_PORTAL_OPENCODE_GO_URL",
                 "https://opencode.ai/zen/go/v1/usage",
             ),
+            portal_claude_probe_url: r.string(
+                "FLEET_PORTAL_CLAUDE_PROBE_URL",
+                "https://api.anthropic.com/v1/messages",
+            ),
+            portal_claude_probe_model: r
+                .string("FLEET_PORTAL_CLAUDE_PROBE_MODEL", "claude-haiku-5-5"),
             machine_image,
             machine_kata_runtime_classes: r.list(
                 "FLEET_MACHINE_KATA_RUNTIME_CLASSES",

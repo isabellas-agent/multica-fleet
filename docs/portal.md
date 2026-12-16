@@ -237,7 +237,16 @@ web UI** usage feature (MIT) to the new architecture:
   are left out of the machine sections, which keep the machine's own CLI logins and the transcript
   token usage — that part is per machine by nature. A machine that does not answer shows "Machine not
   available." Endpoints: `FLEET_PORTAL_CLAUDE_LIMITS_URL`, `FLEET_PORTAL_OPENCODE_GO_URL` (`off`
-  disables). An extra per-user usage container was not needed: the portal already holds the
+  disables).
+- **Claude fallback: rate-limit headers** (HOME-38): Anthropic's OAuth usage endpoint answers 429
+  for long stretches and 403 for `claude setup-token` tokens, which left "Plan limits" empty. Then
+  the portal sends one 1-token Messages API request (`FLEET_PORTAL_CLAUDE_PROBE_MODEL`, Haiku by
+  default, with Claude Code's identity line, which subscription tokens need) and reads the
+  `anthropic-ratelimit-unified-{5h,7d}-{utilization,reset,status}` response headers — the source
+  Claude Code itself shows its limits from; they are present on a 429 as well. The usage endpoint
+  is then skipped for its `Retry-After` (429, default 15 min) or 6 h (403). Cost: a few tokens per
+  subscription per 5 minutes while someone looks at the Usage page. `FLEET_PORTAL_CLAUDE_PROBE_URL`
+  (`off` disables). An extra per-user usage container was not needed: the portal already holds the
   credentials and asks only the providers, never a user's machine, for them.
 - The page renders at once; its content comes from `GET /usage/data`, loaded with a spinner (asking
   every machine can take seconds). The web UI's `WEBUI_*` variables still apply via the machine profile env

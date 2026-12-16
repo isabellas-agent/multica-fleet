@@ -12,6 +12,10 @@ portal:
   # Subscription plan limits are asked by the portal itself (needs HTTPS egress); "off" disables one.
   claudeLimitsUrl: ""      # FLEET_PORTAL_CLAUDE_LIMITS_URL, default https://api.anthropic.com/api/oauth/usage
   opencodeGoUrl: ""        # FLEET_PORTAL_OPENCODE_GO_URL, default https://opencode.ai/zen/go/v1/usage
+  # Fallback when the Claude usage endpoint refuses (429 / setup-token 403): a 1-token Messages API
+  # request whose rate-limit headers carry the 5-hour and weekly windows.
+  claudeProbeUrl: ""       # FLEET_PORTAL_CLAUDE_PROBE_URL, default https://api.anthropic.com/v1/messages
+  claudeProbeModel: ""     # FLEET_PORTAL_CLAUDE_PROBE_MODEL, default claude-haiku-5-5
   # OIDC providers (plan: OIDC in the portal). clientSecretRef = Secret in the release namespace.
   providers: []
   #  - id: kanidm
