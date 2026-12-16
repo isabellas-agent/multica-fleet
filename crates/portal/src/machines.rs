@@ -47,6 +47,7 @@ pub fn routes() -> Router<AppState> {
         .route("/machines/{name}/pause", post(pause))
         .route("/machines/{name}/resume", post(resume))
         .route("/machines/{name}/delete", get(delete_confirm).post(delete))
+        .route("/machines/{name}/restore", post(restore))
         .route("/volumes/{claim}/delete", post(volume_delete))
 }
 
@@ -720,6 +721,59 @@ async fn delete(
         .map_err(AppError::kube)?;
     audit(&st, &user, "machine.delete", &a, &name, "").await;
     Ok(Redirect::to("/").into_response())
+}
+
+/// Cancels a deletion that is stuck (typically: Multica refuses to delete the runtimes while
+/// agents are bound to them). Kubernetes cannot clear a deletion timestamp, so the machine object
+/// is let go without the controller's cleanup (the StatefulSet may be gone, but its volume is only
+/// released by that cleanup) and created again with the same name and spec; the new
+/// StatefulSet picks the kept volume up again and the daemon registers its runtimes again.
+async fn restore(
+    State(st): State<AppState>,
+    User(user): User,
+    Path(name): Path<String>,
+    Form(f): Form<CsrfOnly>,
+) -> Result<Response, AppError> {
+    csrf_check(&user, &f.csrf)?;
+    let a = match account(&st, &user).await? {
+        Ok(a) => a,
+        Err(r) => return Ok(r),
+    };
+    let machine = get_machine(&st, &a, &name).await?.ok_or_else(not_found)?;
+    if machine.metadata.deletion_timestamp.is_none() {
+        return Ok(Redirect::to(&format!("/machines/{name}")).into_response());
+    }
+    let api = Api::<Machine>::namespaced(st.0.kube.clone(), &ns(&a));
+    api.patch(
+        &name,
+        &PatchParams::default(),
+        &Patch::Merge(&json!({"metadata": {"finalizers": null}})),
+    )
+    .await
+    .map_err(AppError::kube)?;
+    let mut gone = false;
+    for _ in 0..30 {
+        if api.get_opt(&name).await.map_err(AppError::kube)?.is_none() {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+    if !gone {
+        return Err(AppError(
+            StatusCode::CONFLICT,
+            "the machine is still being removed; try again in a moment".into(),
+        ));
+    }
+    api.patch(
+        &name,
+        &ssa(),
+        &Patch::Apply(&Machine::new(&name, machine.spec.clone())),
+    )
+    .await
+    .map_err(AppError::kube)?;
+    audit(&st, &user, "machine.restore", &a, &name, "").await;
+    Ok(Redirect::to(&format!("/machines/{name}")).into_response())
 }
 
 /// Deletes one kept volume of a deleted machine ("delete now"); the retention sweep would do it

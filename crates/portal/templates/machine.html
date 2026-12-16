@@ -12,8 +12,12 @@
   <div class="actions">
     {% if shell %}<a class="button secondary" href="/machines/{{ row.name }}/terminal?mode=shell" title="A shell as agent. Sessions close after inactivity and are recorded in the audit log.">Open shell</a>{% endif %}
     <a class="button secondary" href="/machines/{{ row.name }}/edit">Edit</a>
+    {% if row.phase == "Deleting" %}
+    <form method="post" action="/machines/{{ row.name }}/restore" data-confirm="Cancel the deletion and bring {{ row.name }} back? Its volume and settings are kept."><input type="hidden" name="csrf" value="{{ user.csrf }}"><button type="submit">Cancel deletion</button></form>
+    {% else %}
     <form method="post" action="/machines/{{ row.name }}/{% if row.paused %}resume{% else %}pause{% endif %}"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button type="submit" class="secondary">{% if row.paused %}Resume{% else %}Pause{% endif %}</button></form>
     <a class="button secondary danger" href="/machines/{{ row.name }}/delete">Delete</a>
+    {% endif %}
   </div>
 </div>
 {% if let Some(n) = notice %}<div class="alert alert-ok" role="status"><p>{{ n }}</p></div>{% endif %}
