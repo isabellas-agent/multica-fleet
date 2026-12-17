@@ -11,7 +11,7 @@ the browser never talks to Kubernetes, and no page needs inline JavaScript or st
 | Machines | `/` | user | list with live phase (SSE), create/edit (one name field — also the runtime name in Multica — + machine profile), pause/resume, delete, kept volumes |
 | Machine detail | `/machines/{name}` | user | header with actions, then tabs: Overview (key-value summary + "Running now"), Workspaces (workspace/task data on the machine with sizes and deletion; scanned when the tab is first opened), Storage & files (disk meters, Docker prune / Nix GC, file upload); forms return to the tab they were sent from; "Open shell" is a button in the header next to Edit/Pause/Delete (only if shells are enabled for the user; CLI logins are on Subscriptions) |
 | Terminal | `/machines/{name}/terminal` | user (shell: per account/admin setting; login: allow-list, opened from Subscriptions) | xterm.js over a WebSocket proxied to `fleet-agent` |
-| Agents | `/agents` | user | list of agents with what each is doing right now; create/edit in a dialog (machine, then the CLI of that machine — both only at creation —, subscription of that CLI, model, agent profiles with live collision check); the agent's Multica description is generated and points back to its page here; activity dialog (current task + its latest steps) |
+| Agents | `/agents` | user | list of agents with what each is doing right now; create/edit in a dialog (machine, then the CLI of that machine — both only at creation —, subscription of that CLI or a shared Pi/Oh My Pi provider, model, agent profiles with live collision check); the agent's Multica description is generated and points back to its page here; activity dialog (current task + its latest steps) |
 | Usage | `/usage` | user | each subscription's plan limits once (asked by the portal itself, no machine needed), then per machine its own logins and token usage (see below); loaded with a spinner |
 | Machine profiles | `/profiles` | user | read-only list of the admin-managed `MachineProfile`s, validity, "your machines" on each profile with their Multica runtimes (provider + online/offline), example YAML |
 | MCP servers | `/mcp` | user | own streamable-HTTP MCP servers (URL, headers) and a read-only table of the admin-configured ones (users see those available to them, admins all) |
@@ -57,13 +57,15 @@ same Secret (`{"<name>": {"url", "headers"}}`) and are picked in profiles as `us
 with `user-` are only ever resolved from that map, so they cannot collide with admin servers. The
 controller resolves them like the others and does not hand the map to the machine.
 
-Which agent uses which subscription and profiles is stored by the portal in the **agents map**: key
-`agents.map` of the same Secret, `{"<Multica agent id>": {"subscription": "max", "profiles": ["a",
-"b"]}}`, copied unchanged by the controller and mounted next to the profiles. Nothing is written into
-the agent's custom env. Per task, the machine-side shim looks up the task's `MULTICA_AGENT_ID` (set by
-the Multica daemon for every task) in the map and applies `sub_<subscription>`, then the profiles, in
-order; an explicit `AGENT_ENV_PROFILE=a,b` in an agent's env still wins (and the portal removes one
-left over from the old scheme when the agent is saved). The agents page therefore needs no per-agent
+Which agent uses which subscription, shared provider and profiles is stored by the portal in the
+**agents map**: key `agents.map` of the same Secret, `{"<Multica agent id>": {"subscription": "max",
+"shared": "gateway", "profiles": ["a", "b"]}}` (subscription and shared are mutually exclusive and
+the keys are omitted when unused), copied unchanged by the controller and mounted next to the
+profiles. Nothing is written into the agent's custom env. Per task, the machine-side shim looks up the
+task's `MULTICA_AGENT_ID` (set by the Multica daemon for every task) in the map and applies
+`shared_<provider>`, then `sub_<subscription>`, then the profiles, in order; an explicit
+`AGENT_ENV_PROFILE=a,b` in an agent's env still wins (and the portal removes one left over from the
+old scheme when the agent is saved). The agents page therefore needs no per-agent
 env request. The machine reads the mounted Secret, so a change reaches running machines within about
 a minute without a restart. The portal the portal refuses to save an
 agent whose profiles set one variable to different values. The dialog checks this live in the
@@ -159,6 +161,18 @@ profiles, as the first entry of the agent's chain from the agents map (`sub_<nam
 profiles), and a subscription and a profile setting one variable differently are refused like two
 profiles.
 
+**Shared providers (no subscription).** The admins' `PiSharedProvider` resources in `fleet-system`
+are listed read-only on the Subscriptions page (name, description, models, never keys). For a Pi or
+Oh My Pi agent the Agents dialog's Subscription dropdown also offers the providers allowed to the
+user's OIDC groups as `⚡ <displayName>`; picking one clears the personal subscription, requires a
+model of that provider (the model dropdown is filtered to it and falls back to the CRD's `models`
+list when discovery has none) and stores `"shared": "<provider>"` in the agents map. The controller
+generates a `shared_<provider>.json` profile in the account's profiles Secret (an
+`apiKeySecretRef` key arrives as `FLEET_PI_<NAME>_KEY`), and the machine applies it to tasks of
+agents that picked the provider; Pi/OMP model discovery probes get all allowed shared-provider keys
+so the models are listed even before an agent is saved. The server refuses shared providers for
+other CLIs, providers outside the user's groups, missing models and mismatched model ids.
+
 The page no longer has a separate "Log in with a CLI" card; login terminals are opened from the
 machine dropdown in the subscription credential block. The route `/subscriptions/login?machine=&login=`
 still opens the CLI's login command on a running machine (`claude` runs `claude setup-token`).
@@ -196,7 +210,10 @@ runtime's CLI reported, with "Default of the CLI" (empty model) first. Multica's
 a per-model `thinking` catalog (`supported_levels` + `default_level`, `MUL-2339`); when the picked
 model has one, the form shows an additional **Thinking / effort** dropdown with the CLI's own literal
 levels (empty = follow the CLI default), persisted as the agent's `thinking_level` on create/update.
-Models without a catalog hide that dropdown. The discovery is a round trip
+Models without a catalog hide that dropdown. When a shared provider is picked, only its models
+(matching `provider` or `provider/id`; bare ids are prefixed) are listed, "Default of the CLI" is
+omitted and a model is required; if discovery has none (or fails) the CRD's model catalog is used.
+The discovery is a round trip
 through the machine's daemon (up to a few seconds), so the agents page never waits for it: the
 dropdown is fetched from `GET /agents/models?ws=…&runtime=…&current=…&thinking=…` when the dialog opens and
 again whenever the CLI is changed. An agent's current model stays selected while its own CLI is

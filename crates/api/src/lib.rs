@@ -15,7 +15,7 @@ pub use common::*;
 pub use config::Config;
 pub use machine::{Machine, MachinePhase, MachineSpec, MachineStatus};
 pub use mcp::{McpServer, McpServerSpec};
-pub use pi_shared_provider::{PiSharedProvider, PiSharedProviderSpec};
+pub use pi_shared_provider::{PiSecretKeyRef, PiSharedProvider, PiSharedProviderSpec};
 pub use profile::{MachineProfile, MachineProfileSpec};
 
 use kube::CustomResourceExt;

@@ -3,7 +3,7 @@
 {% block page %}agents{% endblock %}
 {% block nav %}{% include "_nav.html" %}{% endblock %}
 
-{% macro agent_form(ag, editing, runtimes, machines, profiles, subscriptions, ws, csrf, action, form_id) %}
+{% macro agent_form(ag, editing, runtimes, machines, profiles, subscriptions, shared_providers, ws, csrf, action, form_id) %}
 <form method="post" action="{{ action }}" class="modal-card"{% if !ag.machine.is_empty() %} data-agent-machine="{{ ag.machine }}"{% endif %}>
   <header class="modal-head">
     <h2>{% if editing %}Edit agent <span class="hint">{{ ag.name }}</span>{% else %}New agent{% endif %}</h2>
@@ -25,6 +25,12 @@
         <select name="subscription" data-subscription{% if editing %} data-provider="{{ ag.provider }}"{% endif %}>
           <option value="" data-vars="{}">None — the machine's own login of the CLI</option>
           {% for s in subscriptions %}{% if !editing || s.harness == ag.provider %}<option value="{{ s.name }}" data-harness="{{ s.harness }}"{% if !s.machine.is_empty() %} data-machine="{{ s.machine }}"{% endif %} data-profile="{{ s.label }}" data-vars="{{ s.fingerprints }}"{% if s.name == ag.subscription %} selected{% endif %}>{{ s.name }}{% if !s.status_note.is_empty() %} [{{ s.status_note }}]{% endif %}</option>{% endif %}{% endfor %}
+          {% if !shared_providers.is_empty() && (!editing || ag.provider == "pi" || ag.provider == "omp") %}
+          <optgroup label="Shared providers (no subscription needed)">
+            {% for p in shared_providers %}<option value="shared:{{ p.name }}" data-harness="pi omp" data-profile="shared:{{ p.name }}" data-vars="{}"{% if p.name == ag.shared %} selected{% endif %}>⚡ {{ p.display_name }}{% if !p.description.is_empty() %} — {{ p.description }}{% endif %}</option>{% endfor %}
+          </optgroup>
+          {% endif %}
+          {% if ag.shared_missing %}<option value="shared:{{ ag.shared }}" data-harness="pi omp" data-profile="shared:{{ ag.shared }}" data-vars="{}" selected>⚡ {{ ag.shared }} (not available — pick another)</option>{% endif %}
           {% if ag.subscription_missing %}<option value="" selected>{{ ag.subscription }} (deleted — pick another)</option>{% endif %}
         </select></label>
       <label class="full">Model <small>the models the chosen CLI offers</small>
@@ -89,6 +95,7 @@
           <span class="meta">{{ ag.provider }}{% if !ag.model.is_empty() %} · {{ ag.model }}{% endif %}{% if !ag.thinking_level.is_empty() %} · thinking {{ ag.thinking_level }}{% endif %}</span>
           <span class="meta">on <a href="/machines/{{ ag.machine }}">{{ ag.machine }}</a></span>
           {% if !ag.subscription.is_empty() %}{% if ag.subscription_missing %}<span class="tag tag-missing" title="subscription does not exist">{{ ag.subscription }}?</span>{% else %}<span class="tag tag-sub" title="subscription">★ {{ ag.subscription }}</span>{% endif %}{% endif %}
+          {% if !ag.shared.is_empty() %}{% if ag.shared_missing %}<span class="tag tag-missing" title="shared provider does not exist or is not available">{{ ag.shared }}?</span>{% else %}<span class="tag tag-shared" title="shared provider">⚡ {{ ag.shared }}</span>{% endif %}{% endif %}
           {% for p in ag.profiles %}<span class="tag tag-profile">{{ p }}</span>{% endfor %}
           {% for k in ag.skillsets %}<span class="tag" title="skill set">✦ {{ k }}</span>{% endfor %}
           {% for p in ag.missing_profiles %}<span class="tag tag-missing" title="profile does not exist">{{ p }}?</span>{% endfor %}
@@ -102,7 +109,7 @@
           <button type="submit" class="secondary danger">Delete</button>
         </form>
       </div>
-      <dialog id="agent-edit-{{ ag.id }}" class="modal">{% call agent_form(ag, true, runtimes.as_slice(), self.runtime_machines(), profiles.as_slice(), subscriptions.as_slice(), ws.as_str(), user.csrf.as_str(), format!("/agents/{}", ag.id), ag.id.as_str()) %}{% endcall %}</dialog>
+      <dialog id="agent-edit-{{ ag.id }}" class="modal">{% call agent_form(ag, true, runtimes.as_slice(), self.runtime_machines(), profiles.as_slice(), subscriptions.as_slice(), self.shared_providers.as_slice(), ws.as_str(), user.csrf.as_str(), format!("/agents/{}", ag.id), ag.id.as_str()) %}{% endcall %}</dialog>
       <dialog id="agent-activity-{{ ag.id }}" class="modal modal-wide" data-live="/agents/{{ ag.id }}/stream?ws={{ ws }}">
         <div class="modal-card">
           <header class="modal-head"><h2>{{ ag.name }} <span class="hint">live view</span></h2><button type="button" class="icon-button" data-close-dialog aria-label="Close">×</button></header>
@@ -118,6 +125,6 @@
 </section>
 
 {% if !runtimes.is_empty() %}
-<dialog id="agent-new" class="modal">{% call agent_form(new_agent(), false, runtimes.as_slice(), self.runtime_machines(), profiles.as_slice(), subscriptions.as_slice(), ws.as_str(), user.csrf.as_str(), "/agents".to_string(), "new") %}{% endcall %}</dialog>
+<dialog id="agent-new" class="modal">{% call agent_form(new_agent(), false, runtimes.as_slice(), self.runtime_machines(), profiles.as_slice(), subscriptions.as_slice(), self.shared_providers.as_slice(), ws.as_str(), user.csrf.as_str(), "/agents".to_string(), "new") %}{% endcall %}</dialog>
 {% endif %}
 {% endblock %}

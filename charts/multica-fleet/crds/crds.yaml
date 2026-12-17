@@ -622,6 +622,20 @@ spec:
               apiKey:
                 description: API key or environment placeholder, e.g. `$LLM_API_KEY` / `${LLM_API_KEY}`.
                 type: string
+              apiKeySecretRef:
+                description: |-
+                  Reference to a Secret key in `fleet-system` holding this provider's API key. When set it is
+                  delivered per task as `FLEET_PI_<NAME>_KEY` and wins over a literal `apiKey`.
+                nullable: true
+                properties:
+                  key:
+                    type: string
+                  name:
+                    type: string
+                required:
+                - key
+                - name
+                type: object
               baseUrl:
                 description: OpenAI-compatible (or native Pi) API base URL, e.g. `https://llm.example/v1`.
                 type: string
@@ -631,7 +645,10 @@ spec:
                 description: 'Passed through to Pi as `compat` (e.g. `{supportsDeveloperRole: false}`).'
                 type: object
               description:
-                description: One line shown to admins.
+                description: One line shown to users/admins.
+                type: string
+              displayName:
+                description: Name shown to users (defaults to the resource name).
                 type: string
               groups:
                 description: 'OIDC groups whose members get this provider; empty: every user.'

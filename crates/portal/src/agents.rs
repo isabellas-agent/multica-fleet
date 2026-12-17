@@ -37,7 +37,7 @@ use multica_client::{AgentTask, Client, ModelEntry, NewAgent, TaskMessage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use api::{Account, Machine, SYSTEM_NAMESPACE};
+use api::{Account, Machine, PiSharedProvider, SYSTEM_NAMESPACE};
 use k8s_openapi::api::core::v1::Secret;
 
 use crate::session::{Session, User};
@@ -58,13 +58,17 @@ pub fn routes() -> Router<AppState> {
 /// is saved, because on the machine it would take precedence over the map.
 pub const PROFILE_VAR: &str = "AGENT_ENV_PROFILE";
 
-/// What the agents map says about an agent: (subscription, profiles).
-pub fn assignment_of(stored: &BTreeMap<String, Value>, agent: &str) -> (String, Vec<String>) {
+/// What the agents map says about an agent: (subscription, shared provider, profiles).
+pub fn assignment_of(
+    stored: &BTreeMap<String, Value>,
+    agent: &str,
+) -> (String, String, Vec<String>) {
     let e = &stored
         .get(crate::secrets::AGENTS_ENTRY)
         .unwrap_or(&Value::Null)[agent];
     (
         e["subscription"].as_str().unwrap_or_default().to_string(),
+        e["shared"].as_str().unwrap_or_default().to_string(),
         e["profiles"]
             .as_array()
             .map(|a| {
@@ -76,11 +80,39 @@ pub fn assignment_of(stored: &BTreeMap<String, Value>, agent: &str) -> (String, 
     )
 }
 
-/// Sets an agent's entry in the agents map (an agent with neither is removed from it).
+/// Parses the Subscription select's value: `shared:<provider>` or a personal subscription name.
+pub fn split_choice(raw: &str) -> (String, String) {
+    let raw = raw.trim();
+    if let Some(name) = raw.strip_prefix("shared:") {
+        (String::new(), name.trim().to_string())
+    } else {
+        (raw.to_string(), String::new())
+    }
+}
+
+fn assignment_entry(
+    subscription: &str,
+    shared: &str,
+    profiles: &[String],
+    skillsets: Option<Value>,
+) -> Value {
+    let mut entry = json!({"subscription": subscription, "profiles": profiles});
+    if !shared.is_empty() {
+        entry["shared"] = json!(shared);
+    }
+    if let Some(sk) = skillsets.filter(|v| v.as_array().is_some_and(|a| !a.is_empty())) {
+        entry["skillsets"] = sk;
+    }
+    entry
+}
+
+/// Sets an agent's entry in the agents map (an agent with none of subscription, shared provider
+/// or profiles is removed from it).
 pub fn set_assignment(
     stored: &mut BTreeMap<String, Value>,
     agent: &str,
     subscription: &str,
+    shared: &str,
     profiles: &[String],
 ) {
     let map = stored
@@ -92,11 +124,12 @@ pub fn set_assignment(
     let obj = map.as_object_mut().expect("object");
     // skill sets are kept: they have their own setter
     let skillsets = obj.get(agent).map(|e| e["skillsets"].clone());
-    let mut entry = json!({"subscription": subscription, "profiles": profiles});
-    if let Some(sk) = skillsets.filter(|v| v.as_array().is_some_and(|a| !a.is_empty())) {
-        entry["skillsets"] = sk;
-    }
-    if subscription.is_empty() && profiles.is_empty() && entry.get("skillsets").is_none() {
+    let entry = assignment_entry(subscription, shared, profiles, skillsets);
+    if subscription.is_empty()
+        && shared.is_empty()
+        && profiles.is_empty()
+        && entry.get("skillsets").is_none()
+    {
         obj.remove(agent);
     } else {
         obj.insert(agent.to_string(), entry);
@@ -108,7 +141,7 @@ pub fn set_assignment(
 
 /// Sets the skill sets an agent gets (call after `set_assignment`).
 pub fn set_skillsets(stored: &mut BTreeMap<String, Value>, agent: &str, sets: &[String]) {
-    let (subscription, profiles) = assignment_of(stored, agent);
+    let (subscription, shared, profiles) = assignment_of(stored, agent);
     let map = stored
         .entry(crate::secrets::AGENTS_ENTRY.to_string())
         .or_insert_with(|| json!({}));
@@ -116,13 +149,15 @@ pub fn set_skillsets(stored: &mut BTreeMap<String, Value>, agent: &str, sets: &[
         *map = json!({});
     }
     let obj = map.as_object_mut().expect("object");
-    if sets.is_empty() && subscription.is_empty() && profiles.is_empty() {
+    if sets.is_empty() && subscription.is_empty() && shared.is_empty() && profiles.is_empty() {
         obj.remove(agent);
     } else {
-        let mut entry = json!({"subscription": subscription, "profiles": profiles});
-        if !sets.is_empty() {
-            entry["skillsets"] = json!(sets);
-        }
+        let entry = assignment_entry(
+            &subscription,
+            &shared,
+            &profiles,
+            (!sets.is_empty()).then(|| json!(sets)),
+        );
         obj.insert(agent.to_string(), entry);
     }
     if obj.is_empty() {
@@ -156,17 +191,25 @@ pub fn effective_skillsets(
     out
 }
 
-/// How an entry of the chain is shown: `subscription max` or the profile name.
+/// How an entry of the chain is shown: `subscription max`, `shared provider gateway` or the
+/// profile name.
 pub fn entry_label(name: &str) -> String {
-    match name.strip_prefix(crate::secrets::SUBSCRIPTION_PREFIX) {
-        Some(s) => format!("subscription {s}"),
-        None => name.to_string(),
+    if let Some(s) = name.strip_prefix(crate::secrets::SUBSCRIPTION_PREFIX) {
+        format!("subscription {s}")
+    } else if let Some(s) = name.strip_prefix("shared_") {
+        format!("shared provider {s}")
+    } else {
+        name.to_string()
     }
 }
 
-/// The order the machine applies an agent's entries in: its subscription first, then its profiles.
-pub fn chain(subscription: &str, profiles: &[String]) -> Vec<String> {
+/// The order the machine applies an agent's entries in: a shared provider first, then its
+/// subscription, then its profiles.
+pub fn chain(subscription: &str, shared: &str, profiles: &[String]) -> Vec<String> {
     let mut out = vec![];
+    if !shared.is_empty() {
+        out.push(api::pi_shared_provider::profile_name(shared));
+    }
     if !subscription.is_empty() {
         out.push(crate::subscriptions::entry_name(subscription));
     }
@@ -300,6 +343,10 @@ pub struct AgentRow {
     pub subscription: String,
     /// The subscription no longer exists.
     pub subscription_missing: bool,
+    /// Picked shared provider (`PiSharedProvider` name), empty for none.
+    pub shared: String,
+    /// The shared provider no longer exists or is no longer available to this account.
+    pub shared_missing: bool,
     /// Picked agent profiles, in order.
     pub profiles: Vec<String>,
     /// Picked profiles that no longer exist.
@@ -421,6 +468,8 @@ impl AgentsPage {
             thinking_level: String::new(),
             subscription: String::new(),
             subscription_missing: false,
+            shared: String::new(),
+            shared_missing: false,
             profiles: vec![],
             missing_profiles: vec![],
             skillsets: vec![],
@@ -440,6 +489,7 @@ struct AgentsPage {
     agents: Vec<AgentRow>,
     profiles: Vec<ProfileOption>,
     subscriptions: Vec<SubscriptionOption>,
+    shared_providers: Vec<crate::shared_providers::SharedProviderView>,
     error: Option<String>,
 }
 
@@ -609,7 +659,7 @@ async fn list(
     let server = st.0.config.multica_server_url.clone();
     // independent lookups in parallel: the Multica key + workspaces, the machines, the profiles
     let name = a.name_any();
-    let (workspaces, machines, stored) = tokio::join!(
+    let (workspaces, machines, stored, shared_all) = tokio::join!(
         async {
             let c = client(&st, &a).await?;
             let w = c.workspaces().await.map_err(|e| multica_err(&server, e))?;
@@ -617,9 +667,11 @@ async fn list(
         },
         fleet_runtimes(&st, &a),
         crate::secrets::load_profiles(&st, &name),
+        crate::shared_providers::all(&st),
     );
     let (c, workspaces) = workspaces?;
     let (machines, stored) = (machines?, stored?);
+    let shared_providers = crate::shared_providers::system_views(&shared_all?, &user.groups, false);
     let statuses = if crate::subscriptions::subscriptions_of(&stored)
         .iter()
         .any(|s| s.is_login_file())
@@ -653,7 +705,7 @@ async fn list(
     let now = time::OffsetDateTime::now_utc();
     let mut agents: Vec<AgentRow> = vec![];
     for (ag, tasks) in own.into_iter().zip(details) {
-        let (subscription, profiles) = assignment_of(&stored, &ag.id);
+        let (subscription, shared, profiles) = assignment_of(&stored, &ag.id);
         let activity = match &tasks {
             Ok(t) => activity_of(t.first(), now),
             Err(e) => Activity {
@@ -673,7 +725,10 @@ async fn list(
                 .collect(),
             subscription_missing: !subscription.is_empty()
                 && !stored.contains_key(&crate::subscriptions::entry_name(&subscription)),
+            shared_missing: !shared.is_empty()
+                && !shared_providers.iter().any(|v| v.name == shared),
             subscription,
+            shared,
             profiles,
             activity,
             runtime: rt
@@ -693,6 +748,7 @@ async fn list(
         csrf: Some(user.csrf.clone()),
         profiles: profile_options(&stored, user.csrf.as_bytes()),
         subscriptions: subscription_options(&stored, user.csrf.as_bytes(), &statuses),
+        shared_providers,
         user,
         workspaces: workspaces
             .iter()
@@ -852,43 +908,88 @@ pub fn agent_description(portal_url: Option<&str>, ws: &str, id: Option<&str>) -
     }
 }
 
-/// The agent's chain (subscription, then profiles), checked: the subscription must exist and be
-/// for the agent's CLI (`provider`), and no two entries may clash.
+/// Inputs of [`checked_chain`] (kept in a struct so the pure check stays readable).
+pub struct ChainInput<'a> {
+    pub subscription: &'a str,
+    pub shared: &'a str,
+    pub picked: &'a [String],
+    pub provider: &'a str,
+    pub machine: &'a str,
+    /// The named shared provider resource (if it exists), checked for groups/validity here.
+    pub shared_provider: Option<&'a PiSharedProvider>,
+    pub groups: &'a [String],
+    pub model: &'a str,
+}
+
+/// The agent's chain (a shared provider first, then subscription and profiles), checked: the
+/// subscription must exist and be for the agent's CLI (`provider`), a shared provider must exist,
+/// be valid and be allowed for the account's groups, must be for Pi/OMP, needs a model of that
+/// provider, and no two entries may clash.
 pub fn checked_chain(
     stored: &BTreeMap<String, Value>,
-    subscription: &str,
-    picked: &[String],
-    provider: &str,
-    machine: &str,
+    input: ChainInput<'_>,
 ) -> Result<Vec<String>, String> {
-    let subscription = subscription.trim();
+    let subscription = input.subscription.trim();
+    let shared = input.shared.trim();
+    if !subscription.is_empty() && !shared.is_empty() {
+        return Err("Pick either a subscription or a shared provider, not both.".into());
+    }
     if !subscription.is_empty() {
         let found = crate::subscriptions::subscriptions_of(stored)
             .into_iter()
             .find(|s| s.name == subscription);
         match found {
             None => return Err(format!("Subscription {subscription} does not exist.")),
-            Some(s) if s.harness != provider => {
+            Some(s) if s.harness != input.provider => {
                 return Err(format!(
                     "Subscription {subscription} is for {}, not for this agent's CLI ({}).",
                     s.harness_label(),
-                    crate::subscriptions::harness_label(provider)
+                    crate::subscriptions::harness_label(input.provider)
                 ));
             }
             Some(s)
                 if s.machine
                     .as_deref()
-                    .is_some_and(|m| !m.is_empty() && m != machine) =>
+                    .is_some_and(|m| !m.is_empty() && m != input.machine) =>
             {
                 return Err(format!(
-                    "Subscription {subscription} belongs to machine {}, not to {machine}.",
-                    s.machine.unwrap_or_default()
+                    "Subscription {subscription} belongs to machine {}, not to {}.",
+                    s.machine.unwrap_or_default(),
+                    input.machine
                 ));
             }
             Some(_) => {}
         }
     }
-    let chain = chain(subscription, picked);
+    if !shared.is_empty() {
+        let Some(p) = input.shared_provider else {
+            return Err(format!("Shared provider {shared} does not exist."));
+        };
+        if !api::pi_shared_provider::allowed(&p.spec, input.groups) {
+            return Err(format!(
+                "Shared provider {shared} is not available to your account."
+            ));
+        }
+        if let Err(e) = api::pi_shared_provider::validate(&p.spec) {
+            return Err(format!("Shared provider {shared} is invalid: {e}"));
+        }
+        if input.provider != "pi" && input.provider != "omp" {
+            return Err(format!(
+                "Shared providers are only for Pi and Oh My Pi, not for {}.",
+                crate::subscriptions::harness_label(input.provider)
+            ));
+        }
+        let model = input.model.trim();
+        if model.is_empty() {
+            return Err(format!("Pick a model of shared provider {shared}."));
+        }
+        if !model.starts_with(&format!("{shared}/")) {
+            return Err(format!(
+                "Model {model} is not one of shared provider {shared}."
+            ));
+        }
+    }
+    let chain = chain(subscription, shared, input.picked);
     let clash = collisions(&chain, stored);
     if clash.is_empty() {
         Ok(chain)
@@ -898,6 +999,14 @@ pub fn checked_chain(
             clash.join(", ")
         ))
     }
+}
+
+fn shared_resource<'a>(all: &'a [PiSharedProvider], name: &str) -> Option<&'a PiSharedProvider> {
+    if name.is_empty() {
+        return None;
+    }
+    all.iter()
+        .find(|p| p.metadata.name.as_deref() == Some(name))
 }
 
 /// Provider (CLI) of a runtime of the workspace.
@@ -933,6 +1042,7 @@ async fn create(
     let Some(machine) = fleet.get(&f.runtime_id).cloned() else {
         return Ok(back(&f.ws, Some("Pick a runtime of one of your machines.")));
     };
+    let shared_all = crate::shared_providers::all(&st).await?;
     let server = st.0.config.multica_server_url.clone();
     let c = client(&st, &a).await?;
     let acc = a.name_any();
@@ -940,7 +1050,21 @@ async fn create(
     let mut stored = crate::secrets::load_profiles(&st, &acc).await?;
     let provider = provider_of(&c, &server, &f.ws, &f.runtime_id).await?;
     let picked = f.picked(&stored);
-    if let Err(e) = checked_chain(&stored, &f.subscription, &picked, &provider, &machine) {
+    let (subscription, shared) = split_choice(&f.subscription);
+    let shared_provider = shared_resource(&shared_all, &shared);
+    if let Err(e) = checked_chain(
+        &stored,
+        ChainInput {
+            subscription: &subscription,
+            shared: &shared,
+            picked: &picked,
+            provider: &provider,
+            machine: &machine,
+            shared_provider,
+            groups: &user.groups,
+            model: &f.model,
+        },
+    ) {
         return Ok(back(&f.ws, Some(&e)));
     }
     let new = NewAgent {
@@ -963,7 +1087,7 @@ async fn create(
             {
                 return Ok(back(&f.ws, Some(&multica_err(&server, e).1)));
             }
-            set_assignment(&mut stored, &ag.id, f.subscription.trim(), &picked);
+            set_assignment(&mut stored, &ag.id, &subscription, &shared, &picked);
             crate::secrets::save_profiles(&st, &acc, &stored).await?;
             drop(guard);
             st.0.audit
@@ -994,6 +1118,7 @@ async fn update(
     let server = st.0.config.multica_server_url.clone();
     let c = client(&st, &a).await?;
     let fleet = fleet_runtimes(&st, &a).await?;
+    let shared_all = crate::shared_providers::all(&st).await?;
     // the agent must run on one of this account's machines, before and after
     let current = c
         .agents(&f.ws)
@@ -1014,7 +1139,21 @@ async fn update(
     let provider = provider_of(&c, &server, &f.ws, &current.runtime_id).await?;
     let machine = fleet.get(&current.runtime_id).cloned().unwrap_or_default();
     let profiles = f.picked(&stored);
-    let picked = match checked_chain(&stored, &f.subscription, &profiles, &provider, &machine) {
+    let (subscription, shared) = split_choice(&f.subscription);
+    let shared_provider = shared_resource(&shared_all, &shared);
+    let picked = match checked_chain(
+        &stored,
+        ChainInput {
+            subscription: &subscription,
+            shared: &shared,
+            picked: &profiles,
+            provider: &provider,
+            machine: &machine,
+            shared_provider,
+            groups: &user.groups,
+            model: &f.model,
+        },
+    ) {
         Ok(p) => p,
         Err(e) => return Ok(back(&f.ws, Some(&e))),
     };
@@ -1027,7 +1166,7 @@ async fn update(
     if let Err(e) = c.update_agent(&f.ws, &id, &patch).await {
         return Ok(back(&f.ws, Some(&multica_err(&server, e).1)));
     }
-    set_assignment(&mut stored, &id, f.subscription.trim(), &profiles);
+    set_assignment(&mut stored, &id, &subscription, &shared, &profiles);
     crate::secrets::save_profiles(&st, &acc, &stored).await?;
     drop(guard);
     // an AGENT_ENV_PROFILE of the old scheme would win over the map on the machine
@@ -1357,6 +1496,9 @@ struct ModelsQuery {
     /// The agent's persisted thinking/effort level.
     #[serde(default)]
     thinking: String,
+    /// Pick only this shared provider's models (and fall back to its CRD catalog).
+    #[serde(default)]
+    shared: String,
 }
 
 pub struct ThinkingView {
@@ -1376,6 +1518,46 @@ struct ModelsPartial {
     thinking: Option<ThinkingView>,
     thinking_current: String,
     hint: String,
+    /// A shared provider is picked: no "Default of the CLI" (it would be an Anthropic model).
+    shared: bool,
+}
+
+/// Models of one shared provider from a runtime's discovered list. Matches the provider field or
+/// the `provider/id` prefix; a bare id from the provider gets the prefix Pi/OMP need.
+pub fn models_of_shared(models: &[ModelEntry], shared: &str) -> Vec<ModelEntry> {
+    let prefix = format!("{shared}/");
+    models
+        .iter()
+        .filter_map(|m| {
+            let by_provider = m.provider == shared;
+            if !by_provider && m.id != shared && !m.id.starts_with(&prefix) {
+                return None;
+            }
+            let mut out = m.clone();
+            if by_provider && !m.id.starts_with(&prefix) {
+                out.id = format!("{prefix}{}", m.id);
+            }
+            Some(out)
+        })
+        .collect()
+}
+
+/// Fallback model list of a shared provider from its CRD catalog, with `provider/id` ids.
+pub fn catalog_models(shared: &str, spec: &api::PiSharedProviderSpec) -> Vec<ModelEntry> {
+    spec.models
+        .iter()
+        .map(|m| ModelEntry {
+            id: format!("{shared}/{}", m.id.trim()),
+            label: if m.name.trim().is_empty() {
+                m.id.trim().to_string()
+            } else {
+                m.name.trim().to_string()
+            },
+            provider: shared.to_string(),
+            default: false,
+            thinking: None,
+        })
+        .collect()
 }
 
 /// The model dropdown of a form, loaded when its dialog opens and whenever its CLI changes: asks
@@ -1406,6 +1588,33 @@ async fn models(
         .into_iter()
         .filter(|r| r.id == q.runtime)
         .collect();
+    let shared = q.shared.trim().to_string();
+    let all_shared = if shared.is_empty() {
+        Vec::new()
+    } else {
+        crate::shared_providers::all(&st).await?
+    };
+    let shared_provider = if shared.is_empty() {
+        None
+    } else {
+        let Some(p) = crate::shared_providers::find_allowed(&all_shared, &shared, &user.groups)
+        else {
+            return Err(AppError(
+                StatusCode::FORBIDDEN,
+                format!("Shared provider {shared} is not available to your account."),
+            ));
+        };
+        if !runtimes
+            .iter()
+            .any(|r| r.provider == "pi" || r.provider == "omp")
+        {
+            return Err(AppError(
+                StatusCode::BAD_REQUEST,
+                "Shared providers are only for Pi and Oh My Pi.".into(),
+            ));
+        }
+        Some(p)
+    };
     let found = join_all(
         runtimes
             .iter()
@@ -1417,8 +1626,19 @@ async fn models(
         .filter(|d| d.supported)
         .map(|d| d.models.as_slice())
         .collect();
-    let models = union_models(&lists);
-    let hint = if !models.is_empty() {
+    let discovered = union_models(&lists);
+    let (models, shared_active) = if let Some(p) = shared_provider {
+        let filtered = models_of_shared(&discovered, &shared);
+        let list = if filtered.is_empty() {
+            catalog_models(&shared, &p.spec)
+        } else {
+            filtered
+        };
+        (list, true)
+    } else {
+        (discovered, false)
+    };
+    let hint = if shared_active || !models.is_empty() {
         String::new()
     } else if let Some(d) = found.iter().find(|d| !d.error.is_empty()) {
         format!("Model list unavailable: {}", d.error)
@@ -1427,16 +1647,25 @@ async fn models(
     } else {
         "This CLI has no model selection; it uses its default.".into()
     };
-    let default = models.iter().find(|m| m.default).map(|m| {
-        if m.label.is_empty() {
-            m.id.clone()
-        } else {
-            m.label.clone()
-        }
-    });
+    let default = if shared_active {
+        None
+    } else {
+        models.iter().find(|m| m.default).map(|m| {
+            if m.label.is_empty() {
+                m.id.clone()
+            } else {
+                m.label.clone()
+            }
+        })
+    };
+    let current = if q.current.is_empty() && shared_active {
+        models.first().map(|m| m.id.clone()).unwrap_or_default()
+    } else {
+        q.current.clone()
+    };
     let keep_current = !q.current.is_empty() && !models.iter().any(|m| m.id == q.current);
-    let selected = if !q.current.is_empty() {
-        models.iter().find(|m| m.id == q.current)
+    let selected = if !current.is_empty() {
+        models.iter().find(|m| m.id == current)
     } else {
         models.iter().find(|m| m.default).or_else(|| models.first())
     };
@@ -1457,11 +1686,12 @@ async fn models(
         ModelsPartial {
             models,
             default,
-            current: q.current,
+            current,
             keep_current,
             thinking,
             thinking_current: q.thinking,
             hint,
+            shared: shared_active,
         }
         .render()?,
     )
@@ -1475,6 +1705,26 @@ mod tests {
     #[test]
     fn urls_and_profile_lists() {
         assert_eq!(urlencode("a b&c"), "a%20b%26c");
+    }
+
+    fn plain<'a>(
+        subscription: &'a str,
+        shared: &'a str,
+        picked: &'a [String],
+        provider: &'a str,
+        machine: &'a str,
+        model: &'a str,
+    ) -> ChainInput<'a> {
+        ChainInput {
+            subscription,
+            shared,
+            picked,
+            provider,
+            machine,
+            shared_provider: None,
+            groups: &[],
+            model,
+        }
     }
 
     #[test]
@@ -1495,20 +1745,24 @@ mod tests {
             ("docs".to_string(), json!({"vars": {"X": "1"}})),
         ]);
         assert_eq!(
-            checked_chain(&stored, "max", &["docs".into()], "claude", "web").unwrap(),
+            checked_chain(
+                &stored,
+                plain("max", "", &["docs".into()], "claude", "web", "")
+            )
+            .unwrap(),
             ["sub_max", "docs"]
         );
         assert_eq!(
-            checked_chain(&stored, "", &["gh".into()], "codex", "web").unwrap(),
+            checked_chain(&stored, plain("", "", &["gh".into()], "codex", "web", "")).unwrap(),
             ["gh"]
         );
         assert!(
-            checked_chain(&stored, "team", &[], "claude", "web")
+            checked_chain(&stored, plain("team", "", &[], "claude", "web", ""))
                 .unwrap_err()
                 .contains("is for Codex")
         );
         assert!(
-            checked_chain(&stored, "nope", &[], "claude", "web")
+            checked_chain(&stored, plain("nope", "", &[], "claude", "web", ""))
                 .unwrap_err()
                 .contains("does not exist")
         );
@@ -1519,27 +1773,34 @@ mod tests {
             json!({"harness": "pi", "vars": {"PI_AUTH_JSON": "{}"}, "machine": "web"}),
         );
         assert_eq!(
-            checked_chain(&machine_bound, "pi", &[], "pi", "web").unwrap(),
+            checked_chain(&machine_bound, plain("pi", "", &[], "pi", "web", "")).unwrap(),
             ["sub_pi"]
         );
         assert!(
-            checked_chain(&machine_bound, "pi", &[], "pi", "other")
+            checked_chain(&machine_bound, plain("pi", "", &[], "pi", "other", ""))
                 .unwrap_err()
                 .contains("belongs to machine web")
         );
-        let clash = checked_chain(&stored, "max", &["gh".into()], "claude", "web").unwrap_err();
+        let clash = checked_chain(
+            &stored,
+            plain("max", "", &["gh".into()], "claude", "web", ""),
+        )
+        .unwrap_err();
         assert!(
             clash.contains("CLAUDE_CODE_OAUTH_TOKEN (subscription max ≠ gh)"),
             "{clash}"
         );
         // the agents map: one entry per agent, removed when it uses nothing
         let mut st = stored.clone();
-        set_assignment(&mut st, "ag-1", "max", &["docs".into()]);
+        set_assignment(&mut st, "ag-1", "max", "", &["docs".into()]);
         assert_eq!(
             assignment_of(&st, "ag-1"),
-            ("max".to_string(), vec!["docs".to_string()])
+            ("max".to_string(), String::new(), vec!["docs".to_string()])
         );
-        assert_eq!(assignment_of(&st, "ag-2"), (String::new(), vec![]));
+        assert_eq!(
+            assignment_of(&st, "ag-2"),
+            (String::new(), String::new(), vec![])
+        );
         assert_eq!(
             profile_options(&st, b"k").len(),
             2,
@@ -1547,7 +1808,7 @@ mod tests {
         );
         set_skillsets(&mut st, "ag-1", &["ops".into()]);
         assert_eq!(crate::skills::picked_sets(&st, "ag-1"), ["ops"]);
-        set_assignment(&mut st, "ag-1", "", &[]);
+        set_assignment(&mut st, "ag-1", "", "", &[]);
         assert_eq!(crate::skills::picked_sets(&st, "ag-1"), ["ops"], "kept");
         set_skillsets(&mut st, "ag-1", &[]);
         assert!(!st.contains_key(crate::secrets::AGENTS_ENTRY));
@@ -1570,6 +1831,203 @@ mod tests {
         assert_eq!(subs.len(), 2);
         assert_eq!(subs[0].label, "subscription max");
         assert!(!subs[0].fingerprints.contains("t1"));
+    }
+
+    #[test]
+    fn shared_provider_choice() {
+        let provider = PiSharedProvider::new(
+            "gateway",
+            serde_yaml::from_str(
+                r#"
+displayName: Internal gateway
+description: Internal LLM gateway
+groups: [dev]
+baseUrl: https://llm.example/v1
+api: openai-completions
+apiKey: sk-test
+models:
+  - {id: combo-text, name: Text}
+  - {id: combo-research, name: Research}
+"#,
+            )
+            .unwrap(),
+        );
+        let dev = vec!["dev".to_string()];
+        let stored = BTreeMap::new();
+        fn input<'a>(
+            subscription: &'a str,
+            shared: &'a str,
+            provider_name: &'a str,
+            model: &'a str,
+            groups: &'a [String],
+            p: Option<&'a PiSharedProvider>,
+        ) -> ChainInput<'a> {
+            ChainInput {
+                subscription,
+                shared,
+                picked: &[],
+                provider: provider_name,
+                machine: "web",
+                shared_provider: p,
+                groups,
+                model,
+            }
+        }
+        assert_eq!(
+            checked_chain(
+                &stored,
+                input(
+                    "",
+                    "gateway",
+                    "pi",
+                    "gateway/combo-text",
+                    &dev,
+                    Some(&provider)
+                )
+            )
+            .unwrap(),
+            ["shared_gateway"]
+        );
+        assert_eq!(
+            checked_chain(
+                &stored,
+                input(
+                    "",
+                    "gateway",
+                    "omp",
+                    "gateway/combo-text",
+                    &dev,
+                    Some(&provider)
+                )
+            )
+            .unwrap(),
+            ["shared_gateway"]
+        );
+        assert!(
+            checked_chain(
+                &stored,
+                input(
+                    "",
+                    "gateway",
+                    "claude",
+                    "gateway/combo-text",
+                    &dev,
+                    Some(&provider)
+                )
+            )
+            .unwrap_err()
+            .contains("only for Pi")
+        );
+        assert!(
+            checked_chain(
+                &stored,
+                input("", "gateway", "pi", "", &dev, Some(&provider))
+            )
+            .unwrap_err()
+            .contains("Pick a model")
+        );
+        assert!(
+            checked_chain(
+                &stored,
+                input(
+                    "",
+                    "gateway",
+                    "pi",
+                    "other/combo-text",
+                    &dev,
+                    Some(&provider)
+                )
+            )
+            .unwrap_err()
+            .contains("not one of")
+        );
+        assert!(
+            checked_chain(
+                &stored,
+                input(
+                    "",
+                    "gateway",
+                    "pi",
+                    "gateway/combo-text",
+                    &[],
+                    Some(&provider)
+                )
+            )
+            .unwrap_err()
+            .contains("not available")
+        );
+        assert!(
+            checked_chain(&stored, input("", "missing", "pi", "missing/x", &dev, None))
+                .unwrap_err()
+                .contains("does not exist")
+        );
+        assert!(
+            checked_chain(
+                &stored,
+                input(
+                    "max",
+                    "gateway",
+                    "pi",
+                    "gateway/combo-text",
+                    &dev,
+                    Some(&provider)
+                )
+            )
+            .unwrap_err()
+            .contains("either")
+        );
+        assert_eq!(
+            split_choice("shared:gateway"),
+            (String::new(), "gateway".to_string())
+        );
+        assert_eq!(split_choice("max"), ("max".to_string(), String::new()));
+        // shared assignment is stored beside subscription/profiles and preserved by skillsets
+        let mut st = stored.clone();
+        set_assignment(&mut st, "ag-1", "", "gateway", &["docs".into()]);
+        assert_eq!(
+            assignment_of(&st, "ag-1"),
+            (
+                String::new(),
+                "gateway".to_string(),
+                vec!["docs".to_string()]
+            )
+        );
+        assert_eq!(
+            st[crate::secrets::AGENTS_ENTRY]["ag-1"]["shared"],
+            "gateway"
+        );
+        set_skillsets(&mut st, "ag-1", &["ops".into()]);
+        assert_eq!(assignment_of(&st, "ag-1").1, "gateway");
+        set_assignment(&mut st, "ag-1", "", "", &[]);
+        assert_eq!(assignment_of(&st, "ag-1").1, "");
+        assert_eq!(crate::skills::picked_sets(&st, "ag-1"), ["ops"]);
+        // discovered models are filtered by provider and bare ids get provider/ prefix
+        let discovered = vec![
+            ModelEntry {
+                id: "combo-text".into(),
+                label: "Text".into(),
+                provider: "gateway".into(),
+                ..Default::default()
+            },
+            ModelEntry {
+                id: "gateway/combo-research".into(),
+                label: "Research".into(),
+                provider: "pi".into(),
+                ..Default::default()
+            },
+            ModelEntry {
+                id: "claude-opus".into(),
+                provider: "claude".into(),
+                ..Default::default()
+            },
+        ];
+        let filtered = models_of_shared(&discovered, "gateway");
+        let ids: Vec<_> = filtered.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["gateway/combo-text", "gateway/combo-research"]);
+        let catalog = catalog_models("gateway", &provider.spec);
+        assert_eq!(catalog[0].id, "gateway/combo-text");
+        assert_eq!(catalog[0].provider, "gateway");
+        assert_eq!(catalog[1].label, "Research");
     }
 
     #[test]

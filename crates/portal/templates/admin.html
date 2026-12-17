@@ -15,6 +15,7 @@
   <div class="card stat"><div class="label">Accounts</div><div class="value">{{ accounts.len() }}</div></div>
   <div class="card stat"><div class="label">Machines</div><div class="value">{{ machines.len() }}</div></div>
   <div class="card stat"><div class="label">Machine profiles</div><div class="value">{{ profiles.len() }}</div></div>
+  <div class="card stat"><div class="label">Shared providers</div><div class="value">{{ shared_providers.len() }}</div></div>
   <div class="card stat"><div class="label">Nodes</div><div class="value">{{ nodes.len() }}</div></div>
 </div>
 
@@ -24,6 +25,7 @@
   <button type="button" role="tab" data-tab="profiles">Machine profiles<span class="count">{{ profiles.len() }}</span></button>
   <button type="button" role="tab" data-tab="images">Machine images<span class="count">{{ prefetch.images.len() }}</span></button>
   <button type="button" role="tab" data-tab="mcp">MCP servers<span class="count">{{ mcp.len() }}</span></button>
+  <button type="button" role="tab" data-tab="shared">Pi shared providers<span class="count">{{ shared_providers.len() }}</span></button>
   <button type="button" role="tab" data-tab="capacity">Capacity<span class="count">{{ nodes.len() }}</span></button>
 </nav>
 
@@ -115,6 +117,23 @@
       <td>{% for n in m.needs %}<code>{{ n }}</code> {% else %}<span class="hint">–</span>{% endfor %}</td>
       <td>{% match m.valid %}{% when Ok with (_v) %}<span class="badge ok">usable</span>{% when Err with (e) %}<span class="badge bad">invalid</span><small class="cell-sub error">{{ e }}</small>{% endmatch %}</td></tr>
     {% else %}<tr><td colspan="5" class="empty">No MCP servers yet.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section class="card" data-tab-panel="shared">
+  <div class="card-header"><div><h2>Pi shared providers</h2><p class="hint">Declarative: <code>PiSharedProvider</code> resources in <code>fleet-system</code> (<code>kubectl -n fleet-system get pisharedproviders</code>). Users in one of a provider's groups can pick it and its models on the Agents page for Pi / Oh My Pi agents; its key never appears in the web UI.</p></div><span class="count">{{ shared_providers.len() }}</span></div>
+  <div class="table-wrap">
+  <table class="machines">
+    <thead><tr><th>Name</th><th>Groups</th><th>Models</th><th>State</th></tr></thead>
+    <tbody>
+    {% for p in shared_providers %}
+    <tr><td><code>{{ p.name }}</code>{% if !p.display_name.is_empty() && p.display_name != p.name %}<small class="cell-sub">{{ p.display_name }}</small>{% endif %}{% if !p.description.is_empty() %}<small class="cell-sub">{{ p.description }}</small>{% endif %}</td>
+      <td>{% for g in p.groups %}<span class="tag">{{ g }}</span> {% else %}<span class="hint">everyone</span>{% endfor %}</td>
+      <td>{% for m in p.models %}<span class="tag" title="{{ m.id }}">{{ m.name }}</span> {% else %}<span class="hint">–</span>{% endfor %}</td>
+      <td>{% match p.valid %}{% when Ok with (_v) %}<span class="badge ok">usable</span>{% when Err with (e) %}<span class="badge bad">invalid</span><small class="cell-sub error">{{ e }}</small>{% endmatch %}</td></tr>
+    {% else %}<tr><td colspan="4" class="empty">No Pi shared providers yet.</td></tr>{% endfor %}
     </tbody>
   </table>
   </div>

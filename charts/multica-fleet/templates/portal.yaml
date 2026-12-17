@@ -20,7 +20,7 @@ rules:
     verbs: [get, list, watch, create, patch, update, delete]
   # profiles are declarative (kubectl / GitOps); the portal only shows them
   - apiGroups: [fleet.niki-on-github.github.io]
-    resources: [machineprofiles, mcpservers]
+    resources: [machineprofiles, mcpservers, pisharedproviders]
     verbs: [get, list, watch]
   - apiGroups: [""]
     resources: [nodes]

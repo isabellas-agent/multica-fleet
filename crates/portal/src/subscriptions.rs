@@ -631,6 +631,7 @@ struct SubscriptionsPage {
     csrf: Option<String>,
     user: Session,
     subscriptions: Vec<Subscription>,
+    shared_providers: Vec<crate::shared_providers::SharedProviderView>,
     harnesses: Vec<HarnessView>,
     machines: Vec<(String, String)>,
     all_machines: Vec<(String, String)>,
@@ -735,12 +736,18 @@ async fn render(
     for s in &mut subscriptions {
         s.status = statuses.get(&s.name).cloned();
     }
+    let shared_providers = crate::shared_providers::system_views(
+        &crate::shared_providers::all(st).await?,
+        &user.groups,
+        false,
+    );
     Ok((
         status,
         page(SubscriptionsPage {
             csrf: Some(user.csrf.clone()),
             user,
             subscriptions,
+            shared_providers,
             harnesses: harness_views(&logins),
             machines: machines?,
             all_machines: all?,

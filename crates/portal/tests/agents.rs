@@ -253,6 +253,15 @@ async fn agents_on_own_machines() {
         "{body}"
     );
     assert!(body.contains(r#"id="agent-ag-1""#), "{body}");
+    // shared providers are offered for Pi/OMP agents; their API key never reaches the page
+    assert!(
+        body.contains(r#"value="shared:gateway""#) && body.contains("⚡ Internal gateway"),
+        "{body}"
+    );
+    assert!(
+        !body.contains("sk-test-literal"),
+        "shared provider key leaked: {body}"
+    );
     assert!(
         body.contains("gone?"),
         "a missing profile is marked: {body}"
@@ -523,4 +532,28 @@ async fn agents_on_own_machines() {
     );
     // ag-1 saved without anything: its entry (the only one) is gone
     assert!(maps[2].is_null(), "{}", maps[2]);
+
+    // shared providers are refused for non-Pi CLIs, both on save and in the model picker
+    let (_, loc, _) = call(
+        app(&k.uri(), &m.uri()),
+        post(
+            "/agents",
+            &s,
+            "ws=ws-1&name=Shared&runtime_id=rt-1&subscription=shared%3Agateway&model=gateway%2Fcombo-text",
+        ),
+    )
+    .await;
+    assert!(
+        loc.unwrap().contains("only%20for%20Pi"),
+        "shared provider accepted for claude"
+    );
+    let (st, _, _) = call(
+        app(&k.uri(), &m.uri()),
+        Request::get("/agents/models?ws=ws-1&runtime=rt-1&shared=gateway")
+            .header(header::COOKIE, cookie(&s))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
 }

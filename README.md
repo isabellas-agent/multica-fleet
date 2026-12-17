@@ -66,7 +66,7 @@ API group `fleet.niki-on-github.github.io/v1alpha1`:
 | `Machine` (`fm`) | namespaced (`fleet-<account>`) | one machine: display name, machine profile, paused |
 | `MachineProfile` (`fmp`) | namespaced, **`fleet-system` only** | what a machine runs: image, runtime class, Docker, CLIs, parallel tasks, resources, storage sizes, env, files, node selector, tolerations, egress, description. Declarative: admins apply them with kubectl / GitOps; every account may use every profile; profiles elsewhere are ignored |
 | `McpServer` | namespaced, **`fleet-system` only** | an MCP server (stdio command or http/sse url, env/headers with `${VAR}` placeholders) visible to the listed OIDC `groups` (empty = everyone). Declarative only; users add visible servers to their agent profiles |
-| `PiSharedProvider` | namespaced, **`fleet-system` only** | a Pi/Oh My Pi model provider (`baseUrl`, `api`, `apiKey`, `compat`, `models`) visible to the listed OIDC `groups` (empty = everyone); matching providers are merged into the generated Pi/OMP `models.json` |
+| `PiSharedProvider` | namespaced, **`fleet-system` only** | a Pi/Oh My Pi model provider (`baseUrl`, `api`, `apiKey` or `apiKeySecretRef`, `compat`, `models`) visible to the listed OIDC `groups` (empty = everyone); matching providers are merged into the generated Pi/OMP catalogs and can be picked (with a model) on the Agents page without a personal subscription |
 
 Naming: a **machine profile** (`MachineProfile`) describes the machine (VM, image, Docker, CLIs,
 resources). An **agent profile** (portal page "Agent profiles"; "env profile" inside the image) is a user's named set of variables — tokens and API keys included — plus MCP servers

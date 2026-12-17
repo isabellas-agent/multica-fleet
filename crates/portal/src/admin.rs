@@ -53,6 +53,7 @@ struct AdminPage {
     machines: Vec<MachineRow>,
     profiles: Vec<crate::profiles::ProfileRow>,
     mcp: Vec<crate::secrets::McpView>,
+    shared_providers: Vec<crate::shared_providers::SharedProviderView>,
     nodes: Vec<NodeRow>,
     default_max: u32,
     shell_users: bool,
@@ -189,6 +190,11 @@ async fn overview(State(st): State<AppState>, User(user): User) -> Result<Respon
             .iter()
             .map(crate::secrets::mcp_view)
             .collect(),
+        shared_providers: crate::shared_providers::system_views(
+            &crate::shared_providers::all(&st).await?,
+            &[],
+            true,
+        ),
         nodes,
         default_max: st.0.config.default_max_machines_per_user,
         shell_users: st.0.config.shell_users,

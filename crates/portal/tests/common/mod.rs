@@ -189,6 +189,30 @@ pub async fn kube_with(items: Vec<Value>, machines: Vec<Value>) -> MockServer {
         ))
         .mount(&s)
         .await;
+    // Pi shared providers: one valid provider available to everyone (key must never reach the UI)
+    Mock::given(method("GET"))
+        .and(path(format!("{NS_API}/fleet-system/pisharedproviders")))
+        .respond_with(list(
+            "PiSharedProviderList",
+            vec![json!({
+                "apiVersion": "fleet.niki-on-github.github.io/v1alpha1",
+                "kind": "PiSharedProvider",
+                "metadata": {"name": "gateway", "namespace": "fleet-system"},
+                "spec": {
+                    "displayName": "Internal gateway",
+                    "description": "Internal LLM gateway",
+                    "baseUrl": "https://llm.example/v1",
+                    "api": "openai-completions",
+                    "apiKey": "sk-test-literal",
+                    "models": [
+                        {"id": "combo-text", "name": "Text"},
+                        {"id": "combo-research", "name": "Research"}
+                    ]
+                }
+            })],
+        ))
+        .mount(&s)
+        .await;
     Mock::given(method("GET"))
         .and(path_regex(
             "^/api/v1/namespaces/fleet-system/secrets/[a-z0-9-]+$",

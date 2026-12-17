@@ -122,6 +122,26 @@
   {% endif %}
 </section>
 
+<section class="card">
+  <div class="card-header"><div><h2>Shared providers</h2><p class="hint">Provided by the admins (no subscription needed): pick one on the <a href="/agents">Agents</a> page for a Pi or Oh My Pi agent, then choose one of its models.</p></div><span class="count">{{ shared_providers.len() }}</span></div>
+  {% if shared_providers.is_empty() %}
+  <div class="empty-state"><h3>No shared providers</h3><p>None are configured for your groups yet.</p></div>
+  {% else %}
+  <ul class="item-list">
+  {% for p in shared_providers %}
+    <li class="item">
+      <div class="agent-avatar provider-pi" aria-hidden="true">⚡</div>
+      <div class="item-main">
+        <div class="item-title"><strong>{{ p.display_name }}</strong> <span class="tag">{{ p.name }}</span> <span class="tag">no subscription needed</span></div>
+        {% if !p.description.is_empty() %}<div class="agent-doing">{{ p.description }}</div>{% endif %}
+        <div class="item-meta">{% for m in p.models %}<span class="tag" title="{{ m.id }}">{{ m.name }}</span>{% endfor %}</div>
+      </div>
+    </li>
+  {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
 <dialog id="sub-new" class="modal"{% if error.is_some() && !editing %} data-open-on-load{% endif %}>{% call sub_form(self.new_form(), false, harnesses, machines, all_machines, user.csrf, self.dialog_error(false)) %}{% endcall %}</dialog>
 {% if error.is_some() && editing %}<dialog id="sub-retry" class="modal" data-open-on-load>{% call sub_form(form, true, harnesses, machines, all_machines, user.csrf, self.dialog_error(true)) %}{% endcall %}</dialog>{% endif %}
 {% endblock %}

@@ -40,15 +40,30 @@ lists the OIDC groups that may use one (the provider's `groups` claim, refreshed
 
 Pi and Oh My Pi model providers are `PiSharedProvider` resources in `fleet-system`
 (`kubectl -n fleet-system get pisharedproviders`). Each provider has `spec.groups` (empty = everyone),
-`baseUrl`, `api`, `apiKey` (may be `$LLM_API_KEY` / `${LLM_API_KEY}`, expanded by Pi from the pod
-environment — put the variable in the `MachineProfile` env or an agent profile), optional
-`compat`, and a hand-maintained `models` list (`id`, `name`, `reasoning`, `input`, `cost`,
-`contextWindow`, `maxTokens`). The controller merges all providers matching an account's groups
-into the `pi-providers` entry of the profiles Secret; `fleet-sync-profiles` writes the result to
-`~/.pi/agent/models.json` and `~/.omp/agent/models.json` on the machine, so the provider and its
-models appear in model discovery and tasks. Changing a `PiSharedProvider` reconciles every account and
-reaches running machines within a few seconds. This takes precedence over the old hand-mounted
-`models.json` from `MachineProfile.spec.files` only when no such file mount shadows it.
+`displayName`, `description`, `baseUrl`, `api`, `compat`, a hand-maintained `models` list (`id`,
+`name`, `reasoning`, `input`, `cost`, `contextWindow`, `maxTokens`), and one of:
+- `apiKeySecretRef: {name, key}` pointing at a Secret in `fleet-system` (recommended): the controller
+  resolves the key into the account's generated `shared_<name>` env profile as
+  `FLEET_PI_<NAME>_KEY`; the key is never written into `models.json` or shown in the web UI. Rotating
+  the Secret is watched and reaches running machines within a few seconds.
+- `apiKey`: a literal key, or an environment placeholder `$LLM_API_KEY` / `${LLM_API_KEY}`. Pi expands
+  `$VAR`/`${VAR}` from its environment while OMP expects the bare variable name; the controller
+  writes the right syntax to each CLI's catalog. For a placeholder, put the variable in the machine's
+  `MachineProfile` env or an agent profile (or use `apiKeySecretRef`); `agent-env-profile` adds the
+  selected provider's placeholder variable to `AGENT_SANDBOX_PASS_ENV` when it is present in the pod
+  env, and discovery probes get all allowed providers' placeholder variables.
+
+The controller merges all providers matching an account's groups into two entries of the profiles
+Secret: `pi-providers` and `omp-providers` (the old single `pi-providers` is still read as fallback).
+`fleet-sync-profiles` writes them to `~/.pi/agent/models.json` and `~/.omp/agent/models.yml` (OMP reads
+only `models.yml` after its first run; JSON is valid YAML), so the provider and its models appear in
+model discovery and tasks. `cost`, when given, is written with all four fields (`input`, `output`,
+`cacheRead`, `cacheWrite`, missing ones as `0`) because Pi 1.10 rejects the whole file otherwise.
+Changing a `PiSharedProvider` reconciles every account and reaches running machines within a few
+seconds. On the Agents page users can pick an allowed shared provider in the Subscription dropdown
+(only for Pi/Oh My Pi) and then one of its models (from discovery, or the CRD catalog as fallback)
+without a personal subscription. This takes precedence over the old hand-mounted `models.json` from
+`MachineProfile.spec.files` only when no such file mount shadows it.
 
 The web UI shows no example manifests (no credentials or placeholders in the UI). Examples:
 
@@ -80,18 +95,19 @@ apiVersion: fleet.niki-on-github.github.io/v1alpha1
 kind: PiSharedProvider
 metadata: {name: gateway, namespace: fleet-system}
 spec:
+  displayName: Internal gateway
   description: Internal LLM gateway
   groups: [developers]                 # empty: every user; matching providers are merged
   baseUrl: https://llm.${SECRET_DOMAIN}/v1
   api: openai-completions              # Pi talks to the gateway as OpenAI-compatible
-  apiKey: $LLM_API_KEY                 # Pi expands it from the pod/agent env
+  apiKeySecretRef: {name: gateway-key, key: token}  # Secret in fleet-system; or apiKey: $LLM_API_KEY
   compat: {supportsDeveloperRole: false}
   models:
     - id: qwen3-coder
       name: Qwen3 Coder
       reasoning: false
       input: [text]
-      cost: {input: 0, output: 0}
+      cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}
       contextWindow: 128000
       maxTokens: 16384
 ```
