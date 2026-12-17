@@ -279,8 +279,9 @@ pub fn identity(p: &Provider, claims: &Value) -> Result<Identity, LoginError> {
     };
     if !p.access.any_group.is_empty() && !p.access.matches(&groups) {
         return Err(LoginError::Denied(format!(
-            "{} is not in a group that may use multica-fleet",
-            if email.is_empty() { &subject } else { &email }
+            "{} is not in a group that may use {}",
+            if email.is_empty() { &subject } else { &email },
+            crate::app_name()
         )));
     }
     let admin = p.admins.matches(&groups);

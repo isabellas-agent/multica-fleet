@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="htmx-config" content='{"includeIndicatorStyles": false, "allowEval": false, "timeout": 20000}'>
-  <title>{% block title %}multica-fleet{% endblock %}</title>
+  <title>{% block title %}{{ crate::app_name() }}{% endblock %}</title>
   <link rel="stylesheet" href="/static/portal.css">
   <script src="/static/htmx.min.js" defer></script>
   <script src="/static/htmx-sse.min.js" defer></script>
@@ -14,7 +14,7 @@
 {% block body %}
   <div class="app">
     <aside class="sidebar">
-      <a class="brand" href="/"><span class="brand-mark">mf</span> multica-fleet</a>
+      <a class="brand" href="/"><span class="brand-mark">{{ crate::app_mark() }}</span> {{ crate::app_name() }}</a>
       {% block nav %}{% endblock %}
     </aside>
     <main class="content{% block main_class %}{% endblock %}">

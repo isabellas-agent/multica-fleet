@@ -6,6 +6,9 @@ multica:
   appUrl: ""               # FLEET_MULTICA_APP_URL: Multica web app, e.g. https://multica.example
 
 portal:
+  # FLEET_APP_NAME: name users see in the portal (titles, brand, messages); default multica-fleet.
+  # Display only: chart, labels, images and resource names keep multica-fleet.
+  appName: ""
   requireEmailMatch: true  # FLEET_PORTAL_REQUIRE_EMAIL_MATCH
   url: ""                  # FLEET_PORTAL_URL (required): public URL, e.g. https://fleet.example
   sessionTTL: 8h           # FLEET_PORTAL_SESSION_TTL

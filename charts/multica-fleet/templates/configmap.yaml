@@ -12,6 +12,7 @@ data:
   {{- $cfg := dict
     "FLEET_MULTICA_SERVER_URL" $v.multica.serverUrl
     "FLEET_MULTICA_APP_URL" $v.multica.appUrl
+    "FLEET_APP_NAME" $v.portal.appName
     "FLEET_PORTAL_REQUIRE_EMAIL_MATCH" $v.portal.requireEmailMatch
     "FLEET_PORTAL_CLAUDE_LIMITS_URL" $v.portal.claudeLimitsUrl
     "FLEET_PORTAL_OPENCODE_GO_URL" $v.portal.opencodeGoUrl

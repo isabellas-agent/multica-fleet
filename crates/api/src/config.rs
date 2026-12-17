@@ -8,6 +8,9 @@ use std::time::Duration;
 /// Default machine image: the `main` tag CI publishes for this repository (see `.github/workflows/ci.yml`).
 pub const DEFAULT_MACHINE_IMAGE: &str = "ghcr.io/isabellas-agent/multica-fleet-machine:main";
 
+/// Default application name shown to users in the portal (`FLEET_APP_NAME`).
+pub const DEFAULT_APP_NAME: &str = "multica-fleet";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReclaimPolicy {
     Retain,
@@ -16,6 +19,9 @@ pub enum ReclaimPolicy {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
+    /// Application name shown to users in the portal (page titles, brand, messages). Display
+    /// only: resource names, labels, field managers and paths keep `multica-fleet`.
+    pub app_name: String,
     // Multica and login
     pub multica_server_url: String,
     pub multica_app_url: Option<String>,
@@ -147,6 +153,7 @@ impl Config {
         let machine_image = r.string("FLEET_MACHINE_IMAGE", DEFAULT_MACHINE_IMAGE);
         let machine_runtime_class = r.string("FLEET_MACHINE_RUNTIME_CLASS", "kata-qemu");
         Ok(Self {
+            app_name: r.string("FLEET_APP_NAME", DEFAULT_APP_NAME),
             multica_server_url: r
                 .opt("FLEET_MULTICA_SERVER_URL")
                 .map(|u| u.trim_end_matches('/').to_string())
@@ -394,8 +401,23 @@ mod tests {
     }
 
     #[test]
+    fn app_name_is_configurable_and_falls_back_when_empty() {
+        assert_eq!(
+            cfg(&[("FLEET_APP_NAME", " Acme Agents ")])
+                .unwrap()
+                .app_name,
+            "Acme Agents"
+        );
+        assert_eq!(
+            cfg(&[("FLEET_APP_NAME", "  ")]).unwrap().app_name,
+            "multica-fleet"
+        );
+    }
+
+    #[test]
     fn defaults_match_the_plan() {
         let c = cfg(&[]).unwrap();
+        assert_eq!(c.app_name, "multica-fleet");
         assert_eq!(c.multica_server_url, "http://multica:8080");
         assert!(c.portal_require_email_match);
         assert_eq!(c.portal_listen, "0.0.0.0:8080");

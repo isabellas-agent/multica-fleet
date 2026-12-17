@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Subscriptions · multica-fleet{% endblock %}
+{% block title %}Subscriptions · {{ crate::app_name() }}{% endblock %}
 {% block page %}subscriptions{% endblock %}
 {% block nav %}{% include "_nav.html" %}{% endblock %}
 {# One credential block per CLI (data-cred-for); portal.js shows only the picked CLI's block and

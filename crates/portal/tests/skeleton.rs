@@ -99,6 +99,12 @@ async fn login_page_lists_providers_with_security_headers() {
     );
     assert!(body.contains(r#"href="/auth/entra/login">Continue with Microsoft<"#));
     assert!(!body.contains("hx-headers"));
+    // FLEET_APP_NAME unset: the default name (tests/app_name.rs covers a configured one)
+    assert!(
+        body.contains("<title>Sign in · multica-fleet</title>"),
+        "{body}"
+    );
+    assert!(body.contains(r#"<span class="brand-mark">mf</span> multica-fleet</a>"#));
     let csp = r.headers()[header::CONTENT_SECURITY_POLICY]
         .to_str()
         .unwrap();

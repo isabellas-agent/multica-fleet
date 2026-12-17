@@ -20,7 +20,7 @@ pub mod terminal;
 pub mod usage;
 pub mod user_mcp;
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use askama::Template;
 use axum::Router;
@@ -86,7 +86,41 @@ impl FromRef<AppState> for CookieConfig {
     }
 }
 
+/// Application name and brand mark shown to users (`FLEET_APP_NAME`), set once by [`router`].
+/// Process-wide so every template reaches it as `crate::app_name()` without a field of its own.
+static BRAND: OnceLock<(String, String)> = OnceLock::new();
+
+/// The application name shown to users; `multica-fleet` until [`router`] has set it.
+pub fn app_name() -> &'static str {
+    BRAND
+        .get()
+        .map_or(api::config::DEFAULT_APP_NAME, |b| b.0.as_str())
+}
+
+/// Short mark in front of the name in the brand (`mf` for `multica-fleet`).
+pub fn app_mark() -> &'static str {
+    BRAND.get().map_or("mf", |b| b.1.as_str())
+}
+
+/// Initials of the first two words (`multica-fleet` → `mf`, `Acme Agents` → `AA`), or the first
+/// two characters of a single word.
+pub fn brand_mark(name: &str) -> String {
+    let words: Vec<&str> = name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    match words.as_slice() {
+        [] => name.chars().take(2).collect(),
+        [one] => one.chars().take(2).collect(),
+        [a, b, ..] => a.chars().take(1).chain(b.chars().take(1)).collect(),
+    }
+}
+
 pub fn router(portal: Portal) -> Router {
+    let name = portal.config.app_name.clone();
+    // the first portal of the process wins (there is one per process outside of tests)
+    let mark = brand_mark(&name);
+    let _ = BRAND.set((name, mark));
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/login", get(login))
@@ -653,4 +687,18 @@ async fn security_headers(mut r: Response) -> Response {
 pub fn test_kube_client(url: &str) -> kube::Client {
     let cfg = kube::Config::new(url.parse().expect("url"));
     kube::Client::try_from(cfg).expect("kube client")
+}
+
+#[cfg(test)]
+mod brand_tests {
+    use super::brand_mark;
+
+    #[test]
+    fn brand_mark_uses_initials() {
+        assert_eq!(brand_mark("multica-fleet"), "mf");
+        assert_eq!(brand_mark("Acme Agents Cloud"), "AA");
+        assert_eq!(brand_mark("Forge"), "Fo");
+        assert_eq!(brand_mark("Über Büro"), "ÜB");
+        assert_eq!(brand_mark("--"), "--");
+    }
 }

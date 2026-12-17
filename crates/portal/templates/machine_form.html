@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{% if editing %}Edit {{ form.name }}{% else %}New machine{% endif %} · multica-fleet{% endblock %}
+{% block title %}{% if editing %}Edit {{ form.name }}{% else %}New machine{% endif %} · {{ crate::app_name() }}{% endblock %}
 {% block page %}machines{% endblock %}
 {% block nav %}{% include "_nav.html" %}{% endblock %}
 {% block content %}

@@ -1,10 +1,10 @@
 {% extends "base.html" %}
-{% block title %}Sign in · multica-fleet{% endblock %}
+{% block title %}Sign in · {{ crate::app_name() }}{% endblock %}
 {% block page %}login{% endblock %}
 {% block body %}
 <main class="auth">
   <div class="auth-panel">
-    <a class="brand" href="/"><span class="brand-mark">mf</span> multica-fleet</a>
+    <a class="brand" href="/"><span class="brand-mark">{{ crate::app_mark() }}</span> {{ crate::app_name() }}</a>
     <div class="auth-card">
       <div>
         <h1>Welcome back</h1>

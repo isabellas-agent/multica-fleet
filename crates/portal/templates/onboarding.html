@@ -1,14 +1,14 @@
 {% extends "base.html" %}
-{% block title %}Link your Multica user · multica-fleet{% endblock %}
+{% block title %}Link your Multica user · {{ crate::app_name() }}{% endblock %}
 {% block page %}onboarding{% endblock %}
 {% block body %}
 <main class="auth">
   <div class="auth-panel wide">
-    <span class="brand"><span class="brand-mark">mf</span> multica-fleet</span>
+    <span class="brand"><span class="brand-mark">{{ crate::app_mark() }}</span> {{ crate::app_name() }}</span>
     <div class="auth-card">
       <div>
         <h1>Link your Multica user</h1>
-        <p class="lead">One more step: multica-fleet acts as your Multica user, and your machines use the same key to register with Multica.</p>
+        <p class="lead">One more step: {{ crate::app_name() }} acts as your Multica user, and your machines use the same key to register with Multica.</p>
       </div>
       {% if let Some(e) = error %}<div class="alert alert-error" role="alert"><p>{{ e }}</p></div>{% endif %}
       <ol class="steps-list">
