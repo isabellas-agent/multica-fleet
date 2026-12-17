@@ -237,18 +237,14 @@ kubectl create namespace fleet-system
 
 ## Cluster test
 
-The first real cluster run is a human step (no cluster access from agent runtimes). Two checklists:
-
-- **Product install** (after this chart): portal reachable and login works; key paste creates the
+The first real cluster run is a human step (no cluster access from agent runtimes). The checklist
+(**product install**, after this chart): portal reachable and login works; key paste creates the
   `Account` and namespace `fleet-<account>` with quota/NetworkPolicy; profile + machine creation gives a
   pod in `Running` with phase `Online`; runtimes appear in Multica and an agent on them runs a task;
   terminal (`/machines/<name>/terminal`) and file upload work; restart of the pod keeps the runtime ids
   (daemon id in `/home/agent`); pause → 0 replicas, resume → back online; update (profile change,
   `whenIdle`) drains and restarts once idle; `kubectl delete machine` drains, removes the runtimes and
   keeps the volumes (`storage.reclaimPolicy=Retain`).
-- **P0 spike** (`spike/CHECKLIST.md`) — two machines of one user in a Kata VM with today's image, no
-  CRDs; useful to validate Kata, block storage, drain behaviour and node loss on a new cluster. Record
-  results in the issue that tracks the run.
 
 ## Local development
 
@@ -313,7 +309,6 @@ images/machine        machine image (Dockerfile, rootfs, licenses) — built her
 images/controller     controller image
 images/portal         portal image
 docs                  living documentation: architecture, portal, operations, status/open points
-spike                 P0 cluster spike: two throwaway machines, no CRDs (namespace multica-system)
 ```
 
 ## License

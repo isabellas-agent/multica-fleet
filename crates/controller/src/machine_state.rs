@@ -5,7 +5,7 @@
 //! `FLEET_MACHINE_UPDATE_WAIT`; then the daemon is drained first
 //! (`POST /shutdown` through fleet-agent) and the StatefulSet applied right after: the pod's
 //! termination grace period (`FLEET_MACHINE_DRAIN_TIMEOUT`) lets running tasks finish.
-//! The spike (P0, check 3a) must confirm that the drained daemon keeps running tasks until done.
+//! The P0 cluster test (check 3a) confirmed that the drained daemon keeps running tasks until done.
 
 use std::time::Duration;
 

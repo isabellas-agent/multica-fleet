@@ -35,7 +35,7 @@ The dev shell sets up sccache (one compile cache for all checkouts and agents of
 `CARGO_BUILD_JOBS` from the CPUs nobody else is using right now (`dev/build-jobs.sh`); an already
 set variable wins, `RUSTC_WRAPPER=` turns sccache off.
 No cluster access from agent runtimes: Kubernetes manifests are checked with unit tests / snapshots;
-cluster runs (spike, e2e) are done by a human and recorded in the issue.
+cluster runs (e2e) are done by a human and recorded in the issue.
 
 ## Conventions
 

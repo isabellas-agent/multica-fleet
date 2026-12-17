@@ -1,3 +1,5 @@
 *
 !rootfs/
 !licenses/
+rootfs/**/__pycache__
+rootfs/**/*.pyc

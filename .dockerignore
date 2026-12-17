@@ -1,4 +1,5 @@
 target
 .git
-plan
 images/machine
+__pycache__/
+*.pyc
