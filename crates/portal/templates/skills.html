@@ -36,6 +36,7 @@
         <span class="tree-actions">
           <button type="button" class="icon-btn" data-tree-add title="New skill in {{ s.name }}" aria-label="New skill in {{ s.name }}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></button>
           <button type="button" class="icon-btn" data-tree-rename title="Rename {{ s.name }}" aria-label="Rename {{ s.name }}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 13.5v-2.8l7.7-7.7 2.8 2.8-7.7 7.7zM9 4.3l2.8 2.8"/></svg></button>
+          <a class="icon-btn" href="/skills/sets/{{ s.name }}/download" download title="Download {{ s.name }} as ZIP" aria-label="Download {{ s.name }} as ZIP"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v8M5 7.5l3 3 3-3M2.5 11v1.5a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V11"/></svg></a>
           <button type="button" class="icon-btn danger" data-tree-delete title="Delete {{ s.name }}" aria-label="Delete {{ s.name }}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.5 8.5h6l.5-8.5M7 7v4M9 7v4"/></svg></button>
         </span>
       </summary>

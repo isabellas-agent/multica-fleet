@@ -38,6 +38,7 @@ pub fn routes() -> Router<AppState> {
             "/skills/upload",
             post(upload_skills).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
         )
+        .route("/skills/sets/{set}/download", get(download_set))
         .route(
             "/skills/sets/{set}/skills/{skill}",
             get(read_skill).put(write_skill),
@@ -171,6 +172,106 @@ impl Store {
     pub fn delete(&self, set: &str, skill: &str) -> Result<(), String> {
         std::fs::remove_file(self.skill_file(set, skill)?).map_err(io)
     }
+
+    /// The set as a ZIP file (`<set>/<skill>.md`, stored uncompressed).
+    pub fn zip(&self, set: &str) -> Result<Vec<u8>, String> {
+        let d = self.set_dir(set)?;
+        if !d.is_dir() {
+            return Err("Not found.".into());
+        }
+        let mut entries = vec![];
+        for skill in read_names(&d, Some("md")) {
+            let data = std::fs::read(d.join(format!("{skill}.md"))).map_err(io)?;
+            entries.push(ZipEntry {
+                name: format!("{set}/{skill}.md"),
+                data,
+            });
+        }
+        zip_stored(&entries).map_err(|e| {
+            tracing::error!(error = %e, "skills zip");
+            "The skill set could not be packed.".into()
+        })
+    }
+}
+
+struct ZipEntry {
+    name: String,
+    data: Vec<u8>,
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+/// Minimal ZIP writer with STORED (uncompressed) entries; enough for a handful of markdown files
+/// and keeps the portal free of a compression dependency.
+fn zip_stored(entries: &[ZipEntry]) -> Result<Vec<u8>, String> {
+    const DOS_DATE: u16 = 0x0021; // 1980-01-01
+    const FLAGS: u16 = 0x0800; // UTF-8 names
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for e in entries {
+        let name = e.name.as_bytes();
+        let size = u32::try_from(e.data.len()).map_err(|_| "entry too large")?;
+        let name_len = u16::try_from(name.len()).map_err(|_| "name too long")?;
+        let offset = u32::try_from(out.len()).map_err(|_| "archive too large")?;
+        let crc = crc32(&e.data);
+        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        out.extend_from_slice(&FLAGS.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // STORED
+        out.extend_from_slice(&0u16.to_le_bytes()); // time
+        out.extend_from_slice(&DOS_DATE.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&name_len.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra
+        out.extend_from_slice(name);
+        out.extend_from_slice(&e.data);
+
+        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes()); // version made by
+        central.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        central.extend_from_slice(&FLAGS.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes()); // STORED
+        central.extend_from_slice(&0u16.to_le_bytes()); // time
+        central.extend_from_slice(&DOS_DATE.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&name_len.to_le_bytes());
+        for _ in 0..4 {
+            central.extend_from_slice(&0u16.to_le_bytes()); // extra, comment, disk, internal attrs
+        }
+        central.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name);
+    }
+    let central_offset = u32::try_from(out.len()).map_err(|_| "archive too large")?;
+    let central_size = u32::try_from(central.len()).map_err(|_| "archive too large")?;
+    let count = u16::try_from(entries.len()).map_err(|_| "too many entries")?;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // disk
+    out.extend_from_slice(&0u16.to_le_bytes()); // central dir disk
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&central_size.to_le_bytes());
+    out.extend_from_slice(&central_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // comment
+    Ok(out)
 }
 
 fn io(e: std::io::Error) -> String {
@@ -630,6 +731,32 @@ async fn read_skill(
     })
 }
 
+async fn download_set(
+    State(st): State<AppState>,
+    User(user): User,
+    Path(set): Path<String>,
+) -> Result<Response, AppError> {
+    let store = match store_of(&st, &user).await? {
+        Ok(s) => s,
+        Err(r) => return Ok(r),
+    };
+    match store.zip(&set) {
+        Ok(bytes) => {
+            let disposition = HeaderValue::from_str(&format!("attachment; filename=\"{set}.zip\""))
+                .map_err(|_| AppError(StatusCode::BAD_REQUEST, "invalid skill set name".into()))?;
+            let mut r = bytes.into_response();
+            r.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/zip"),
+            );
+            r.headers_mut()
+                .insert(header::CONTENT_DISPOSITION, disposition);
+            Ok(r)
+        }
+        Err(e) => Ok(text_err(e)),
+    }
+}
+
 async fn write_skill(
     State(st): State<AppState>,
     User(user): User,
@@ -723,6 +850,28 @@ mod tests {
                 .is_err()
         );
         assert_eq!(s.read("a", "missing").unwrap_err(), "Not found.");
+    }
+
+    #[test]
+    fn zip_contains_the_sets_markdown_files() {
+        let s = store();
+        s.create_set("devops").unwrap();
+        s.write("devops", "terraform", "# tf\n").unwrap();
+        s.write("devops", "ansible", "---\nname: ansible\n---\n")
+            .unwrap();
+        let z = s.zip("devops").unwrap();
+        // local file header, central directory and end record
+        assert_eq!(&z[0..4], b"PK\x03\x04");
+        let names: Vec<&str> = ["devops/ansible.md", "devops/terraform.md"]
+            .into_iter()
+            .filter(|n| z.windows(n.len()).any(|w| w == n.as_bytes()))
+            .collect();
+        assert_eq!(names, ["devops/ansible.md", "devops/terraform.md"]);
+        assert!(z.windows(4).any(|w| w == b"PK\x01\x02"));
+        assert!(z.ends_with(&[0, 0]));
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        assert!(s.zip("missing").unwrap_err().contains("Not found"));
+        assert!(s.zip("../x").is_err());
     }
 
     #[test]
