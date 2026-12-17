@@ -679,6 +679,11 @@ async fn admin_page() {
     );
     // profiles: read-only list with usage across accounts
     assert!(!body.contains("/admin/profiles/"), "{body}");
+    // shared providers are managed elsewhere; no Pi shared providers tab on the admin page
+    assert!(
+        !body.contains(r#"data-tab="shared""#) && !body.contains("Pi shared providers"),
+        "{body}"
+    );
 
     let (st, _, _) = call(
         app(&k.uri()),
