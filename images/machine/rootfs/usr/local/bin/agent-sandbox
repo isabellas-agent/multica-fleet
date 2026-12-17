@@ -11,7 +11,8 @@
 # Docker bind mounts of $HOME work), the session stores and logins of this CLI at the paths the daemon
 # uses, the repo cache of the Multica workspace, the machine-wide build cache (/data/cache, e.g.
 # SCCACHE_DIR: shared by all agents of the machine like /nix) and the Docker socket. Not inside: the daemon and other
-# processes, the runner home (/home/agent), other tasks' directories, secret-looking variables.
+# processes, the runner home (/home/agent), other tasks' directories (except, read-only, the workdir of
+# the previous agent on the same issue, see "Handoff" below), secret-looking variables.
 #
 #   AGENT_SANDBOX_PASS_ENV   comma/space separated variables passed although they look secret
 #                            (runner-wide in the pod env, per agent in the agent's custom env)
@@ -19,6 +20,9 @@
 #   AGENT_SANDBOX_HOMES      parent of the per-agent homes (default /data/agent-homes)
 #   AGENT_SANDBOX_ROOTS      allowed roots for task paths (default /data)
 #   AGENT_SANDBOX_CACHE      machine-wide build cache bound rw into tasks (default /data/cache, empty: none)
+#   AGENT_SANDBOX_HANDOFF    agent switch on an issue: summary (default), transcript (also a raw copy
+#                            of the predecessor's session), off (no ledger, no handoff)
+#   AGENT_SANDBOX_HANDOFF_DIR  ledger of the runs per workspace/issue (default /data/handoff)
 #   AGENT_SANDBOX_DEBUG      1: print the bwrap call (no values) to stderr
 set -euo pipefail
 
@@ -325,6 +329,31 @@ for a in "$@"; do
   [[ $a == /* ]] && bind_arg_path "$a"
   if [[ $a == -*=/* ]]; then bind_arg_path "${a#*=}"; fi
 done
+
+# Handoff between the agents of one issue (HOME-44): handoff.py keeps the issue's ledger in
+# AGENT_SANDBOX_HANDOFF_DIR (not visible to tasks) and, after an agent or CLI switch, writes
+# <task root>/handoff/HANDOFF.md from the predecessor's session. It runs here, as the runner, because
+# that session lives in the other agent's home; only the summary and the predecessor's workdir
+# (read-only) reach this sandbox, never that home. Pi/OMP name their session file in the arguments.
+handoff_mode=${AGENT_SANDBOX_HANDOFF:-summary}
+if [ "$task_mode" = 1 ] && [ "$handoff_mode" != off ] && [ -n "$ws_id" ]; then
+  sessions=()
+  prev_arg=
+  for a in "$@"; do
+    case "$prev_arg" in --session | --session-dir) sessions+=("--session=$a") ;; esac
+    case "$a" in --session=* | --session-dir=*) sessions+=("--session=${a#*=}") ;; esac
+    prev_arg=$a
+  done
+  while IFS= read -r line; do
+    [[ $line == "ro /"* ]] || continue
+    p=$(readlink -f -- "${line#ro }") || continue
+    [[ $p == "$WS_ROOT"/*/*/workdir && -d $p ]] || continue
+    is_bound "$p" || bind ro "$p"
+  done < <(timeout 30 python3 "$LIB/handoff.py" --mode="$handoff_mode" \
+    --dir="${AGENT_SANDBOX_HANDOFF_DIR:-/data/handoff}" --workspace="$ws_id" --agent="$agent" \
+    --agent-name="${MULTICA_AGENT_NAME:-}" --cli="$cli" --task="$MULTICA_TASK_ID" --task-root="$root" \
+    --workdir="$CWD" --home="$home" "${sessions[@]}" 2>/dev/null || true)
+fi
 
 # Docker: the one daemon of the pod (isolation between tasks is not a goal)
 sock=${DOCKER_HOST:-unix://${XDG_RUNTIME_DIR:-/run/agent}/docker.sock}

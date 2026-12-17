@@ -79,6 +79,24 @@ task_env+=('AGENT_SANDBOX_PASS_ENV=GH_TOKEN,MULTICA_FOO')
 S '[ "$GH_TOKEN" = gh-secret ] && [ -z "${LLM_API_KEY:-}" ]' || fail "AGENT_SANDBOX_PASS_ENV"
 unset 'task_env[-1]'
 
+step "handoff between agents of one issue"
+for d in "$root" "$other"; do
+  mkdir -p "$d/workdir/.multica"
+  echo '{"issue_id":"issue1"}' > "$d/workdir/.multica/daemon_task_context.json"
+  echo brief > "$d/workdir/CLAUDE.md"
+done
+# a Pi-style session file named in the arguments (the extra argument is $0 for bash -c)
+echo '{"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"agent1 was here GH_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123"}]}}' \
+  > /tmp/handoff-s1.jsonl
+(cd "$root/workdir" && env "${task_env[@]}" agent-sandbox bash -c true --session=/tmp/handoff-s1.jsonl) || fail "agent1 task"
+[ ! -e "$root/handoff" ] || fail "handoff written without a predecessor"
+(cd "$other/workdir" && env "${task_env[@]}" MULTICA_TASK_ID=task2 MULTICA_AGENT_ID=agent2 agent-sandbox bash -c '
+  grep -q "agent1 was here" ../handoff/HANDOFF.md && ! grep -q ghp_ ../handoff/HANDOFF.md \
+  && grep -q fleet-handoff CLAUDE.md && [ "$(cat "$1/marker")" = own ] && ! touch "$1/marker" 2>/dev/null \
+  && [ ! -e /data/agent-homes/agent1 ] && [ ! -e /data/handoff ]' _ "$root/workdir") \
+  || fail "handoff to agent2 (summary, read-only predecessor workdir, no other home, no ledger)"
+jq -e 'length == 2 and .[1].agent_id == "agent2"' /data/handoff/ws1/issue1.json >/dev/null || fail "handoff ledger"
+
 step "refusals and probes"
 (cd "$HOME" && env "${task_env[@]}" agent-sandbox true 2>/dev/null) && fail "task outside /data was not refused"
 (cd "$root/workdir" && env "${task_env[@]}" MULTICA_AGENT_ID=../x agent-sandbox true 2>/dev/null) \
