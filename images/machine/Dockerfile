@@ -19,12 +19,20 @@ FROM ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7
 
 # fleet-agent (Rust) from the multica-fleet workspace: build with
 #   docker build --build-context fleet=. images/machine
-FROM docker.io/library/rust:1-trixie AS fleet-agent
+# dependencies in their own layer (cargo-chef, see images/portal/Dockerfile)
+FROM docker.io/library/rust:1-trixie AS fleet-chef
+RUN cargo install cargo-chef --locked
 WORKDIR /src
+FROM fleet-chef AS fleet-plan
 COPY --from=fleet Cargo.toml Cargo.lock ./
 COPY --from=fleet crates ./crates
-RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/src/target \
-  cargo build --release --locked -p fleet-agent && install -D -m 0755 target/release/fleet-agent /out/fleet-agent
+RUN cargo chef prepare --recipe-path recipe.json
+FROM fleet-chef AS fleet-agent
+COPY --from=fleet-plan /src/recipe.json recipe.json
+RUN cargo chef cook --release --locked -p fleet-agent --recipe-path recipe.json
+COPY --from=fleet Cargo.toml Cargo.lock ./
+COPY --from=fleet crates ./crates
+RUN cargo build --release --locked -p fleet-agent && install -D -m 0755 target/release/fleet-agent /out/fleet-agent
 
 FROM docker.io/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS base-cpu
 # keep both on the same Ubuntu release (the Docker apt repo follows the base's codename)
