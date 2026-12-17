@@ -366,9 +366,77 @@ spec:
                     type: boolean
                 type: object
               egress:
-                description: NetworkPolicy egress presets (P4).
+                description: |-
+                  Named NetworkPolicy egress presets. Empty: allow all egress. Otherwise a machine may send
+                  traffic only to destinations and ports allowed by at least one preset; DNS stays allowed by
+                  the account namespace. Each preset becomes one egress rule of `<machine>-egress`.
                 items:
-                  type: string
+                  description: |-
+                    One named egress preset: a NetworkPolicy egress rule allowing `to` on `ports`.
+                    Empty `to` means any destination; empty `ports` means any port.
+                  properties:
+                    name:
+                      description: Unique name within the profile, shown in the portal and used in validation messages.
+                      type: string
+                    ports:
+                      description: 'Ports; empty: any port.'
+                      items:
+                        description: Protocol and optional port of an egress preset; no port means every port of the protocol.
+                        properties:
+                          port:
+                            description: 'Port number (1 to 65535); empty: every port of the protocol.'
+                            format: uint16
+                            maximum: 65535.0
+                            minimum: 0.0
+                            nullable: true
+                            type: integer
+                          protocol:
+                            default: TCP
+                            enum:
+                            - TCP
+                            - UDP
+                            - SCTP
+                            type: string
+                        type: object
+                      type: array
+                    to:
+                      description: 'Destinations; empty: any destination.'
+                      items:
+                        description: 'Destination of an egress preset: one `ipBlock` or a `namespaceSelector`/`podSelector` pair.'
+                        properties:
+                          ipBlock:
+                            description: CIDR (and optional exceptions); cannot be combined with selectors.
+                            nullable: true
+                            properties:
+                              cidr:
+                                type: string
+                              except:
+                                description: CIDRs excluded from `cidr`; each must be inside it.
+                                items:
+                                  type: string
+                                type: array
+                            required:
+                            - cidr
+                            type: object
+                          namespaceSelector:
+                            additionalProperties:
+                              type: string
+                            description: Label selector of namespaces; empty map selects every namespace.
+                            nullable: true
+                            type: object
+                          podSelector:
+                            additionalProperties:
+                              type: string
+                            description: |-
+                              Label selector of pods; without a `namespaceSelector` it selects pods in the machine's
+                              own namespace. Empty map selects every pod in the selected namespaces.
+                            nullable: true
+                            type: object
+                        type: object
+                      type: array
+                  required:
+                  - name
+                  type: object
                 type: array
               env:
                 additionalProperties:

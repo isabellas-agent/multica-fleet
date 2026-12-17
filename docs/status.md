@@ -10,7 +10,8 @@ design plan. The step-by-step history is in the git log.
 | CRDs `Account`, `Machine`, `MachineProfile`, `McpServer`, `PiSharedProvider` | done | Cluster-scoped accounts, namespaced machines/profiles; `crdgen` keeps `charts/multica-fleet/crds/crds.yaml` generated, a test fails when it is stale |
 | `FLEET_*` configuration | done | One source of truth for image, namespaces, defaults, maximums, retention; validated at startup |
 | Account reconcile | done | Namespace, ServiceAccount, default-deny NetworkPolicies, ResourceQuota (`pods`, `limits.cpu/memory` — no PVC count, see R4), key Secret copy, agent-profile copy with MCP servers resolved per owner groups |
-| Machine reconcile | done | PVCs, Service, egress policy, fleet-agent token Secret (HMAC-derived, no Secret access for the portal), StatefulSet, status with conditions |
+| Machine reconcile | done | PVCs, Service, egress policy (from profile presets), fleet-agent token Secret (HMAC-derived, no Secret access for the portal), StatefulSet, status with conditions |
+| Egress presets | done | `MachineProfile.spec.egress` defines named presets (CIDR `ipBlock` with `except`, or namespace/pod label selectors, plus protocol/port rules); empty keeps the allow-all machine egress policy, non-empty generates one NetworkPolicy egress rule per preset and applies it without a restart. Validated and unit-tested; real cluster traffic verification is a human step |
 | Updates | done | Only "when no task runs" (HOME-22 removed the policy choice): hash of the pod template, drain via `fleet-agent` before replacing a pod, parallel-update limit, pending-change list in status |
 | Pause / resume | done | StatefulSet replicas 0/1; volumes stay |
 | Deletion | done | Three-step finalizer: drain + delete StatefulSet → wait for pod → delete runtimes in Multica (recorded + by `device_info`); steps that are not done return `Error::CleanupPending` so the finalizer is not removed early (R3) |
@@ -54,7 +55,6 @@ design plan. The step-by-step history is in the git log.
 
 | Point | Plan reference | Why it is open / what it would take |
 |---|---|---|
-| **Per-profile egress presets** (`MachineProfile.spec.egress`) | P4 | Every machine currently gets a single allow-all egress policy inside the default-deny namespace. Presets (e.g. "only Multica + registries") need a CRD field plus policy generation and testing against real traffic. |
 | **Portal metrics, dashboards** | P1 | The controller exports metrics and alerts (see Implemented); the portal has none yet (logins, Multica API latency, fleet-agent errors) and there is no Grafana dashboard. |
 | **Leader election** | new (HOME-45) | The controller runs one replica with `Recreate`; a `Lease` would allow two replicas through node drains. |
 | **OIDC chart helper (`KanidmOAuth2Client`)** | P1 | Providers are plain OIDC entries in the values; no CRD integration for Kanidm clients. |
