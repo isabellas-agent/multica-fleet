@@ -9,7 +9,7 @@ the browser never talks to Kubernetes, and no page needs inline JavaScript or st
 | Page | Path | Who | What |
 |---|---|---|---|
 | Machines | `/` | user | list with live phase (SSE), create/edit (one name field — also the runtime name in Multica — + machine profile), pause/resume, delete, kept volumes |
-| Machine detail | `/machines/{name}` | user | header with actions, then tabs: Overview (key-value summary + "Running now"), Storage & files (disk meters, file upload); "Open shell" is a button in the header next to Edit/Pause/Delete (only if shells are enabled for the user; CLI logins are on Subscriptions) |
+| Machine detail | `/machines/{name}` | user | header with actions, then tabs: Overview (key-value summary + "Running now"), Workspaces (workspace/task data on the machine with sizes and deletion; scanned when the tab is first opened), Storage & files (disk meters, Docker prune / Nix GC, file upload); forms return to the tab they were sent from; "Open shell" is a button in the header next to Edit/Pause/Delete (only if shells are enabled for the user; CLI logins are on Subscriptions) |
 | Terminal | `/machines/{name}/terminal` | user (shell: per account/admin setting; login: allow-list, opened from Subscriptions) | xterm.js over a WebSocket proxied to `fleet-agent` |
 | Agents | `/agents` | user | list of agents with what each is doing right now; create/edit in a dialog (machine, then the CLI of that machine — both only at creation —, subscription of that CLI, model, agent profiles with live collision check); the agent's Multica description is generated and points back to its page here; activity dialog (current task + its latest steps) |
 | Usage | `/usage` | user | each subscription's plan limits once (asked by the portal itself, no machine needed), then per machine its own logins and token usage (see below); loaded with a spinner |
@@ -286,7 +286,7 @@ Actions: `login`, `account.create`, `account.key.replace`, `machine.create/updat
 The audit log has its own page (`/audit`, admins) with filters for action and actor and the newest
 500 events; the Admin page links to it instead of duplicating the table.
 
-## Workspaces and free space (machine page, tab "Storage & files")
+## Workspaces and free space (machine page, tabs "Workspaces" and "Storage & files")
 
 - **Workspaces**: `fleet-agent` lists the Multica workspace data on the machine (`GET /v1/workspaces`,
   `workspaces_cli.py` around the web UI's `workspace_store`: size, last activity, in-use detection)

@@ -310,6 +310,13 @@ async fn machine_page_and_upload_use_the_derived_token() {
         "{body}"
     );
     assert!(body.contains(r#"hx-get="/machines/web/running""#));
+    // workspaces have their own tab, scanned only once it is shown; forms return to their tab
+    assert!(body.contains(r#"data-tab="workspaces""#), "{body}");
+    assert!(
+        body.contains(r#"hx-get="/machines/web/workspaces" hx-trigger="intersect once""#),
+        "{body}"
+    );
+    assert!(body.contains(r#"action="/machines/web/maintenance#storage""#));
     let (st, _, body) = call(a(), get("/machines/web/running", &s)).await;
     assert_eq!(st, StatusCode::OK, "{body}");
     assert!(
@@ -871,6 +878,12 @@ async fn workspaces_and_maintenance_are_forwarded() {
     assert_eq!(st, StatusCode::OK, "{body}");
     assert!(
         body.contains("Acme") && body.contains("home-1-abc"),
+        "{body}"
+    );
+    assert!(
+        body.contains("<dt>Task directories</dt><dd>1</dd>")
+            && body.contains("<dt>In use now</dt><dd>0</dd>")
+            && body.contains(r#"action="/machines/web/workspaces/delete#workspaces""#),
         "{body}"
     );
     let form = "dir=acme-123&task=home-1-abc".to_string();

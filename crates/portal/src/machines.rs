@@ -1273,10 +1273,13 @@ struct WorkspacesPartial {
     name: String,
     workspaces: Vec<crate::agent::WorkspaceData>,
     total: String,
+    task_count: usize,
+    /// Task directories something is using right now.
+    in_use_count: usize,
     error: Option<String>,
 }
 
-/// Workspace data of the machine (lazy-loaded by the Storage tab: scanning can take seconds).
+/// Workspace data of the machine (lazy-loaded by the Workspaces tab: scanning can take seconds).
 async fn workspaces(
     State(st): State<AppState>,
     User(user): User,
@@ -1296,12 +1299,20 @@ async fn workspaces(
         (vec![], Some("The machine is not running.".into()))
     };
     let total = crate::agent::human(&workspaces.iter().map(|w| w.size_bytes).sum());
+    let task_count = workspaces.iter().map(|w| w.tasks.len()).sum();
+    let in_use_count = workspaces
+        .iter()
+        .flat_map(|w| &w.tasks)
+        .filter(|t| t.in_use)
+        .count();
     Ok(Html(
         WorkspacesPartial {
             user,
             name,
             workspaces,
             total,
+            task_count,
+            in_use_count,
             error,
         }
         .render()?,

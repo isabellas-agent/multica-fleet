@@ -27,6 +27,7 @@
 
 <nav class="tabs" data-tabs role="tablist">
   <button type="button" role="tab" data-tab="overview">Overview</button>
+  <button type="button" role="tab" data-tab="workspaces">Workspaces</button>
   <button type="button" role="tab" data-tab="storage">Storage &amp; files</button>
 </nav>
 
@@ -51,6 +52,14 @@
 </section>
 </div>
 
+<div data-tab-panel="workspaces">
+  <section class="card">
+    <div class="card-header"><div><h2>Workspaces</h2><p class="hint">Data of the Multica workspaces on this machine: one directory per workspace, one directory per task inside. Deleting frees space on this machine only — the workspace, its issues and agents stay in Multica. Directories in use are never deleted.</p></div></div>
+    {# scanned when the tab is first shown: it can take seconds #}
+    <div hx-get="/machines/{{ row.name }}/workspaces" hx-trigger="intersect once" hx-swap="innerHTML"><div class="card-body"><p class="loading"><span class="spinner" aria-hidden="true"></span> Scanning…</p></div></div>
+  </section>
+</div>
+
 <div data-tab-panel="storage">
   <section class="card">
     <div class="card-header"><h2>Disk</h2></div>
@@ -68,28 +77,27 @@
   </section>
 
   <section class="card">
-    <div class="card-header"><div><h2>Workspaces</h2><p class="hint">Data of the Multica workspaces on this machine, one directory per task. Only directories nothing is using can be deleted; the workspace, its issues and agents stay in Multica.</p></div></div>
-    <div class="card-body" hx-get="/machines/{{ row.name }}/workspaces" hx-trigger="load" hx-swap="innerHTML"><p class="loading"><span class="spinner" aria-hidden="true"></span> Scanning…</p></div>
-  </section>
-
-  <section class="card">
-    <div class="card-header"><div><h2>Free space</h2><p class="hint">Runs on the machine and can take a minute. Running containers and Nix store paths in use are kept.</p></div></div>
-    <div class="card-body stack">
-      <form method="post" action="/machines/{{ row.name }}/maintenance" class="stack" data-confirm="Run Docker prune on this machine?">
+    <div class="card-header"><div><h2>Free space</h2><p class="hint">Runs on the machine and can take a minute. Running containers and Nix store paths in use are kept.{% if !online %} Needs the machine running.{% endif %}</p></div></div>
+    <div class="card-body tool-grid">
+      <form method="post" action="/machines/{{ row.name }}/maintenance#storage" class="tool" data-confirm="Run Docker prune on this machine?">
         <input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="action" value="docker-prune">
-        <div class="form-grid">
-          <label>Only objects older than (hours) <small>0 = all unused</small><input type="number" name="older_than" min="0" value="72"></label>
+        <div class="tool-head"><h3>Docker</h3><p class="hint">Stopped containers, unused networks, dangling images and build cache.</p></div>
+        <div class="field"><label for="prune-hours">Only objects older than</label>
+          <span class="with-unit"><input id="prune-hours" type="number" name="older_than" min="0" value="72"><span>hours</span></span>
+          <small class="hint">0 = everything unused</small></div>
+        <div class="check-list">
           <label class="check"><input type="checkbox" name="all_images" value="1"> Also unused images (not only dangling)</label>
           <label class="check"><input type="checkbox" name="volumes" value="1"> Also unused volumes</label>
         </div>
-        <div class="form-actions"><button type="submit" class="secondary"{% if !online %} disabled{% endif %}>Docker prune</button></div>
+        <div class="tool-actions"><button type="submit" class="secondary"{% if !online %} disabled{% endif %}>Run Docker prune</button></div>
       </form>
-      <form method="post" action="/machines/{{ row.name }}/maintenance" class="stack" data-confirm="Run Nix garbage collection on this machine?">
+      <form method="post" action="/machines/{{ row.name }}/maintenance#storage" class="tool" data-confirm="Run Nix garbage collection on this machine?">
         <input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="action" value="nix-gc">
-        <div class="form-grid">
-          <label>Delete generations older than (days) <small>0 = all old generations</small><input type="number" name="older_than" min="0" value="14"></label>
-        </div>
-        <div class="form-actions"><button type="submit" class="secondary"{% if !online %} disabled{% endif %}>Nix garbage collection</button></div>
+        <div class="tool-head"><h3>Nix</h3><p class="hint">Old profile generations and store paths nothing refers to.</p></div>
+        <div class="field"><label for="gc-days">Delete generations older than</label>
+          <span class="with-unit"><input id="gc-days" type="number" name="older_than" min="0" value="14"><span>days</span></span>
+          <small class="hint">0 = all old generations</small></div>
+        <div class="tool-actions"><button type="submit" class="secondary"{% if !online %} disabled{% endif %}>Run garbage collection</button></div>
       </form>
     </div>
   </section>
@@ -97,7 +105,7 @@
   <section class="card">
     <div class="card-header"><div><h2>Upload a file</h2><p class="hint">Into the home of <code>agent</code>. At most 1 MiB; readable only by <code>agent</code>.</p></div></div>
     <div class="card-body">
-      <form method="post" action="/machines/{{ row.name }}/files" enctype="multipart/form-data" class="stack">
+      <form method="post" action="/machines/{{ row.name }}/files#storage" enctype="multipart/form-data" class="stack">
         <input type="hidden" name="csrf" value="{{ user.csrf }}">
         <div class="form-grid">
           <label>File <input type="file" name="file" required></label>
