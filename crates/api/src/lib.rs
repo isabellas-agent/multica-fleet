@@ -3,6 +3,7 @@
 #![allow(clippy::duplicated_attributes)]
 
 pub mod account;
+pub mod backup;
 pub mod common;
 pub mod config;
 pub mod machine;

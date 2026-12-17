@@ -26,6 +26,18 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
 
+  # Licenses, crate sources and banned crates block; RustSec advisories only warn, because a new
+  # advisory can appear without any change in this repository (deny.toml).
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with: {command: check bans licenses sources}
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        continue-on-error: true
+        with: {command: check advisories}
+
   chart-and-scripts:
     runs-on: ubuntu-latest
     steps:
@@ -33,6 +45,14 @@ jobs:
       - uses: azure/setup-helm@v5
       # the chart refuses any namespace but fleet-system
       - run: helm lint charts/multica-fleet -n fleet-system -f charts/multica-fleet/ci-values.yaml
+      # optional parts: metrics Service/ServiceMonitor/PrometheusRule, backup config and RBAC
+      - run: |
+          helm template fleet charts/multica-fleet -n fleet-system -f charts/multica-fleet/ci-values.yaml \
+            --set controller.metrics.serviceMonitor.enabled=true \
+            --set controller.metrics.prometheusRule.enabled=true \
+            --set 'backup.volumes={home}' \
+            --set-string 'backup.pvcAnnotations.k8up\.io/backup=true' \
+            --set 'backup.rbacRules[0].apiGroups={volsync.backube}' > /dev/null
       - run: |
           shellcheck -x -P images/machine/rootfs/usr/local/lib/multica-agent-runtime \
             images/machine/rootfs/usr/local/bin/entrypoint.sh \
@@ -111,7 +131,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}-${{ env.CACHE_VERSION }}
 
   tag-main:
-    needs: [rust, chart-and-scripts, images]
+    needs: [rust, deny, chart-and-scripts, images]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:

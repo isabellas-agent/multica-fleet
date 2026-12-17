@@ -86,6 +86,12 @@ pub struct Config {
     /// How long volumes kept with `FLEET_STORAGE_RECLAIM_POLICY=Retain` survive a deleted machine
     /// before the controller deletes their PVCs; `0` = keep them forever (and never sweep).
     pub retention_volumes: Duration,
+    // Controller
+    /// Address of the controller's health and metrics server (`/healthz`, `/readyz`, `/metrics`).
+    pub controller_listen: String,
+    // Backups
+    /// Backup hooks on machine volumes (`FLEET_BACKUP_*`); off by default.
+    pub backup: crate::backup::BackupConfig,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -240,6 +246,8 @@ impl Config {
             retention_task_dirs_max: r.duration("FLEET_RETENTION_TASK_DIRS_MAX", "30d")?,
             retention_audit_log: r.duration("FLEET_RETENTION_AUDIT_LOG", "90d")?,
             retention_volumes: r.duration("FLEET_RETENTION_VOLUMES", "14d")?,
+            controller_listen: r.string("FLEET_CONTROLLER_LISTEN", "0.0.0.0:8081"),
+            backup: r.backup()?,
         })
     }
 
@@ -302,6 +310,63 @@ impl Reader<'_> {
             var,
             value: v,
             expected: "a duration like 30s, 10m, 6h, 14d",
+        })
+    }
+    fn string_map(
+        &self,
+        var: &'static str,
+    ) -> Result<std::collections::BTreeMap<String, String>, ConfigError> {
+        match self.opt(var) {
+            None => Ok(Default::default()),
+            Some(v) => crate::backup::parse_string_map(&v).ok_or(ConfigError::Invalid {
+                var,
+                value: v,
+                expected: "a JSON object of strings or key=value,key2=value2",
+            }),
+        }
+    }
+    fn backup(&self) -> Result<crate::backup::BackupConfig, ConfigError> {
+        use crate::backup::{BACKUP_VOLUMES, BackupVars, render};
+        let volumes = self.list("FLEET_BACKUP_VOLUMES", &[]);
+        if let Some(bad) = volumes
+            .iter()
+            .find(|v| !BACKUP_VOLUMES.contains(&v.as_str()))
+        {
+            return Err(ConfigError::Invalid {
+                var: "FLEET_BACKUP_VOLUMES",
+                value: bad.clone(),
+                expected: "a list of home, data, docker",
+            });
+        }
+        // `opt` trims, which would also eat the template's indentation of its first line
+        let objects = self
+            .0
+            .get("FLEET_BACKUP_OBJECTS")
+            .filter(|t| !t.trim().is_empty())
+            .cloned();
+        if let Some(t) = &objects {
+            let sample = BackupVars {
+                namespace: "fleet-account",
+                pvc: "machine-home",
+                machine: "machine",
+                account: "account",
+                volume: "home",
+            };
+            if let Err(e) = render(t, &sample) {
+                return Err(ConfigError::Invalid {
+                    var: "FLEET_BACKUP_OBJECTS",
+                    value: e,
+                    expected: "YAML documents with apiVersion, kind and metadata.name",
+                });
+            }
+        }
+        Ok(crate::backup::BackupConfig {
+            volumes,
+            labels: self.string_map("FLEET_BACKUP_PVC_LABELS")?,
+            annotations: self.string_map("FLEET_BACKUP_PVC_ANNOTATIONS")?,
+            exclude_labels: self.string_map("FLEET_BACKUP_EXCLUDE_PVC_LABELS")?,
+            exclude_annotations: self.string_map("FLEET_BACKUP_EXCLUDE_PVC_ANNOTATIONS")?,
+            objects,
         })
     }
     fn quantity(&self, var: &'static str, default: &str) -> Result<String, ConfigError> {
@@ -454,6 +519,39 @@ mod tests {
         );
         assert_eq!(c.retention_audit_log, Duration::from_secs(90 * 86_400));
         assert_eq!(c.retention_volumes, Duration::from_secs(14 * 86_400));
+        assert_eq!(c.controller_listen, "0.0.0.0:8081");
+        assert!(!c.backup.enabled());
+    }
+
+    #[test]
+    fn backup_settings() {
+        let c = cfg(&[
+            ("FLEET_BACKUP_VOLUMES", "home, data"),
+            ("FLEET_BACKUP_PVC_LABELS", r#"{"backup": "daily"}"#),
+            (
+                "FLEET_BACKUP_EXCLUDE_PVC_ANNOTATIONS",
+                "k8up.io/backup=false",
+            ),
+            (
+                "FLEET_BACKUP_OBJECTS",
+                "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: ${PVC}-b}\n",
+            ),
+        ])
+        .unwrap();
+        assert_eq!(c.backup.volumes, ["home", "data"]);
+        assert_eq!(c.backup.labels["backup"], "daily");
+        assert_eq!(c.backup.exclude_annotations["k8up.io/backup"], "false");
+        assert!(c.backup.objects.is_some());
+        for bad in [
+            ("FLEET_BACKUP_VOLUMES", "home,tmp"),
+            ("FLEET_BACKUP_PVC_LABELS", "novalue"),
+            ("FLEET_BACKUP_OBJECTS", "kind: X"),
+        ] {
+            assert!(
+                matches!(cfg(&[bad]), Err(ConfigError::Invalid { var, .. }) if var == bad.0),
+                "{bad:?}"
+            );
+        }
     }
 
     #[test]

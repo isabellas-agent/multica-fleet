@@ -50,6 +50,13 @@ data:
     "FLEET_RETENTION_TASK_DIRS_MAX" $v.retention.taskDirsMax
     "FLEET_RETENTION_AUDIT_LOG" $v.retention.auditLog
     "FLEET_RETENTION_VOLUMES" $v.retention.volumes
+    "FLEET_CONTROLLER_LISTEN" (printf "0.0.0.0:%v" $v.controller.metricsPort)
+    "FLEET_BACKUP_VOLUMES" (include "fleet.join" $v.backup.volumes)
+    "FLEET_BACKUP_PVC_LABELS" (include "fleet.jsonMap" $v.backup.pvcLabels)
+    "FLEET_BACKUP_PVC_ANNOTATIONS" (include "fleet.jsonMap" $v.backup.pvcAnnotations)
+    "FLEET_BACKUP_EXCLUDE_PVC_LABELS" (include "fleet.jsonMap" $v.backup.excludeLabels)
+    "FLEET_BACKUP_EXCLUDE_PVC_ANNOTATIONS" (include "fleet.jsonMap" $v.backup.excludeAnnotations)
+    "FLEET_BACKUP_OBJECTS" $v.backup.objects
   }}
   {{- $cfg = merge (deepCopy $v.extraConfig) $cfg }}
   {{- range $k, $val := $cfg }}

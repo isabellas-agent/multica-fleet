@@ -158,10 +158,88 @@ a "delete now" button. Kept volumes do **not** count against the account quota.
 To keep the data of a specific machine forever, set `Account.spec.retention.volumes: "0"` for that
 account before deleting it (or restore from a backup).
 
+## Metrics and health
+
+The controller serves on `controller.metricsPort` (`FLEET_CONTROLLER_LISTEN`, default `:8081`):
+
+- `/healthz` — liveness: both reconcile loops run, and a loop that has objects reconciled within the
+  last 5 minutes (machines, which requeue every minute at most) or 30 minutes (accounts, every 10
+  minutes at most). A hung watch therefore restarts the pod instead of silently stopping updates.
+- `/readyz` — readiness: both loops started.
+- `/metrics` — Prometheus text format, via the Service `<release>-controller-metrics`
+  (`controller.metrics.service`), optionally scraped by a `ServiceMonitor`
+  (`controller.metrics.serviceMonitor.enabled`) and alerted by a `PrometheusRule`
+  (`controller.metrics.prometheusRule.enabled`); both need the Prometheus Operator CRDs.
+
+| Metric | Type | Meaning |
+|---|---|---|
+| `fleet_accounts` | gauge | accounts the controller knows |
+| `fleet_machines{phase}` | gauge | machines per phase (every phase, 0 included) |
+| `fleet_machine_phase{namespace,machine,phase}` | gauge | 1 for the machine's current phase |
+| `fleet_machine_active_tasks{namespace,machine}` | gauge | running tasks as the daemon reports them |
+| `fleet_machine_update_waiting_seconds{namespace,machine}` | gauge | how long a pending update has waited for an idle machine |
+| `fleet_machine_deleting_seconds{namespace,machine}` | gauge | how long a deletion runs (drain, pod stop, runtimes) |
+| `fleet_reconciles_total{controller}`, `fleet_reconcile_errors_total{controller}` | counter | reconciles and failed reconciles per loop (`machine`, `account`); pending deletion steps are no errors |
+| `fleet_last_reconcile_timestamp_seconds{controller}` | gauge | Unix time of the last reconcile per loop |
+| `fleet_backup_objects_applied_total`, `fleet_backup_objects_failed_total` | counter | backup objects (`backup.objects`) applied / refused |
+
+The `PrometheusRule` alerts on: a machine `Failed` for 15 minutes, a deletion running for over 30
+minutes (usually `AgentsBound`), an update waiting for over 12 hours, repeated reconcile errors, and
+backup objects that cannot be applied. Values are per controller process: counters start at 0 after a
+restart, and machine series appear after the first reconcile (within a minute).
+
 ## Backup
 
-The chart does not back up machine volumes (VolSync is not wired in — see `status.md`). What lives
-where:
+multica-fleet backs nothing up itself, but it prepares the machine volumes for **any** backup
+controller (`backup.*` values, `FLEET_BACKUP_*`; off by default). Pick the volumes with
+`backup.volumes` (`home`, `data`, `docker`) and then either or both of:
+
+- **PVC labels / annotations** (`backup.pvcLabels`, `backup.pvcAnnotations`) on the selected
+  volumes, and `backup.excludeLabels` / `backup.excludeAnnotations` on the other machine volumes.
+  For tools that select claims themselves:
+
+  | Tool | Values |
+  |---|---|
+  | K8up | `pvcAnnotations: {k8up.io/backup: "true"}`, `excludeAnnotations: {k8up.io/backup: "false"}` (K8up backs up every RWO claim unless told otherwise) |
+  | Velero (CSI snapshots / data mover) | `pvcLabels: {backup: machine-home}` and a `Schedule` with `labelSelector: {matchLabels: {backup: machine-home}}` over `fleet-*` namespaces |
+  | Longhorn recurring jobs | `pvcLabels: {recurring-job.longhorn.io/source: enabled, recurring-job-group.longhorn.io/backup: enabled}` |
+  | snapscheduler, Kasten, Stash, … | a label their policy selects |
+
+- **Objects per volume** (`backup.objects`): a YAML template (one or more documents) the controller
+  applies for every selected PVC in the PVC's namespace, with the PVC as owner reference — they are
+  deleted together with the volume (machine deleted under `Delete`, or a kept volume expired).
+  Placeholders: `${NAMESPACE}`, `${PVC}`, `${MACHINE}`, `${ACCOUNT}`, `${VOLUME}`. Every object gets
+  the label `fleet.niki-on-github.github.io/backup-of=<pvc>`. The controller needs RBAC for the kinds:
+  add them to `backup.rbacRules`. Example for VolSync with restic:
+
+  ```yaml
+  backup:
+    volumes: [home]
+    objects: |
+      apiVersion: volsync.backube/v1alpha1
+      kind: ReplicationSource
+      metadata: {name: "${PVC}"}
+      spec:
+        sourcePVC: "${PVC}"
+        trigger: {schedule: "0 3 * * *"}
+        restic:
+          repository: restic-${ACCOUNT}     # Secret in fleet-<account>, e.g. via ExternalSecrets
+          copyMethod: Snapshot
+          pruneIntervalDays: 7
+          retain: {daily: 7, weekly: 4}
+    rbacRules:
+      - {apiGroups: [volsync.backube], resources: [replicationsources], verbs: [get, list, watch, create, patch, update, delete]}
+  ```
+
+  The template is checked at controller start (a broken one stops the controller with the reason).
+  Objects are applied every machine round with server-side apply; failures show in the machine's
+  `StorageApplied` condition and in `fleet_backup_objects_failed_total`. Objects a changed template
+  no longer renders are not deleted: remove them with
+  `kubectl delete <kind> -A -l fleet.niki-on-github.github.io/backup-of`.
+
+Labels, annotations and objects never restart a machine (they are not part of the pod template).
+Restores are a manual step of the backup tool: stop the machine (pause), restore into
+`<machine>-home` / `<machine>-data`, resume. What lives where:
 
 - Machine `home` volume: the daemon's identity and logins, agent homes and the repo cache.
   Losing it means new runtimes and fresh logins for the CLIs.
@@ -183,6 +261,8 @@ where:
 | Claude tasks say "Not logged in" | the agent needs an agent profile with `CLAUDE_CODE_OAUTH_TOKEN` (Agent profiles → Claude login token, profile `claude`), selected in the agent's dialog |
 | Portal login redirects or 500s | client secret in `fleet-system`, redirect URI `<portal.url>/auth/<id>/callback`, `portal.url` must be the public URL (cookies are `__Host-` over https) |
 | Portal cannot reach Multica / OIDC | NetworkPolicy, `SSL_CERT_FILE`/`caBundle` with a private CA |
+| Controller restarts with a failed liveness probe | its log names the loop (`machine loop has not reconciled for …`); usually a lost watch or an API server problem |
+| `StorageApplied` false with `backup <Kind> …` | the backup kind is not installed or `backup.rbacRules` misses it |
 
 ## Cluster tests
 

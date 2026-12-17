@@ -54,7 +54,7 @@ design and a few copied rootfs scripts is
 | Component | Runs as | Role |
 |---|---|---|
 | **portal** (`crates/portal`) | Deployment in `fleet-system` | OIDC login, links a user to their Multica key, all UI (machines + kept volumes, machine profiles read-only, agent profiles, agents with a model picker and live activity, usage statistics, audit log, admin, terminal). Writes `Account`/`Machine` CRs and Secrets, never pods or profiles. |
-| **controller** (`crates/controller`) | Deployment in `fleet-system` | Reconciles `Account` (namespace, ServiceAccount, NetworkPolicies, quota, key Secret copy, kept-volume expiry) and `Machine` (PVCs, Service, egress policy, StatefulSet, token Secret, status, drain/update, deletion). Validates `MachineProfile`. |
+| **controller** (`crates/controller`) | Deployment in `fleet-system` | Reconciles `Account` (namespace, ServiceAccount, NetworkPolicies, quota, key Secret copy, kept-volume expiry) and `Machine` (PVCs with optional backup labels/objects, Service, egress policy, StatefulSet, token Secret, status, drain/update, deletion). Validates `MachineProfile`. Serves `/healthz`, `/readyz` and Prometheus `/metrics` on `:8081`. |
 | **machine** (`images/machine`) | StatefulSet, 1 replica | Multica daemon with a user key in a Kata VM: CLIs, rootful or rootless Docker, Nix, Chrome/Playwright, `fleet-agent`. |
 | **fleet-agent** (`crates/fleet-agent`) | process inside the machine pod | Bearer-token HTTP on `:8443`: `GET /healthz`, `/v1/status` (daemon `/health`), `/v1/disk`, `/v1/stats` (CPU/memory/processes/network history), `POST /v1/drain`, `GET /v1/terminal` (WebSocket PTY), `PUT /v1/files`, `GET /v1/login-file` (a CLI login file for a subscription), `GET /v1/login-files` (shared login files' refresh/expiry status). |
 
@@ -89,9 +89,9 @@ Isolation and storage:
   `<machine>-home` → `/home/agent`, `<machine>-data` → `/data`, `<machine>-docker` (block mode) →
   `/dev/docker-disk`, formatted ext4 and mounted at `/data/docker` by the entrypoint when
   `FLEET_DOCKER_DEVICE` is set.
-- Updates drain through fleet-agent (`POST /shutdown` on the daemon) and respect the machine's update
-  policy (`whenIdle` — default — or `now`); `FLEET_MACHINE_MAX_PARALLEL_UPDATES` limits concurrent
-  restarts. Deletion drains, stops the pod, then deletes the machine's runtimes through the Multica API
+- Updates drain through fleet-agent (`POST /shutdown` on the daemon) and are applied only when no task
+  runs on the machine (or `FLEET_MACHINE_UPDATE_WAIT` has passed); there is no other update policy
+  (HOME-22). `FLEET_MACHINE_MAX_PARALLEL_UPDATES` limits concurrent restarts. Deletion drains, stops the pod, then deletes the machine's runtimes through the Multica API
   (agents still bound → condition `Deleting/AgentsBound`, retried).
 
 ## Requirements
@@ -243,8 +243,8 @@ The first real cluster run is a human step (no cluster access from agent runtime
   `Account` and namespace `fleet-<account>` with quota/NetworkPolicy; profile + machine creation gives a
   pod in `Running` with phase `Online`; runtimes appear in Multica and an agent on them runs a task;
   terminal (`/machines/<name>/terminal`) and file upload work; restart of the pod keeps the runtime ids
-  (daemon id in `/home/agent`); pause → 0 replicas, resume → back online; update (profile change,
-  `whenIdle`) drains and restarts once idle; `kubectl delete machine` drains, removes the runtimes and
+  (daemon id in `/home/agent`); pause → 0 replicas, resume → back online; update (profile change)
+  drains and restarts once idle; `kubectl delete machine` drains, removes the runtimes and
   keeps the volumes (`storage.reclaimPolicy=Retain`).
 - **P0 spike** (`spike/CHECKLIST.md`) — two machines of one user in a Kata VM with today's image, no
   CRDs; useful to validate Kata, block storage, drain behaviour and node loss on a new cluster. Record
@@ -277,9 +277,16 @@ cargo test --workspace --locked          # unit + wiremock tests: no cluster nee
 `.github/workflows/ci.yml` runs on pushes to `main` and on pull requests:
 
 - `rust`: `cargo fmt --check`, `clippy -D warnings`, `cargo test`.
-- `chart-and-scripts`: `helm lint` (namespace `fleet-system`) and `shellcheck`.
+- `deny`: `cargo deny` (`deny.toml`) — licenses, crate sources and bans fail the run; RustSec
+  advisories only warn.
+- `chart-and-scripts`: `helm lint` (namespace `fleet-system`), `helm template` with the optional
+  metrics/backup parts, and `shellcheck`.
 - `images`: matrix build of controller, portal and machine images; pushes to GHCR (`main`, `sha-<short>`)
   on `main` only.
+
+Dependency updates: `renovate.json` (needs the Renovate GitHub app on the repository) groups Rust
+crates, GitHub Actions, Dockerfile base images and the machine image's `# renovate:` tool versions
+into weekly PRs. `# renovate-digest:` versions (gh, Oh My Pi: version + SHA256) stay manual.
 
 ## Troubleshooting
 
@@ -296,12 +303,14 @@ cargo test --workspace --locked          # unit + wiremock tests: no cluster nee
 | Controller/portal log "Multica server … is vX, older than 0.15.0" | Upgrade the Multica server (back up its database first). |
 | Machines unreachable from portal/controller | `fleet-<account>` NetworkPolicy ingress is only from `fleet-system`; keep the portal there. |
 | `helm upgrade` loses sessions | It does not: the session key Secret is kept (`helm.sh/resource-policy: keep`). Rotating it logs everyone out. |
-| Machines keep an old image after a CI push | A moved tag is not re-pulled (`main` with `IfNotPresent`). Pin `sha-<short>` in the profile and edit the profile: the machine updates once idle (`whenIdle`). Same for the controller/portal `image.tag` per upgrade. |
+| Controller pod restarts (liveness) | A reconcile loop stopped or went silent; see its log and `docs/operations.md` → Metrics and health. |
+| Machines keep an old image after a CI push | A moved tag is not re-pulled (`main` with `IfNotPresent`). Pin `sha-<short>` in the profile and edit the profile: the machine updates once no task runs. Same for the controller/portal `image.tag` per upgrade. |
 
 ## Repository layout
 
 ```
-crates/api            CRDs (Account, Machine, MachineProfile), FLEET_* config, token/URL helpers, crdgen
+crates/api            CRDs (Account, Machine, MachineProfile, McpServer, PiSharedProvider), FLEET_* config,
+                      backup hooks, token/URL helpers, crdgen
 crates/multica-client Multica API client (me, runtimes, agents, env)
 crates/controller     Account + Machine reconcilers (pure desired-object builders + kube-runtime loops)
 crates/portal         axum + askama + htmx portal (OIDC, machines, profiles read-only, tokens, agent

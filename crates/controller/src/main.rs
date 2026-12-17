@@ -20,15 +20,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing::warn!("{w}");
     }
     let agent_key = config.read_agent_key()?;
+    let metrics = Arc::new(controller::metrics::Metrics::default());
+    let listen = config.controller_listen.clone();
     let ctx = Arc::new(Ctx {
         client,
         config,
         http,
         agent_key,
+        metrics: metrics.clone(),
+        backup_kinds: Default::default(),
     });
-    tokio::join!(
-        account_controller::run(ctx.clone()),
-        machine_controller::run(ctx)
-    );
-    Ok(())
+    // The health/metrics server ends only with an error (port taken): fail the process then.
+    let server = tokio::spawn(controller::metrics::serve(listen, metrics));
+    tokio::select! {
+        _ = async {
+            tokio::join!(
+                account_controller::run(ctx.clone()),
+                machine_controller::run(ctx)
+            )
+        } => Ok(()),
+        r = server => match r {
+            Ok(Err(e)) => Err(format!("health/metrics server: {e}").into()),
+            _ => Err("health/metrics server stopped".into()),
+        },
+    }
 }

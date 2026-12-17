@@ -34,6 +34,7 @@ use crate::machine::{
     desired, device_name, egress_name, machine_of_pvc, pvc_name, validate_profile,
 };
 use crate::machine_state::{Observed, Plan, Wanted, decide};
+use crate::metrics::{MachineMetrics, unix_of};
 
 /// Name of the machine's container in the pod template.
 const MAIN_CONTAINER: &str = "machine";
@@ -74,6 +75,8 @@ pub const FINALIZER: &str = "fleet.niki-on-github.github.io/machine";
 
 pub async fn run(ctx: Arc<Ctx>) {
     let client = ctx.client.clone();
+    let metrics = ctx.metrics.clone();
+    metrics.machines_loop.start();
     let owned = watcher::Config::default().labels(MACHINE_LABEL);
     Controller::new(
         Api::<Machine>::all(client.clone()),
@@ -83,22 +86,36 @@ pub async fn run(ctx: Arc<Ctx>) {
     .with_config(crate::controller_config())
     .shutdown_on_signal()
     .run(reconcile, error_policy, ctx)
-    .for_each(|res| async move {
-        match res {
-            Ok((obj, _)) => info!(machine = %obj.name, ns = ?obj.namespace, "reconciled"),
-            // a queued reconcile for a machine that is already gone (e.g. after its deletion)
-            Err(kube::runtime::controller::Error::ObjectNotFound(obj)) => {
-                tracing::debug!(machine = %obj.name, ns = ?obj.namespace, "gone, skipped")
+    .for_each(|res| {
+        let metrics = metrics.clone();
+        async move {
+            let l = &metrics.machines_loop;
+            match res {
+                Ok((obj, _)) => {
+                    l.reconciled(true);
+                    info!(machine = %obj.name, ns = ?obj.namespace, "reconciled")
+                }
+                // a queued reconcile for a machine that is already gone (e.g. after its deletion)
+                Err(kube::runtime::controller::Error::ObjectNotFound(obj)) => {
+                    l.reconciled(true);
+                    metrics.remove_machine(obj.namespace.as_deref().unwrap_or_default(), &obj.name);
+                    tracing::debug!(machine = %obj.name, ns = ?obj.namespace, "gone, skipped")
+                }
+                Err(kube::runtime::controller::Error::ReconcilerFailed(e, obj))
+                    if cleanup_pending_duration(&e).is_some() =>
+                {
+                    l.reconciled(true);
+                    tracing::debug!(%obj, "deletion in progress")
+                }
+                Err(e) => {
+                    l.reconciled(false);
+                    warn!("machine reconcile failed: {e}")
+                }
             }
-            Err(kube::runtime::controller::Error::ReconcilerFailed(e, obj))
-                if cleanup_pending_duration(&e).is_some() =>
-            {
-                tracing::debug!(%obj, "deletion in progress")
-            }
-            Err(e) => warn!("machine reconcile failed: {e}"),
         }
     })
     .await;
+    metrics.machines_loop.stop();
 }
 
 fn error_policy(_: Arc<Machine>, err: &Error, _: Arc<Ctx>) -> Action {
@@ -399,11 +416,22 @@ pub fn keep_larger(
     wanted
 }
 
-async fn apply_volumes(ctx: &Ctx, ns: &str, pvcs: &[PersistentVolumeClaim]) -> Condition {
+async fn apply_volumes(
+    ctx: &Ctx,
+    ns: &str,
+    account: &str,
+    machine: &str,
+    pvcs: &[PersistentVolumeClaim],
+) -> Condition {
     let api = Api::<PersistentVolumeClaim>::namespaced(ctx.client.clone(), ns);
     let mut errors = vec![];
     for pvc in pvcs {
         let name = pvc.name_any();
+        let volume = name
+            .strip_prefix(machine)
+            .and_then(|v| v.strip_prefix('-'))
+            .unwrap_or_default()
+            .to_string();
         let existing = match api.get_opt(&name).await {
             Ok(e) => e,
             Err(e) => {
@@ -416,10 +444,23 @@ async fn apply_volumes(ctx: &Ctx, ns: &str, pvcs: &[PersistentVolumeClaim]) -> C
                 || p.labels().get(RELEASED_LABEL).map(String::as_str) == Some("true")
         });
         let pvc = &keep_larger(pvc.clone(), existing.as_ref());
-        if let Err(e) = api.patch(&name, &ssa(), &Patch::Apply(pvc)).await {
-            warn!(pvc = %name, %ns, error = %e, "applying volume failed");
-            errors.push(format!("{name}: {e}"));
-            continue;
+        let applied = match api.patch(&name, &ssa(), &Patch::Apply(pvc)).await {
+            Ok(p) => p,
+            Err(e) => {
+                warn!(pvc = %name, %ns, error = %e, "applying volume failed");
+                errors.push(format!("{name}: {e}"));
+                continue;
+            }
+        };
+        if ctx.config.backup.selects(&volume) {
+            let vars = api::backup::BackupVars {
+                namespace: ns,
+                pvc: &name,
+                machine,
+                account,
+                volume: &volume,
+            };
+            errors.extend(crate::backup::apply_objects(ctx, &applied, &vars).await);
         }
         if released {
             // A recreated machine reuses the kept PVC: it is in use again, not a kept volume.
@@ -448,6 +489,11 @@ fn storage_condition(errors: &[String]) -> Condition {
 }
 
 async fn write_status(ctx: &Ctx, machine: &Machine, status: &MachineStatus) -> Result<(), Error> {
+    ctx.metrics.set_machine(
+        &machine.namespace().unwrap_or_default(),
+        &machine.name_any(),
+        machine_metrics(machine, status),
+    );
     let body = json!({
         "apiVersion": "fleet.niki-on-github.github.io/v1alpha1",
         "kind": "Machine",
@@ -457,6 +503,20 @@ async fn write_status(ctx: &Ctx, machine: &Machine, status: &MachineStatus) -> R
         .patch_status(&machine.name_any(), &ssa(), &Patch::Apply(body))
         .await?;
     Ok(())
+}
+
+/// What `/metrics` shows of a machine.
+pub fn machine_metrics(machine: &Machine, status: &MachineStatus) -> MachineMetrics {
+    MachineMetrics {
+        phase: status.phase,
+        active_tasks: status.active_tasks,
+        update_waiting_since: status.update_waiting_since.as_deref().and_then(unix_of),
+        deleting_since: machine
+            .metadata
+            .deletion_timestamp
+            .as_ref()
+            .and_then(|t| u64::try_from(t.0.as_second()).ok()),
+    }
 }
 
 /// Keeps the running machine as is and reports why the spec cannot be applied.
@@ -482,7 +542,18 @@ async fn reconcile(machine: Arc<Machine>, ctx: Arc<Ctx>) -> Result<Action, Error
     let res = finalizer(&api, FINALIZER, machine, |event| async {
         match event {
             Event::Apply(m) => apply(m, &ctx).await,
-            Event::Cleanup(m) => cleanup(&m, &ctx).await,
+            Event::Cleanup(m) => {
+                let (ns, name) = (m.namespace().unwrap_or_default(), m.name_any());
+                let mut status = m.status.clone().unwrap_or_default();
+                status.phase = MachinePhase::Draining;
+                ctx.metrics
+                    .set_machine(&ns, &name, machine_metrics(&m, &status));
+                let r = cleanup(&m, &ctx).await;
+                if r.is_ok() {
+                    ctx.metrics.remove_machine(&ns, &name);
+                }
+                r
+            }
         }
     })
     .await;
@@ -580,7 +651,7 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
 
     // Volumes are applied every round too: growing a PVC needs no restart (the storage class must
     // allow expansion). Shrinking or changing the class is refused by Kubernetes → condition.
-    let storage = apply_volumes(ctx, &ns, &objs.pvcs).await;
+    let storage = apply_volumes(ctx, &ns, account_name, &name, &objs.pvcs).await;
 
     let mut drain_error = None;
     if plan.drain {

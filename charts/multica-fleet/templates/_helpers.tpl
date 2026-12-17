@@ -8,3 +8,7 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- define "fleet.join" -}}
 {{- if . }}{{ join "," . }}{{ end }}
 {{- end }}
+
+{{- define "fleet.jsonMap" -}}
+{{- if . }}{{ toJson . }}{{ end }}
+{{- end }}

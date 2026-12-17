@@ -520,6 +520,7 @@ name = "controller"
 version = "0.1.0"
 dependencies = [
  "api",
+ "axum",
  "futures",
  "k8s-openapi",
  "kube",

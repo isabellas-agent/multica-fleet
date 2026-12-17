@@ -7,7 +7,7 @@ design plan. The step-by-step history is in the git log.
 
 | Area | Status | Why / notes |
 |---|---|---|
-| CRDs `Account`, `Machine`, `MachineProfile`, `McpServer` | done | Cluster-scoped accounts, namespaced machines/profiles; `crdgen` keeps `charts/multica-fleet/crds/crds.yaml` generated, a test fails when it is stale |
+| CRDs `Account`, `Machine`, `MachineProfile`, `McpServer`, `PiSharedProvider` | done | Cluster-scoped accounts, namespaced machines/profiles; `crdgen` keeps `charts/multica-fleet/crds/crds.yaml` generated, a test fails when it is stale |
 | `FLEET_*` configuration | done | One source of truth for image, namespaces, defaults, maximums, retention; validated at startup |
 | Account reconcile | done | Namespace, ServiceAccount, default-deny NetworkPolicies, ResourceQuota (`pods`, `limits.cpu/memory` — no PVC count, see R4), key Secret copy, agent-profile copy with MCP servers resolved per owner groups |
 | Machine reconcile | done | PVCs, Service, egress policy, fleet-agent token Secret (HMAC-derived, no Secret access for the portal), StatefulSet, status with conditions |
@@ -31,7 +31,9 @@ design plan. The step-by-step history is in the git log.
 | Audit log | done | JSONL + log, own admin page with filters, retention, all security-relevant actions |
 | Usage page | done | Ported from the multica-agent-runtime web UI: collectors run on the machine (`agents_info.py`), `fleet-agent` `/v1/usage`, portal renders Claude Code usage + plan limits and OpenCode Go windows; subscription plan limits are asked by the portal itself (HOME-25) |
 | Machine usage charts | done | fleet-agent samples `/proc` (CPU, memory, processes, network) into a 15 min in-memory history (`GET /v1/stats`); the machine page's Overview shows four tiles with SVG sparklines, polled every 5 s (HOME-43) |
-| Chart + CI | done | CRDs, RBAC, NetworkPolicies, portal/controller deployments, optional Ingress/CA bundle/audit PVC; CI builds, lints, tests, pushes images |
+| Controller health + metrics | done | HOME-45: `/healthz` (loops running, recent reconciles while objects exist) as liveness probe, `/readyz`, hand-written Prometheus `/metrics` (machines per phase, per-machine phase/tasks/update wait/deletion time, reconcile and backup counters); optional Service, ServiceMonitor and PrometheusRule (operations.md → Metrics) |
+| Backup hooks | done | HOME-45, tool-agnostic: `FLEET_BACKUP_VOLUMES` selects machine volumes; PVC labels/annotations (K8up, Velero, Longhorn, …) and/or objects from a YAML template per PVC (VolSync `ReplicationSource`, …) owned by the PVC; extra RBAC via `backup.rbacRules`. Not yet cluster-tested |
+| Chart + CI | done | CRDs, RBAC, NetworkPolicies, portal/controller deployments, optional Ingress/CA bundle/audit PVC; CI builds, lints, tests, `cargo deny` (licenses/sources/bans block, advisories warn), pushes images; Renovate (`renovate.json`) keeps crates, actions, base images and the image's `# renovate:` versions current |
 
 ### Fixed cluster-test findings
 
@@ -53,8 +55,8 @@ design plan. The step-by-step history is in the git log.
 | Point | Plan reference | Why it is open / what it would take |
 |---|---|---|
 | **Per-profile egress presets** (`MachineProfile.spec.egress`) | P4 | Every machine currently gets a single allow-all egress policy inside the default-deny namespace. Presets (e.g. "only Multica + registries") need a CRD field plus policy generation and testing against real traffic. |
-| **Metrics / observability** | P1 ("metrics: machines per phase, active tasks, update waits") | No Prometheus endpoint, no dashboards, no alerts. Today: `status.conditions`, the portal and the controller log. Adding `prometheus-client` to the controller and portal plus ServiceMonitors is a contained piece of work. |
-| **Backups (VolSync of `home`)** | P4 | Not wired in. Machine `home` holds the daemon identity and CLI logins; a lost volume means new runtimes and fresh logins. Kept volumes expire by default, so backups matter. |
+| **Portal metrics, dashboards** | P1 | The controller exports metrics and alerts (see Implemented); the portal has none yet (logins, Multica API latency, fleet-agent errors) and there is no Grafana dashboard. |
+| **Leader election** | new (HOME-45) | The controller runs one replica with `Recreate`; a `Lease` would allow two replicas through node drains. |
 | **OIDC chart helper (`KanidmOAuth2Client`)** | P1 | Providers are plain OIDC entries in the values; no CRD integration for Kanidm clients. |
 | **Cluster-side installation (nixos-k3s/nixos-ai)** | P4 | Lives in the cluster repository, not here: storage classes, registry mirror, secrets encryption, NetworkPolicies, Entra ID on the other cluster. Documented in `operations.md`, applied by hand. |
 | **Migration of the current runner (P5)** | P5 | Not started: deploy next to the current runner, create machines for current users, move agents/logins, remove `templates/multica-agent`, archive `multica-agent-runtime`. |

@@ -2,9 +2,11 @@
 
 pub mod account;
 pub mod account_controller;
+pub mod backup;
 pub mod machine;
 pub mod machine_controller;
 pub mod machine_state;
+pub mod metrics;
 
 /// Shared state of the reconcile loops.
 pub struct Ctx {
@@ -14,6 +16,10 @@ pub struct Ctx {
     pub http: reqwest::Client,
     /// Installation key for fleet-agent tokens (`api::agent_token`).
     pub agent_key: Vec<u8>,
+    /// Health and Prometheus metrics (`metrics::serve`).
+    pub metrics: std::sync::Arc<metrics::Metrics>,
+    /// API resources of the backup template's kinds, discovered once.
+    pub backup_kinds: backup::KindCache,
 }
 
 /// Shared controller settings: a short debounce collapses event bursts (object creation, own

@@ -106,6 +106,31 @@ retention:
   # deletes their PVCs; "0" keeps them forever. Kept volumes never count against a quota (R4).
   volumes: 14d
 
+# Backups of machine volumes, for any backup controller (docs/operations.md → Backups). multica-fleet
+# backs nothing up itself; it marks the selected PVCs and/or creates one object per selected PVC.
+backup:
+  volumes: []              # FLEET_BACKUP_VOLUMES: machine volumes to back up (home, data, docker); [] = off
+  pvcLabels: {}            # FLEET_BACKUP_PVC_LABELS on the selected PVCs, e.g. {recurring-job-group.longhorn.io/backup: enabled}
+  pvcAnnotations: {}       # FLEET_BACKUP_PVC_ANNOTATIONS on the selected PVCs, e.g. {k8up.io/backup: "true"}
+  excludeLabels: {}        # FLEET_BACKUP_EXCLUDE_PVC_LABELS on the other machine PVCs
+  excludeAnnotations: {}   # FLEET_BACKUP_EXCLUDE_PVC_ANNOTATIONS on the other machine PVCs, e.g. {k8up.io/backup: "false"}
+  # FLEET_BACKUP_OBJECTS: YAML template (one or more documents) applied per selected PVC in its
+  # namespace, owned by the PVC. Placeholders: ${NAMESPACE} ${PVC} ${MACHINE} ${ACCOUNT} ${VOLUME}.
+  # Example (VolSync + restic):
+  #   objects: |
+  #     apiVersion: volsync.backube/v1alpha1
+  #     kind: ReplicationSource
+  #     metadata: {name: "${PVC}"}
+  #     spec:
+  #       sourcePVC: "${PVC}"
+  #       trigger: {schedule: "0 3 * * *"}
+  #       restic: {repository: "restic-${ACCOUNT}", copyMethod: Snapshot, pruneIntervalDays: 7,
+  #                retain: {daily: 7, weekly: 4}}
+  objects: ""
+  # Extra ClusterRole rules so the controller may apply `objects`, e.g.
+  #   - {apiGroups: [volsync.backube], resources: [replicationsources], verbs: [get, list, watch, create, patch, update, delete]}
+  rbacRules: []
+
 # Extra FLEET_* variables (name: value), applied last.
 extraConfig: {}
 
@@ -130,3 +155,14 @@ controller:
   extraEnv: []
   extraVolumes: []
   extraVolumeMounts: []
+  # Health (/healthz, /readyz) and Prometheus metrics (/metrics) on this port (FLEET_CONTROLLER_LISTEN).
+  metricsPort: 8081
+  metrics:
+    service: true            # ClusterIP Service <release>-controller-metrics
+    serviceMonitor:          # needs the Prometheus Operator CRDs
+      enabled: false
+      interval: 30s
+      labels: {}
+    prometheusRule:          # alerts (docs/operations.md → Metrics); needs the Prometheus Operator CRDs
+      enabled: false
+      labels: {}

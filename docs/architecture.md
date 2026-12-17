@@ -2,7 +2,8 @@
 
 One multica-fleet *machine* is one permanently running pod: a StatefulSet with one replica in its
 owner's namespace, running the Multica daemon with the owner's personal access key inside a Kata VM
-(stock `multica-agent-runtime` image without the Python web UI and ttyd, plus `fleet-agent`). The
+(the machine image built here from `images/machine`, with `fleet-agent`; its design and a few rootfs
+scripts come from `niki-on-github/multica-agent-runtime`, nothing pulls or extends that image). The
 portal is the only UI; it writes Kubernetes objects, the controller reconciles them, and the
 in-pod agent answers the portal for the things only the machine itself knows.
 
@@ -20,7 +21,7 @@ rejected (per-task pods, a daemon "worker mode") are listed in the open points i
 |---|---|---|
 | **portal** (`crates/portal`) | Deployment in `fleet-system` | OIDC login, links a user to their Multica key, all UI (machines, profiles read-only, agent profiles, agents with activity, usage, audit, admin, terminal). Writes `Account`/`Machine` CRs and Secrets; never pods or profiles. |
 | **controller** (`crates/controller`) | Deployment in `fleet-system` | Reconciles `Account` (namespace, ServiceAccount, NetworkPolicies, quota, key Secret copy, kept-volume expiry) and `Machine` (PVCs, Service, egress policy, StatefulSet, token Secret, status, drain/update, deletion). Validates `MachineProfile`. |
-| **fleet-agent** (`crates/fleet-agent`) | inside every machine pod | Token-authenticated HTTP server: daemon `/health` proxy, drain, disk usage, PTY terminal over WebSocket, file upload. |
+| **fleet-agent** (`crates/fleet-agent`) | inside every machine pod | Token-authenticated HTTP server: daemon `/health` proxy (`/v1/status`), drain, disk usage, CPU/memory/process/network history (`/v1/stats`), usage collectors (`/v1/usage`), subscription login files (`/v1/login-file(s)`), PTY terminal over WebSocket, file upload. |
 | **api** (`crates/api`) | library | CRD types, shared config (`FLEET_*`), pure helpers (agent tokens, URLs, quantities), CRD generation (`crdgen`). |
 | **multica-client** (`crates/multica-client`) | library | The handful of Multica REST calls the controller and portal make with a user's key. |
 

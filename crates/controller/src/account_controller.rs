@@ -136,6 +136,8 @@ async fn sync_copies(account: &Account, ctx: &Ctx, ns: &str) -> Result<(), Error
 
 pub async fn run(ctx: Arc<Ctx>) {
     let client = ctx.client.clone();
+    let metrics = ctx.metrics.clone();
+    metrics.accounts_loop.start();
     let accounts: Api<Account> = Api::all(client.clone());
     let owned = watcher::Config::default().labels(api::ACCOUNT_LABEL);
     Controller::new(accounts, watcher::Config::default())
@@ -181,18 +183,34 @@ pub async fn run(ctx: Arc<Ctx>) {
         .with_config(crate::controller_config())
         .shutdown_on_signal()
         .run(reconcile, error_policy, ctx)
-        .for_each(|res| async move {
-            match res {
-                Ok((obj, _)) => info!(account = %obj.name, "reconciled"),
-                Err(kube::runtime::controller::Error::ReconcilerFailed(e, _))
-                    if cleanup_pending_duration(&e).is_some() =>
-                {
-                    tracing::debug!("account deletion in progress")
+        .for_each(|res| {
+            let metrics = metrics.clone();
+            async move {
+                let l = &metrics.accounts_loop;
+                match res {
+                    Ok((obj, _)) => {
+                        l.reconciled(true);
+                        info!(account = %obj.name, "reconciled")
+                    }
+                    Err(kube::runtime::controller::Error::ObjectNotFound(obj)) => {
+                        l.reconciled(true);
+                        metrics.set_account(&obj.name, false);
+                    }
+                    Err(kube::runtime::controller::Error::ReconcilerFailed(e, _))
+                        if cleanup_pending_duration(&e).is_some() =>
+                    {
+                        l.reconciled(true);
+                        tracing::debug!("account deletion in progress")
+                    }
+                    Err(e) => {
+                        l.reconciled(false);
+                        warn!("account reconcile failed: {e}")
+                    }
                 }
-                Err(e) => warn!("account reconcile failed: {e}"),
             }
         })
         .await;
+    metrics.accounts_loop.stop();
 }
 
 fn error_policy(_: Arc<Account>, err: &Error, _: Arc<Ctx>) -> Action {
@@ -208,8 +226,17 @@ async fn reconcile(account: Arc<Account>, ctx: Arc<Ctx>) -> Result<Action, Error
     let api: Api<Account> = Api::all(ctx.client.clone());
     finalizer(&api, FINALIZER, account, |event| async {
         match event {
-            Event::Apply(a) => apply(&a, &ctx).await,
-            Event::Cleanup(a) => cleanup(&a, &ctx).await,
+            Event::Apply(a) => {
+                ctx.metrics.set_account(&a.name_any(), true);
+                apply(&a, &ctx).await
+            }
+            Event::Cleanup(a) => {
+                let r = cleanup(&a, &ctx).await;
+                if r.is_ok() {
+                    ctx.metrics.set_account(&a.name_any(), false);
+                }
+                r
+            }
         }
     })
     .await

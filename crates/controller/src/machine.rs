@@ -311,11 +311,22 @@ pub fn desired(
         ReclaimPolicy::Retain => None,
         ReclaimPolicy::Delete => meta.owner_references.clone(),
     };
+    // Backup hooks (`FLEET_BACKUP_*`): marks for whatever backup controller the cluster runs. Our
+    // own labels win over a configured label of the same name.
     let pvc = |n: &str, size: &str, class: &Option<String>, block: bool| PersistentVolumeClaim {
         metadata: ObjectMeta {
             name: Some(pvc_name(&name, n)),
             namespace: Some(ns.clone()),
-            labels: meta.labels.clone(),
+            labels: {
+                let (backup_labels, _) = cfg.backup.metadata_for(n);
+                let mut l = backup_labels.clone();
+                l.extend(meta.labels.clone().unwrap_or_default());
+                Some(l)
+            },
+            annotations: {
+                let (_, backup_annotations) = cfg.backup.metadata_for(n);
+                (!backup_annotations.is_empty()).then(|| backup_annotations.clone())
+            },
             owner_references: pvc_owner.clone(),
             ..Default::default()
         },
@@ -686,6 +697,61 @@ spec:
         let rules = spec.egress.as_ref().unwrap();
         assert_eq!(rules.len(), 1);
         assert!(rules[0].to.is_none() && rules[0].ports.is_none());
+    }
+
+    #[test]
+    fn backup_marks_selected_and_excluded_volumes() {
+        let backup_cfg = Config::from_vars([
+            ("FLEET_MULTICA_SERVER_URL", "http://multica:8080"),
+            ("FLEET_DOCKER_STORAGE_CLASS", "zvol"),
+            ("FLEET_BACKUP_VOLUMES", "home"),
+            (
+                "FLEET_BACKUP_PVC_LABELS",
+                "backup=daily,fleet.niki-on-github.github.io/machine=evil",
+            ),
+            ("FLEET_BACKUP_PVC_ANNOTATIONS", "k8up.io/backup=true"),
+            (
+                "FLEET_BACKUP_EXCLUDE_PVC_ANNOTATIONS",
+                "k8up.io/backup=false",
+            ),
+        ])
+        .unwrap();
+        let o = desired(
+            &machine(""),
+            &profile("image: img:1\ndocker: {enabled: true}"),
+            &account("{}"),
+            &backup_cfg,
+        );
+        let by_name = |n: &str| {
+            o.pvcs
+                .iter()
+                .find(|p| p.metadata.name.as_deref() == Some(n))
+                .unwrap()
+        };
+        let home = by_name("web-home");
+        let labels = home.metadata.labels.as_ref().unwrap();
+        assert_eq!(labels["backup"], "daily");
+        assert_eq!(labels[MACHINE_LABEL], "web");
+        assert_eq!(
+            home.metadata.annotations.as_ref().unwrap()["k8up.io/backup"],
+            "true"
+        );
+        for other in ["web-data", "web-docker"] {
+            let p = by_name(other);
+            assert!(!p.metadata.labels.as_ref().unwrap().contains_key("backup"));
+            assert_eq!(
+                p.metadata.annotations.as_ref().unwrap()["k8up.io/backup"],
+                "false"
+            );
+        }
+        // off by default: no annotations at all
+        let plain = desired(
+            &machine(""),
+            &profile("image: img:1"),
+            &account("{}"),
+            &cfg(),
+        );
+        assert!(plain.pvcs.iter().all(|p| p.metadata.annotations.is_none()));
     }
 
     #[test]
