@@ -7,9 +7,10 @@ can change while the machine runs):
 - subscriptions (`sub_<name>.json`): create `/data/fleet-subscriptions/<name>/auth.json` from the
   portal copy only if it is missing. After that the machine's file is the current one and is never
   overwritten (CLIs refresh their own token there; all agents of the subscription share the link).
-- `pi-providers`: generate `~/.pi/agent/models.json` and `~/.omp/agent/models.json` from the
-  admins' PiSharedProvider resources (merged for the account's groups) so model discovery and tasks see
-  the configured providers and models.
+- `pi-providers` / `omp-providers`: generate `~/.pi/agent/models.json` and
+  `~/.omp/agent/models.yml` from the admins' PiSharedProvider resources (merged for the account's
+  groups, with each CLI's API-key syntax) so model discovery and tasks see the configured providers
+  and models. OMP reads only its `models.yml` after the first run (JSON is valid YAML).
 """
 from __future__ import annotations
 
@@ -82,56 +83,67 @@ def seed_login_files() -> None:
             warn(f"cannot seed {path}: {exc}")
 
 
-def sync_pi_providers() -> None:
-    src = os.path.join(PROFILES, "pi-providers")
-    targets = [
-        os.path.join(HOME, ".pi", "agent", "models.json"),
-        os.path.join(HOME, ".omp", "agent", "models.json"),
-    ]
-    marker = os.path.join(HOME, ".pi", "agent", ".fleet-models")
+def _load_catalog(name: str):
+    """Return (status, compact JSON text): status is ok/missing/error."""
+    src = os.path.join(PROFILES, name)
     try:
         with open(src, encoding="utf-8") as handle:
             doc = json.load(handle)
-        if not isinstance(doc, dict):
-            raise ValueError("not a JSON object")
-        text = json.dumps(doc, separators=(",", ":"))
     except FileNotFoundError:
-        # Remove only files whose content still matches what this script generated; a user's own
-        # models.json must never be deleted just because a marker exists.
-        try:
-            with open(marker, encoding="utf-8") as handle:
-                expected = handle.read().strip()
-        except OSError:
-            expected = ""
-        if expected:
-            for path in targets:
-                try:
-                    with open(path, encoding="utf-8") as handle:
-                        current = handle.read()
-                    if hashlib.sha256(current.encode()).hexdigest() == expected:
-                        os.unlink(path)
-                except OSError:
-                    pass
-            try:
-                os.unlink(marker)
-            except OSError:
-                pass
-        return
+        return "missing", None
     except (OSError, ValueError) as exc:
         warn(f"cannot read {src}: {exc}")
+        return "error", None
+    if not isinstance(doc, dict):
+        warn(f"cannot read {src}: not a JSON object")
+        return "error", None
+    return "ok", json.dumps(doc, separators=(",", ":"))
+
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _remove_generated(path: str, marker: str) -> None:
+    """Remove a file only when its content still matches what this script wrote."""
+    try:
+        with open(marker, encoding="utf-8") as handle:
+            expected = handle.read().strip()
+    except OSError:
+        expected = ""
+    if not expected:
         return
-    digest = hashlib.sha256(text.encode()).hexdigest()
-    for path in targets:
+    try:
+        with open(path, encoding="utf-8") as handle:
+            current = handle.read()
+        if _sha256(current) == expected:
+            os.unlink(path)
+    except OSError:
+        pass
+    try:
+        os.unlink(marker)
+    except OSError:
+        pass
+
+
+def _sync_target(path: str, marker: str, text: str | None) -> None:
+    """Write the generated catalog (JSON/JSON-as-YAML) and its marker, or clean it up when None."""
+    if text is None:
+        _remove_generated(path, marker)
+        return
+    digest = _sha256(text)
+    try:
         try:
-            try:
-                with open(path, encoding="utf-8") as handle:
-                    if handle.read() == text:
-                        continue
-            except OSError:
-                pass
+            with open(path, encoding="utf-8") as handle:
+                if handle.read() == text:
+                    pass
+                else:
+                    write_atomic(path, text)
+        except OSError:
             write_atomic(path, text)
-        except OSError as exc:
-            warn(f"cannot write {path}: {exc}")
+    except OSError as exc:
+        warn(f"cannot write {path}: {exc}")
+        return
     try:
         try:
             with open(marker, encoding="utf-8") as handle:
@@ -143,6 +155,40 @@ def sync_pi_providers() -> None:
     except OSError:
         pass
 
+
+def sync_pi_providers() -> None:
+    pi_path = os.path.join(HOME, ".pi", "agent", "models.json")
+    pi_marker = os.path.join(HOME, ".pi", "agent", ".fleet-models")
+    omp_path = os.path.join(HOME, ".omp", "agent", "models.yml")
+    omp_marker = os.path.join(HOME, ".omp", "agent", ".fleet-models")
+    legacy_omp_json = os.path.join(HOME, ".omp", "agent", "models.json")
+    # The old script wrote the same Pi text to both `models.json` files and tracked both with one
+    # marker in ~/.pi/agent. Remember that digest to clean up the obsolete OMP models.json once.
+    try:
+        with open(pi_marker, encoding="utf-8") as handle:
+            old_marker = handle.read().strip()
+    except OSError:
+        old_marker = ""
+    pi_status, pi_text = _load_catalog("pi-providers")
+    omp_status, omp_text = _load_catalog("omp-providers")
+    if omp_status == "missing" and pi_status == "ok":
+        omp_text = pi_text
+    elif omp_status in ("missing", "error"):
+        if omp_status == "error" and pi_status == "ok":
+            omp_text = pi_text
+        else:
+            omp_text = None
+    if pi_status != "ok":
+        pi_text = None
+    if omp_text is not None and old_marker:
+        try:
+            with open(legacy_omp_json, encoding="utf-8") as handle:
+                if _sha256(handle.read()) == old_marker:
+                    os.unlink(legacy_omp_json)
+        except OSError:
+            pass
+    _sync_target(pi_path, pi_marker, pi_text)
+    _sync_target(omp_path, omp_marker, omp_text)
 
 def main() -> None:
     seed_login_files()

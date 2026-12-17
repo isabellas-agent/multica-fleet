@@ -255,6 +255,12 @@
   // Agent forms: the model dropdown lists what the chosen CLI (runtime) offers. It is fetched when
   // the dialog opens and again whenever the CLI changes; the agent's current model stays selected
   // while its own CLI is picked.
+  function selectedShared(form) {
+    var sub = form && form.querySelector('select[data-subscription]');
+    var v = sub ? (sub.value || '') : '';
+    return v.indexOf('shared:') === 0 ? v.slice(7) : '';
+  }
+
   function loadModels(box) {
     var form = box.closest('form');
     var rt = form && form.querySelector('select[name=runtime_id]');
@@ -262,6 +268,8 @@
     var picked = box.querySelector('select[name=model]');
     var current = runtime === box.dataset.runtime ? box.dataset.current : '';
     if (picked && picked.value && runtime === box.dataset.runtime) current = picked.value;
+    var shared = selectedShared(form);
+    box.dataset.shared = shared;
     var seq = String(Number(box.dataset.seq || 0) + 1);
     box.dataset.seq = seq;
     box.dataset.loaded = '1';
@@ -270,7 +278,7 @@
     if (!runtime) { if (hint) { hint.className = 'hint'; hint.textContent = 'Pick a CLI first.'; } return; }
     var thinkingBox = form && form.querySelector('select[name=thinking_level]');
     var thinking = thinkingBox ? thinkingBox.value : (box.getAttribute('data-thinking-current') || '');
-    var url = box.dataset.models + '&runtime=' + encodeURIComponent(runtime) + '&current=' + encodeURIComponent(current || '') + '&thinking=' + encodeURIComponent(thinking || '');
+    var url = box.dataset.models + '&runtime=' + encodeURIComponent(runtime) + '&current=' + encodeURIComponent(current || '') + '&thinking=' + encodeURIComponent(thinking || '') + '&shared=' + encodeURIComponent(shared || '');
     fetchHtml(url, 25000)
       .then(function (html) { if (box.dataset.seq === seq) { box.innerHTML = html; } })
       .catch(function (err) {
@@ -300,8 +308,9 @@
     var machine = machineSelect ? machineSelect.value : (form.getAttribute('data-agent-machine') || '');
     Array.prototype.forEach.call(sub.options, function (o) {
       var h = o.getAttribute('data-harness');
+      var harnesses = h ? h.split(/\s+/) : [];
       var m = o.getAttribute('data-machine');
-      var hide = (!!h && h !== provider) || (!!m && !!machine && m !== machine);
+      var hide = (harnesses.length > 0 && harnesses.indexOf(provider) < 0) || (!!m && !!machine && m !== machine);
       o.hidden = hide;
       o.disabled = hide;
       if (hide && o.selected) sub.value = '';
@@ -326,6 +335,14 @@
       rt.dispatchEvent(new Event('change', { bubbles: true }));
     }
   }
+  // Switching between a personal subscription and a shared provider changes which models fit.
+  document.addEventListener('change', function (e) {
+    if (!e.target.matches || !e.target.matches('select[data-subscription]')) return;
+    var form = e.target.closest('form');
+    var box = form && form.querySelector('[data-models]');
+    if (box && box.dataset.shared !== selectedShared(form)) loadModels(box);
+  });
+
   document.addEventListener('change', function (e) {
     if (e.target.matches && e.target.matches('select[data-machine-select]')) {
       filterRuntimes(e.target);

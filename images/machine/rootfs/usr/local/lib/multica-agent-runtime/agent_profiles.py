@@ -232,9 +232,10 @@ def agent_chain(agent_id: str, directory: str | None = None) -> list[str]:
     """The profiles a Multica agent's tasks get, from the agents map next to the declarative
     profiles (`agents.map`, written by the multica-fleet portal):
 
-        {"<agent id>": {"subscription": "<name>", "profiles": ["a", "b"]}}
+        {"<agent id>": {"subscription": "<name>", "shared": "<provider>", "profiles": ["a", "b"]}}
 
-    -> ["sub_<name>", "a", "b"] (the subscription is the profile `sub_<name>`). Unknown agent or no
+    -> ["shared_<provider>", "sub_<name>", "a", "b"] (the subscription is the profile
+    `sub_<name>`, a shared provider the generated profile `shared_<provider>`). Unknown agent or no
     map -> []. Raises OSError/ValueError for an unreadable map.
     """
     if not agent_id or not AGENT_ID.match(agent_id):
@@ -249,6 +250,9 @@ def agent_chain(agent_id: str, directory: str | None = None) -> list[str]:
     if not isinstance(entry, dict):
         return []
     out: list[str] = []
+    shared = entry.get("shared")
+    if isinstance(shared, str) and PROFILE_NAME.match("shared_" + shared.strip()):
+        out.append(f"shared_{shared.strip()}")
     sub = entry.get("subscription")
     if isinstance(sub, str) and sub.strip():
         out.append(f"sub_{sub.strip()}")

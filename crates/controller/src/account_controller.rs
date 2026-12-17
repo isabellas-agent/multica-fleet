@@ -68,7 +68,51 @@ async fn sync_copies(account: &Account, ctx: &Ctx, ns: &str) -> Result<(), Error
         Api::<api::PiSharedProvider>::namespaced(ctx.client.clone(), SYSTEM_NAMESPACE);
     let lp = ListParams::default();
     let (servers, pi_providers) = tokio::try_join!(server_api.list(&lp), provider_api.list(&lp))?;
-    let wanted = copies(account, &sources, &servers.items, &pi_providers.items);
+    // Resolve the API keys of shared providers that reference a Secret, so the per-task
+    // `shared_<name>` profiles carry them. A missing Secret/key leaves the variable unset (the
+    // provider's catalog still exists and the portal lists a CRD fallback).
+    let secret_api = Api::<Secret>::namespaced(ctx.client.clone(), SYSTEM_NAMESPACE);
+    let mut shared_keys = std::collections::BTreeMap::new();
+    for p in &pi_providers.items {
+        if !api::pi_shared_provider::allowed(&p.spec, &account.spec.owner.groups)
+            || api::pi_shared_provider::validate(&p.spec).is_err()
+        {
+            continue;
+        }
+        let Some(r) = &p.spec.api_key_secret_ref else {
+            continue;
+        };
+        if r.name.trim().is_empty() || r.key.trim().is_empty() {
+            continue;
+        }
+        let provider_name = p.metadata.name.clone().unwrap_or_default();
+        let secret = secret_api.get_opt(&r.name).await?;
+        let value = secret
+            .and_then(|s| s.data)
+            .and_then(|mut d| d.remove(&r.key))
+            .and_then(|v| String::from_utf8(v.0).ok())
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+        match value {
+            Some(v) => {
+                shared_keys.insert(provider_name, v);
+            }
+            None => warn!(
+                account = %name,
+                provider = %provider_name,
+                secret = %r.name,
+                key = %r.key,
+                "shared provider key Secret/key is missing or empty"
+            ),
+        }
+    }
+    let wanted = copies(
+        account,
+        &sources,
+        &servers.items,
+        &pi_providers.items,
+        &shared_keys,
+    );
     let target = Api::<Secret>::namespaced(ctx.client.clone(), ns);
     for s in &wanted {
         target
@@ -119,6 +163,15 @@ pub async fn run(ctx: Arc<Ctx>) {
         .reconcile_all_on(
             watcher(
                 Api::<api::PiSharedProvider>::namespaced(client.clone(), SYSTEM_NAMESPACE),
+                watcher::Config::default(),
+            )
+            .touched_objects()
+            .filter_map(|r| async move { r.ok().map(|_| ()) }),
+        )
+        // a rotated shared-provider API key Secret in fleet-system reaches running machines
+        .reconcile_all_on(
+            watcher(
+                Api::<Secret>::namespaced(client.clone(), SYSTEM_NAMESPACE),
                 watcher::Config::default(),
             )
             .touched_objects()

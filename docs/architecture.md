@@ -35,7 +35,7 @@ JavaScript — the CSP is `default-src 'self'`.
 | `Machine` (`fm`) | `fleet-<account>` | One machine: display name, machine profile, paused. Status: phase, node, image, active tasks, pending changes, runtimes, conditions. |
 | `MachineProfile` (`fmp`) | `fleet-system` only | What a machine runs: image, runtime class, Docker, CLIs, parallel tasks, resources, storage sizes, env, files, node selector, tolerations, egress, description. Declarative: admins apply them with kubectl/GitOps; profiles in other namespaces are ignored. The portal shows them read-only. |
 | `McpServer` | `fleet-system` only | An MCP server and the OIDC groups that may use it (empty = everyone). Declarative only; resolved into the agent profiles by the account controller. |
-| `PiSharedProvider` | `fleet-system` only | A Pi/Oh My Pi model provider (`baseUrl`, `api`, `apiKey`, `compat`, `models`) with the OIDC groups that may use it (empty = everyone). Declarative only; matching providers are merged into the generated Pi/OMP `models.json` by the account controller. |
+| `PiSharedProvider` | `fleet-system` only | A Pi/Oh My Pi model provider (`baseUrl`, `api`, `apiKey` or `apiKeySecretRef`, `compat`, `models`) with the OIDC groups that may use it (empty = everyone). Declarative only; the account controller merges matching providers into the generated Pi `models.json` and OMP `models.yml` and generates a `shared_<name>` env profile carrying a Secret-referenced key; the portal lists them (without keys) so users can pick a provider and model on the Agents page. |
 
 The controller adds the derived objects: `<machine>-home/-data/-docker` PVCs, a headless Service,
 a `<machine>-egress` NetworkPolicy, a `<machine>-fleet-agent` token Secret and the StatefulSet
@@ -113,10 +113,13 @@ override it (the old `sandbox:` field of `MachineProfile` is gone; it is ignored
 
 The machine image's `agent-sandbox` drops every variable whose name looks secret (`*TOKEN*`,
 `*SECRET*`, `*_KEY`, …) unless the variable is listed in `AGENT_SANDBOX_PASS_ENV`. The per-task
-shim `agent-env-profile` applies the agent's subscription and profiles (looked up by the task's
-`MULTICA_AGENT_ID` in the agents map `agents.map`, or an explicit `AGENT_ENV_PROFILE=a,b`) and adds their
-variable names to `AGENT_SANDBOX_PASS_ENV` for that task only, so tokens reach the CLI without a
-machine restart (cluster test R2 was the token-set variant of this).
+shim `agent-env-profile` applies the agent's shared provider, subscription and profiles (looked up
+by the task's `MULTICA_AGENT_ID` in the agents map `agents.map`, or an explicit `AGENT_ENV_PROFILE=a,b`)
+and adds their variable names to `AGENT_SANDBOX_PASS_ENV` for that task only, so tokens reach the CLI
+without a machine restart (cluster test R2 was the token-set variant of this). A selected shared
+provider contributes its generated `shared_<name>` profile (its Secret-referenced key as
+`FLEET_PI_<NAME>_KEY`); for Pi/OMP model discovery probes (no task), all allowed `shared_*` profiles
+and any `$VAR` key placeholders present in the pod env are passed so the CLI lists the shared models.
 
 ## Network
 

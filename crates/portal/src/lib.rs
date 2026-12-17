@@ -14,6 +14,7 @@ pub mod profiles;
 pub mod providers;
 pub mod secrets;
 pub mod session;
+pub mod shared_providers;
 pub mod skills;
 pub mod subscriptions;
 pub mod terminal;

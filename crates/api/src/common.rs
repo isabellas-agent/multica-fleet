@@ -29,10 +29,13 @@ pub const ENV_PROFILES_SECRET: &str = "env-profiles";
 /// task's `MULTICA_AGENT_ID` (set by the daemon) up there; not a `.json` key, so it is never
 /// read as a profile.
 pub const AGENTS_MAP_KEY: &str = "agents.map";
-/// Key in the env profiles Secret with the generated Pi/OMP `models.json` document
+/// Key in the env profiles Secret with the generated Pi `models.json` document
 /// (`{"providers": {...}}`), merged from the `PiSharedProvider`s the account's groups may use.
 /// Not a `.json` key, so it is never read as a profile.
 pub const PI_PROVIDERS_KEY: &str = "pi-providers";
+/// Key in the env profiles Secret with the generated OMP `models.yml` document. Same shape as
+/// [`PI_PROVIDERS_KEY`], but with OMP's API-key syntax (bare environment variable names).
+pub const OMP_PROVIDERS_KEY: &str = "omp-providers";
 
 /// Namespace of an account's machines.
 pub fn account_namespace(account: &str) -> String {
