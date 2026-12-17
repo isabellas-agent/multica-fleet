@@ -56,7 +56,7 @@ design and a few copied rootfs scripts is
 | **portal** (`crates/portal`) | Deployment in `fleet-system` | OIDC login, links a user to their Multica key, all UI (machines + kept volumes, machine profiles read-only, agent profiles, agents with a model picker and live activity, usage statistics, audit log, admin, terminal). Writes `Account`/`Machine` CRs and Secrets, never pods or profiles. |
 | **controller** (`crates/controller`) | Deployment in `fleet-system` | Reconciles `Account` (namespace, ServiceAccount, NetworkPolicies, quota, key Secret copy, kept-volume expiry) and `Machine` (PVCs, Service, egress policy, StatefulSet, token Secret, status, drain/update, deletion). Validates `MachineProfile`. |
 | **machine** (`images/machine`) | StatefulSet, 1 replica | Multica daemon with a user key in a Kata VM: CLIs, rootful or rootless Docker, Nix, Chrome/Playwright, `fleet-agent`. |
-| **fleet-agent** (`crates/fleet-agent`) | process inside the machine pod | Bearer-token HTTP on `:8443`: `GET /healthz`, `/v1/status` (daemon `/health`), `/v1/disk`, `POST /v1/drain`, `GET /v1/terminal` (WebSocket PTY), `PUT /v1/files`, `GET /v1/login-file` (a CLI login file for a subscription), `GET /v1/login-files` (shared login files' refresh/expiry status). |
+| **fleet-agent** (`crates/fleet-agent`) | process inside the machine pod | Bearer-token HTTP on `:8443`: `GET /healthz`, `/v1/status` (daemon `/health`), `/v1/disk`, `/v1/stats` (CPU/memory/processes/network history), `POST /v1/drain`, `GET /v1/terminal` (WebSocket PTY), `PUT /v1/files`, `GET /v1/login-file` (a CLI login file for a subscription), `GET /v1/login-files` (shared login files' refresh/expiry status). |
 
 API group `fleet.niki-on-github.github.io/v1alpha1`:
 

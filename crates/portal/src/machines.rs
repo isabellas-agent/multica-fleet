@@ -37,6 +37,7 @@ pub fn routes() -> Router<AppState> {
         .route("/machines/{name}/edit", get(edit_form).post(update))
         .route("/machines/{name}", get(detail))
         .route("/machines/{name}/running", get(running))
+        .route("/machines/{name}/stats", get(stats))
         .route(
             "/machines/{name}/files",
             post(upload).layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024)),
@@ -1182,6 +1183,60 @@ async fn running(
         })
         .collect();
     Ok(Html(RunningPartial { tasks, error }.render()?).into_response())
+}
+
+#[derive(Template)]
+#[template(path = "_machine_stats.html")]
+struct StatsPartial {
+    tiles: Vec<crate::machine_stats::Tile>,
+    window: String,
+    error: Option<String>,
+}
+
+/// Usage charts of the machine (reloaded by the page every few seconds, HOME-43).
+async fn stats(
+    State(st): State<AppState>,
+    User(user): User,
+    Path(name): Path<String>,
+) -> Result<Response, AppError> {
+    let a = match account(&st, &user).await? {
+        Ok(a) => a,
+        Err(r) => return Ok(r),
+    };
+    let m = get_machine(&st, &a, &name).await?.ok_or_else(not_found)?;
+    let (stats, error) = if !machine_online(&m) {
+        (None, Some("The machine is not running.".to_string()))
+    } else {
+        match st.0.agent_stats(&ns(&a), &name).await {
+            Ok(s) if s.history.is_empty() => {
+                (Some(s), Some("Collecting the first samples…".to_string()))
+            }
+            Ok(s) => (Some(s), None),
+            Err(e) if e.contains("404") => (
+                None,
+                Some(
+                    "Usage charts need a newer machine image; they appear after the next update."
+                        .into(),
+                ),
+            ),
+            Err(e) => (None, Some(e)),
+        }
+    };
+    let stats = stats.unwrap_or_default();
+    let window = if stats.history.is_empty() {
+        String::new()
+    } else {
+        crate::machine_stats::window(&stats)
+    };
+    Ok(Html(
+        StatsPartial {
+            tiles: crate::machine_stats::tiles(&stats),
+            window,
+            error,
+        }
+        .render()?,
+    )
+    .into_response())
 }
 
 async fn detail(

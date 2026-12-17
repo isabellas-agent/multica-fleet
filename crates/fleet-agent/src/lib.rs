@@ -9,6 +9,7 @@
 //! | `GET /v1/disk` | token | size/used/available of the machine's volumes |
 //! | `GET /v1/usage` | token | usage statistics of the agent CLIs (Claude Code, OpenCode Go) |
 //! | `GET /v1/tasks` | token | running agent CLI processes: task, issue, model, CPU, memory |
+//! | `GET /v1/stats` | token | CPU, memory, processes and network with a short history ([`stats`]) |
 //! | `GET /v1/terminal` | token | WebSocket terminal: shell or allowed login command ([`terminal`]) |
 //! | `PUT /v1/files?path=` | token | upload a file into the home volume ([`files`]) |
 //! | `GET /v1/login-file?cli=&sub=` | token | a CLI's login file (`auth.json` of codex/pi/omp) for a subscription |
@@ -19,6 +20,7 @@
 pub mod files;
 pub mod login_files;
 pub mod maintenance;
+pub mod stats;
 pub mod terminal;
 
 use std::collections::BTreeMap;
@@ -69,6 +71,8 @@ pub struct AgentState {
     pub workspaces_script: Option<PathBuf>,
     /// Directory to resolve `docker` / `nix-collect-garbage` in (tests); `None` = `PATH`.
     pub maintenance_programs: Option<PathBuf>,
+    /// Background sampler behind `GET /v1/stats`; `None` = empty answers (tests).
+    pub stats: Option<Arc<stats::Sampler>>,
 }
 
 impl AgentState {
@@ -98,6 +102,7 @@ impl AgentState {
                 "/usr/local/lib/multica-agent-runtime/webui/workspaces_cli.py".into(),
             ),
             maintenance_programs: None,
+            stats: None,
         }
     }
 }
@@ -109,6 +114,7 @@ pub fn router(state: Arc<AgentState>) -> Router {
         .route("/v1/disk", get(disk))
         .route("/v1/usage", get(usage))
         .route("/v1/tasks", get(tasks))
+        .route("/v1/stats", get(stats::stats))
         .route("/v1/terminal", get(terminal::terminal))
         .route(
             "/v1/files",

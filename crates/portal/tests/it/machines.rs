@@ -289,6 +289,22 @@ async fn machine_page_and_upload_use_the_derived_token() {
         ]})))
         .mount(&agent)
         .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/stats"))
+        .and(hdr("authorization", auth.as_str()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "interval_seconds": 5.0,
+            "latest": {"cpus": 4, "load": [1.0, 0.5, 0.25], "mem_total": 4294967296u64,
+                       "process_count": 12, "rx_total": 1048576, "tx_total": 0},
+            "history": [
+                {"t": 0.0, "cpu_percent": 10.0, "mem_used": 1073741824u64, "procs_cores": 0.5,
+                 "procs_rss": 1, "rx_rate": 0.0, "tx_rate": 0.0},
+                {"t": 60.0, "cpu_percent": 25.0, "mem_used": 2147483648u64, "procs_cores": 1.25,
+                 "procs_rss": 1073741824u64, "rx_rate": 2048.0, "tx_rate": 100.0}
+            ]
+        })))
+        .mount(&agent)
+        .await;
     Mock::given(method("PUT"))
         .and(path("/v1/files"))
         .and(query_param("path", ".codex/auth.json"))
@@ -327,6 +343,25 @@ async fn machine_page_and_upload_use_the_derived_token() {
         body.contains("memory 512.0 MiB") && body.contains("runs cargo, rustc"),
         "{body}"
     );
+    // usage charts (HOME-43): polled fragment with current values and sparklines
+    let (_, _, page) = call(a(), get("/machines/web", &s)).await;
+    assert!(page.contains(r#"hx-get="/machines/web/stats""#), "{page}");
+    let (st, _, body) = call(a(), get("/machines/web/stats", &s)).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    for want in [
+        "25%",
+        "4 CPUs · load 1.00 0.50 0.25",
+        "2.0 GiB",
+        "of 4.0 GiB",
+        "1.25 cores",
+        "12 processes · 1.0 GiB RSS",
+        "2.0 KiB/s",
+        "out 100 B/s · 1.0 MiB received",
+        "Last 1m, sampled every 5s",
+        r#"class="spark-line" d="M0.0,"#,
+    ] {
+        assert!(body.contains(want), "{want}: {body}");
+    }
 
     let boundary = "XyZ";
     let multipart = format!(
@@ -356,6 +391,12 @@ async fn machine_page_and_upload_use_the_derived_token() {
     )
     .await;
     assert!(body.contains("machine is not running"));
+    let (_, _, body) = call(
+        app_a(&k2.uri(), Some(agent.uri())),
+        get("/machines/web/stats", &s),
+    )
+    .await;
+    assert!(body.contains("The machine is not running."), "{body}");
 }
 
 fn decode(b64: &serde_json::Value) -> serde_json::Value {

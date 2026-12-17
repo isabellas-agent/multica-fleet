@@ -607,3 +607,15 @@ details.ws[open] .ws-title::before { transform: rotate(90deg); }
   details.ws > summary { grid-template-columns: minmax(0, 1fr) auto; }
   .ws-meta { grid-column: 1 / -1; grid-row: 2; white-space: normal; flex-wrap: wrap; }
 }
+
+/* ---------- HOME-43: machine usage charts */
+.usage-charts { margin-bottom: 1rem; }
+.chart-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 1rem; }
+.chart-tile { padding: 1rem 1.25rem .9rem; display: flex; flex-direction: column; min-width: 0; }
+.chart-label { font-size: .74rem; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.chart-value { font-size: 1.6rem; font-weight: 650; margin-top: .35rem; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.chart-sub { margin-top: .2rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sparkline { display: block; width: 100%; height: 3rem; margin-top: .75rem; overflow: visible; }
+.spark-line { fill: none; stroke: var(--accent); stroke-width: 1.75; stroke-linejoin: round; stroke-linecap: round; }
+.spark-area { fill: var(--accent); fill-opacity: .12; stroke: none; }
+.chart-note { margin: .5rem 0 0; }

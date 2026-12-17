@@ -1029,6 +1029,7 @@ dependencies = [
  "base64 0.22.1",
  "futures-util",
  "http-body-util",
+ "libc",
  "pty-process",
  "reqwest",
  "serde",

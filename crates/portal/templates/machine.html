@@ -32,6 +32,7 @@
 </nav>
 
 <div data-tab-panel="overview">
+<section class="usage-charts" aria-label="Usage" hx-get="/machines/{{ row.name }}/stats" hx-trigger="load, every 5s" hx-swap="innerHTML" data-poll><p class="loading"><span class="spinner" aria-hidden="true"></span> Loading usage…</p></section>
 <section class="card">
   <div class="card-header"><h2>Machine</h2></div>
   <div class="card-body">

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use fleet_agent::{AgentState, router, terminal};
+use fleet_agent::{AgentState, router, stats, terminal};
 use tracing_subscriber::EnvFilter;
 
 /// Environment: `FLEET_AGENT_TOKEN` or `FLEET_AGENT_TOKEN_FILE` (required),
@@ -11,7 +11,8 @@ use tracing_subscriber::EnvFilter;
 /// `FLEET_LOGIN_COMMANDS` (login allow-list, default none), `FLEET_SHELL_IDLE_TIMEOUT_SECONDS`
 /// (default 1800), `FLEET_AGENT_USAGE_SCRIPT` (default the image's `usage_cli.py`; empty =
 /// disabled), `FLEET_AGENT_USAGE_TIMEOUT_SECONDS` (default 25), `FLEET_AGENT_USAGE_CACHE_SECONDS`
-/// (default 60).
+/// (default 60), `FLEET_AGENT_STATS_SECONDS` (sample interval, default 5),
+/// `FLEET_AGENT_STATS_HISTORY` (kept samples, default 180; 0 = no sampling).
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
@@ -74,6 +75,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(script) = env("FLEET_AGENT_WORKSPACES_SCRIPT") {
         state.workspaces_script = Some(script.into());
+    }
+    let stats_secs: f64 = env("FLEET_AGENT_STATS_SECONDS")
+        .map(|v| v.parse())
+        .transpose()?
+        .unwrap_or(5.0);
+    let stats_history: usize = env("FLEET_AGENT_STATS_HISTORY")
+        .map(|v| v.parse())
+        .transpose()?
+        .unwrap_or(180);
+    if stats_history > 0 {
+        let sampler = Arc::new(stats::Sampler::new(
+            Duration::from_secs_f64(stats_secs.max(0.5)),
+            stats_history,
+        ));
+        sampler.clone().spawn();
+        state.stats = Some(sampler);
     }
     let state = Arc::new(state);
     let listener = tokio::net::TcpListener::bind(&listen).await?;

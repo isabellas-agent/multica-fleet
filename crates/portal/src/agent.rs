@@ -243,6 +243,15 @@ impl Portal {
             .await
     }
 
+    /// CPU, memory, processes and network with their recent history (`GET /v1/stats`).
+    pub async fn agent_stats(
+        &self,
+        namespace: &str,
+        machine: &str,
+    ) -> Result<crate::machine_stats::Stats, String> {
+        self.agent_get(namespace, machine, "/v1/stats").await
+    }
+
     pub async fn agent_disk(
         &self,
         namespace: &str,

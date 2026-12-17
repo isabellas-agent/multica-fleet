@@ -9,7 +9,7 @@ the browser never talks to Kubernetes, and no page needs inline JavaScript or st
 | Page | Path | Who | What |
 |---|---|---|---|
 | Machines | `/` | user | list with live phase (SSE), create/edit (one name field — also the runtime name in Multica — + machine profile), pause/resume, delete, kept volumes |
-| Machine detail | `/machines/{name}` | user | header with actions, then tabs: Overview (key-value summary + "Running now"), Workspaces (workspace/task data on the machine with sizes and deletion; scanned when the tab is first opened), Storage & files (disk meters, Docker prune / Nix GC, file upload); forms return to the tab they were sent from; "Open shell" is a button in the header next to Edit/Pause/Delete (only if shells are enabled for the user; CLI logins are on Subscriptions) |
+| Machine detail | `/machines/{name}` | user | header with actions, then tabs: Overview (usage charts — CPU, memory, processes, network in — polled every 5 s, key-value summary + "Running now"), Workspaces (workspace/task data on the machine with sizes and deletion; scanned when the tab is first opened), Storage & files (disk meters, Docker prune / Nix GC, file upload); forms return to the tab they were sent from; "Open shell" is a button in the header next to Edit/Pause/Delete (only if shells are enabled for the user; CLI logins are on Subscriptions) |
 | Terminal | `/machines/{name}/terminal` | user (shell: per account/admin setting; login: allow-list, opened from Subscriptions) | xterm.js over a WebSocket proxied to `fleet-agent` |
 | Agents | `/agents` | user | list of agents with what each is doing right now; create/edit in a dialog (machine, then the CLI of that machine — both only at creation —, subscription of that CLI or a shared Pi/Oh My Pi provider, model, agent profiles with live collision check); the agent's Multica description is generated and points back to its page here; activity dialog (current task + its latest steps) |
 | Usage | `/usage` | user | each subscription's plan limits once (asked by the portal itself, no machine needed), then per machine its own logins and token usage (see below); loaded with a spinner |
@@ -193,6 +193,22 @@ It shows what the daemon reports to Multica (structured messages), not the CLI's
 is 1–2 s and a long tool call shows up when it finishes. `GET /agents/{id}/activity` (the old 5 s
 snapshot) remains. The machine page shows the machine's active tasks from `fleet-agent`'s
 `GET /v1/tasks` (`tasks_cli.py` in the image, cached 4 s).
+
+### Machine usage charts (HOME-43)
+
+The Overview tab starts with four tiles — CPU (busy %, CPUs, load), memory (used of total),
+processes (cores and RSS of every process in the pod) and network in (rate, outgoing rate, total
+received) — each with a sparkline of the recent history. `GET /machines/{name}/stats` renders them
+(`machine_stats.rs`, inline SVG, no chart library) and the page polls it every 5 s.
+
+The numbers come from `fleet-agent`'s `GET /v1/stats` (`crates/fleet-agent/src/stats.rs`): a
+background task reads `/proc` every `FLEET_AGENT_STATS_SECONDS` (5) and keeps
+`FLEET_AGENT_STATS_HISTORY` points (180 = 15 min; 0 disables sampling) in memory — the same
+counters as the web UI sampler of `multica-agent-runtime` (`webui/system_stats.py`), in Rust so
+nothing extra runs on the machine. Inside a Kata VM, `/proc/stat` and `/proc/meminfo` describe the
+machine's VM. The history is not persisted: after a pod restart the charts start empty and fill
+up; a machine with an older image answers 404 and the page says the charts arrive with the next
+update.
 
 ## Model picker for agents
 
