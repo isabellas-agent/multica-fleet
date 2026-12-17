@@ -37,6 +37,10 @@ pub struct Config {
     pub portal_session_ttl: Duration,
     /// Directory for the audit log (daily JSONL files); unset = log output only.
     pub portal_audit_dir: Option<String>,
+    /// Maximum size of one audit JSONL segment before rotating within a day.
+    pub portal_audit_max_file_size: u64,
+    /// Maximum total size of all audit JSONL files; oldest files are pruned first (`0` = no cap).
+    pub portal_audit_max_total_size: u64,
     /// Directory with the users' skill sets (`<dir>/<account>/<set>/<skill>.md`); a mounted volume.
     pub portal_skills_dir: String,
     /// Endpoints the portal asks for subscription plan limits (`off` disables one).
@@ -171,6 +175,19 @@ impl Config {
             portal_session_key_file: r.opt("FLEET_PORTAL_SESSION_KEY_FILE"),
             portal_session_ttl: r.duration("FLEET_PORTAL_SESSION_TTL", "8h")?,
             portal_audit_dir: r.opt("FLEET_PORTAL_AUDIT_DIR"),
+            portal_audit_max_file_size: {
+                let var = "FLEET_PORTAL_AUDIT_MAX_FILE_SIZE";
+                let n = r.bytes(var, "64Mi")?;
+                if n == 0 {
+                    return Err(ConfigError::Invalid {
+                        var,
+                        value: "0".into(),
+                        expected: "a positive size like 64Mi",
+                    });
+                }
+                n
+            },
+            portal_audit_max_total_size: r.bytes("FLEET_PORTAL_AUDIT_MAX_TOTAL_SIZE", "512Mi")?,
             portal_skills_dir: r.string("FLEET_PORTAL_SKILLS_DIR", "/var/lib/multica-fleet/skills"),
             portal_claude_limits_url: r.string(
                 "FLEET_PORTAL_CLAUDE_LIMITS_URL",
@@ -315,6 +332,19 @@ impl Reader<'_> {
             }),
         }
     }
+    fn bytes(&self, var: &'static str, default: &str) -> Result<u64, ConfigError> {
+        let v = self.string(var, default);
+        let n = if v.trim() == "0" {
+            Some(0.0)
+        } else {
+            parse_quantity(&v)
+        };
+        n.map(|n| n.round() as u64).ok_or(ConfigError::Invalid {
+            var,
+            value: v,
+            expected: "a size like 64Mi, 512Mi, 1Gi (0 disables the cap where allowed)",
+        })
+    }
 }
 
 /// Value of a Kubernetes quantity in base units (cores, bytes): `2`, `500m`, `16Gi`, `1.5T`.
@@ -422,6 +452,8 @@ mod tests {
         assert!(c.portal_require_email_match);
         assert_eq!(c.portal_listen, "0.0.0.0:8080");
         assert_eq!(c.portal_session_ttl, Duration::from_secs(8 * 3600));
+        assert_eq!(c.portal_audit_max_file_size, 64 * 1024 * 1024);
+        assert_eq!(c.portal_audit_max_total_size, 512 * 1024 * 1024);
         assert_eq!(c.machine_runtime_class, "kata-qemu");
         assert_eq!(c.machine_kata_runtime_classes, ["kata-qemu"]);
         assert_eq!(c.default_max_machines_per_user, 3);
@@ -481,12 +513,17 @@ mod tests {
             ("FLEET_SHELL_USERS", "TRUE"),
             ("FLEET_STORAGE_RECLAIM_POLICY", "Delete"),
             ("FLEET_STORAGE_CLASS", "  "),
+            ("FLEET_PORTAL_AUDIT_MAX_FILE_SIZE", "32Mi"),
+            ("FLEET_PORTAL_AUDIT_MAX_TOTAL_SIZE", "0"),
         ])
         .unwrap();
         assert_eq!(c.machine_image, "img:2");
         assert!(c.shell_users);
         assert_eq!(c.storage_reclaim_policy, ReclaimPolicy::Delete);
         assert_eq!(c.storage_class, None);
+        assert_eq!(c.portal_audit_max_file_size, 32 * 1024 * 1024);
+        assert_eq!(c.portal_audit_max_total_size, 0);
+        assert!(cfg(&[("FLEET_PORTAL_AUDIT_MAX_FILE_SIZE", "0")]).is_err());
         assert!(matches!(
             cfg(&[("FLEET_MACHINE_UPDATE_WAIT", "6 hours")]),
             Err(ConfigError::Invalid {

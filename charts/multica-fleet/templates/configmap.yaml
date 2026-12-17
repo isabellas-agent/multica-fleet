@@ -18,6 +18,8 @@ data:
     "FLEET_PORTAL_OPENCODE_GO_URL" $v.portal.opencodeGoUrl
     "FLEET_PORTAL_CLAUDE_PROBE_URL" $v.portal.claudeProbeUrl
     "FLEET_PORTAL_CLAUDE_PROBE_MODEL" $v.portal.claudeProbeModel
+    "FLEET_PORTAL_AUDIT_MAX_FILE_SIZE" $v.portal.auditLog.maxFileSize
+    "FLEET_PORTAL_AUDIT_MAX_TOTAL_SIZE" $v.portal.auditLog.maxTotalSize
     "FLEET_MACHINE_IMAGE" $v.machine.image
     "FLEET_MACHINE_RUNTIME_CLASS" $v.machine.runtimeClass
     "FLEET_MACHINE_KATA_RUNTIME_CLASSES" (include "fleet.join" $v.machine.kataRuntimeClasses)

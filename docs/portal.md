@@ -310,8 +310,13 @@ hanging:
 
 Every security-relevant action is an `audit::Event` (time, actor identity, email, action, target,
 detail). Events go to the log (target `audit`) and, if `FLEET_PORTAL_AUDIT_DIR` is set (chart
-`portal.auditLog`), to daily JSONL files `audit-YYYY-MM-DD.jsonl` on a PVC. Files older than
-`FLEET_RETENTION_AUDIT_LOG` (default `90d`) are pruned when the day changes.
+`portal.auditLog`), to JSONL files on a PVC. A day starts in `audit-YYYY-MM-DD.jsonl` and rotates
+to `audit-YYYY-MM-DD.1.jsonl`, `.2`, … when the active segment would exceed
+`FLEET_PORTAL_AUDIT_MAX_FILE_SIZE` (default `64Mi`, chart `portal.auditLog.maxFileSize`). The
+`/audit` page reads all segments newest first. Files older than `FLEET_RETENTION_AUDIT_LOG`
+(default `90d`) are pruned when the day changes or a segment rotates; if the directory exceeds
+`FLEET_PORTAL_AUDIT_MAX_TOTAL_SIZE` (default `512Mi`, chart `portal.auditLog.maxTotalSize`, `0` =
+no cap) the oldest files are deleted first, never the active segment.
 
 Actions: `login`, `account.create`, `account.key.replace`, `machine.create/update/pause/resume/delete/upload`,
 `volume.delete`, `terminal.open/close`, `agent-profile.save/delete`, `subscription.save/delete`, `agent.create/update`, `admin.account`, `admin.machine.pause/resume/delete`, `admin.prefetch.start/stop` (detail = the image, empty = all).
