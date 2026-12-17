@@ -261,6 +261,7 @@ ENV HOME=/home/agent \
     MULTICA_DAEMON_AUTO_UPDATE=false \
     MULTICA_WORKSPACES_ROOT=/data/workspaces \
     MULTICA_AGENT_TEMP_BASE=/data/tmp \
+    SCCACHE_DIR=/data/cache/sccache \
     EDITOR=vim \
     VISUAL=vim \
     TINI_SUBREAPER=1 \

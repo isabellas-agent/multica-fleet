@@ -9,7 +9,8 @@
 # Inside: the image (/usr /etc /opt /var ro, /nix rw), the task's own directory, $TMPDIR, the
 # per-agent home /data/agent-homes/<MULTICA_AGENT_ID> (= HOME, same path inside and outside, so
 # Docker bind mounts of $HOME work), the session stores and logins of this CLI at the paths the daemon
-# uses, the repo cache of the Multica workspace and the Docker socket. Not inside: the daemon and other
+# uses, the repo cache of the Multica workspace, the machine-wide build cache (/data/cache, e.g.
+# SCCACHE_DIR: shared by all agents of the machine like /nix) and the Docker socket. Not inside: the daemon and other
 # processes, the runner home (/home/agent), other tasks' directories, secret-looking variables.
 #
 #   AGENT_SANDBOX_PASS_ENV   comma/space separated variables passed although they look secret
@@ -17,6 +18,7 @@
 #   AGENT_SANDBOX_DOCKER     0: no Docker socket in the sandbox (default 1)
 #   AGENT_SANDBOX_HOMES      parent of the per-agent homes (default /data/agent-homes)
 #   AGENT_SANDBOX_ROOTS      allowed roots for task paths (default /data)
+#   AGENT_SANDBOX_CACHE      machine-wide build cache bound rw into tasks (default /data/cache, empty: none)
 #   AGENT_SANDBOX_DEBUG      1: print the bwrap call (no values) to stderr
 set -euo pipefail
 
@@ -152,6 +154,10 @@ if [ "$task_mode" = 1 ]; then
     fi
   ) 9>"$home.lock" >/dev/null 2>&1 || warn "per-agent home setup incomplete ($home)"
   bind rw "$home"
+  # compile caches (SCCACHE_DIR) shared by every agent of the machine: parallel checkouts of one
+  # project compile their dependencies once
+  cache_dir=${AGENT_SANDBOX_CACHE-/data/cache}
+  [ -z "$cache_dir" ] || bind_task_path "$cache_dir"
 fi
 
 # Claude: CLAUDE_CONFIG_DIR stays /home/agent/.claude (the path the daemon resolves), backed by the

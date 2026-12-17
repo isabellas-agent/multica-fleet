@@ -165,7 +165,8 @@ where:
 
 - Machine `home` volume: the daemon's identity and logins, agent homes and the repo cache.
   Losing it means new runtimes and fresh logins for the CLIs.
-- Machine `data` volume: task workspaces and agent data.
+- Machine `data` volume: task workspaces and agent data, the build cache `/data/cache` (sccache,
+  shared cargo home; safe to delete).
 - Multica keeps tasks, agents and conversations itself; the runtimes are re-registered by the
   daemon on start.
 - Audit log PVC (`portal.auditLog`): the audit trail; snapshot it with whatever the cluster uses.

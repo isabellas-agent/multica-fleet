@@ -58,6 +58,10 @@ fi
 S '[ "$PLAIN_VAR" = plain ] && [ "$MULTICA_TOKEN" = mat_task ]' || fail "task variables not passed"
 S '[ "$HOME" = /data/agent-homes/agent1 ] && [ -f "$HOME/.bashrc" ]' || fail "per-agent home not set up"
 S '[ "$(cat marker)" = own ] && [ -s ../settings.json ] && touch "$TMPDIR/x" ../config/y' || fail "task paths"
+# the machine-wide build cache is shared by all agents (sccache)
+S 'mkdir -p "$SCCACHE_DIR" && echo agent1 > "$SCCACHE_DIR/shared"' || fail "build cache not writable"
+(cd "$root/workdir" && env "${task_env[@]}" MULTICA_AGENT_ID=agent2 agent-sandbox bash -c \
+  '[ "$(cat "$SCCACHE_DIR/shared")" = agent1 ]') || fail "build cache not shared between agents"
 S 'echo persisted >> "$HOME/.bashrc"'
 grep -q persisted /data/agent-homes/agent1/.bashrc || fail "home write did not persist"
 grep -q persisted "$HOME/.bashrc" && fail "home write reached the runner home"
