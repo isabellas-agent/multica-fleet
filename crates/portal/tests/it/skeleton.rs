@@ -11,7 +11,7 @@ use portal::session::{self, CookieConfig, Session};
 use portal::{Portal, providers, router};
 use tower::ServiceExt;
 
-mod common;
+use crate::common;
 
 const PROVIDERS: &str = "providers:
   - {id: kanidm, displayName: Kanidm, issuer: 'https://id.example/oauth2/openid/fleet', clientID: fleet, clientSecretRef: {name: s, key: k}}

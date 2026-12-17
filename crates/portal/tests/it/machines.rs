@@ -12,7 +12,7 @@ use portal::{Portal, providers, router};
 use serde_json::json;
 use tower::ServiceExt;
 
-mod common;
+use crate::common;
 
 const ISSUER: &str = "https://id.example/oauth2/openid/fleet";
 

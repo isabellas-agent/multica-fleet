@@ -15,7 +15,7 @@ use tower::ServiceExt;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-mod common;
+use crate::common;
 
 const ISSUER: &str = "https://id.example/oauth2/openid/fleet";
 

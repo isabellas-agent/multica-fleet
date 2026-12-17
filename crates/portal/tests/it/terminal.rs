@@ -15,7 +15,7 @@ use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
-mod common;
+use crate::common;
 
 const ISSUER: &str = "https://id.example/oauth2/openid/fleet";
 const ORIGIN: &str = "http://portal.test";

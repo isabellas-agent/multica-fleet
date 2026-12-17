@@ -23,3 +23,11 @@ serde_yaml = "0.9.34"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
 tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread"] }
 wiremock = "0.6.5"
+
+# Faster local builds (HOME-39): line numbers in backtraces for our crates, no debug info for
+# dependencies. Full debug info made every test binary hundreds of MB to write and link.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

@@ -9,6 +9,7 @@ use portal::session::{self, CookieConfig};
 use portal::{Portal, providers, router};
 use tower::ServiceExt;
 
+#[path = "it/common/mod.rs"]
 mod common;
 
 #[tokio::test]
