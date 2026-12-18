@@ -184,7 +184,7 @@ WORKDIR /
 # renovate: datasource=npm depName=@playwright/test
 ARG PLAYWRIGHT_VERSION=1.66.0
 # renovate: datasource=npm depName=@playwright/mcp
-ARG PLAYWRIGHT_MCP_VERSION=0.0.87
+ARG PLAYWRIGHT_MCP_VERSION=0.0.88
 # renovate: datasource=npm depName=chrome-devtools-mcp
 ARG CHROME_DEVTOOLS_MCP_VERSION=1.16.0
 # renovate: datasource=npm depName=pnpm
