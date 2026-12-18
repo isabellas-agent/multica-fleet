@@ -12,7 +12,7 @@
         default = pkgs.mkShell {
           packages = with pkgs; [
             cargo rustc rustfmt clippy rust-analyzer gcc pkg-config
-            kubectl kubernetes-helm kind typst shellcheck
+            kubectl kubernetes-helm kind shellcheck
             nodejs esbuild python3 jq sccache
           ];
           # Faster builds when several agents work on this repository on one machine (HOME-39,

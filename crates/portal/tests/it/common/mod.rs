@@ -146,28 +146,6 @@ pub async fn kube_with(items: Vec<Value>, machines: Vec<Value>) -> MockServer {
         })))
         .mount(&s)
         .await;
-    // one token set "github" of account alice-1; single Secret reads: not found
-    Mock::given(method("GET"))
-        .and(path("/api/v1/namespaces/fleet-system/secrets"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "apiVersion": "v1", "kind": "SecretList", "metadata": {},
-            "items": [{"apiVersion": "v1", "kind": "Secret",
-                       "metadata": {"name": "tok-alice-1-github", "namespace": "fleet-system"},
-                       "data": {"GH_TOKEN": "dA=="}}]
-        })))
-        .mount(&s)
-        .await;
-    Mock::given(method("GET"))
-        .and(path(
-            "/api/v1/namespaces/fleet-system/secrets/tok-alice-1-github",
-        ))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "apiVersion": "v1", "kind": "Secret",
-            "metadata": {"name": "tok-alice-1-github", "namespace": "fleet-system"},
-            "data": {"GH_TOKEN": "dA=="}
-        })))
-        .mount(&s)
-        .await;
     // MCP servers: "docs" for everyone, "gitea" for group "dev"
     Mock::given(method("GET"))
         .and(path(format!("{NS_API}/fleet-system/mcpservers")))

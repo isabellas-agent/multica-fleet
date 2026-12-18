@@ -1,4 +1,4 @@
-//! OIDC providers file (`FLEET_PORTAL_OIDC_PROVIDERS_FILE`, plan main.typ L475–500).
+//! OIDC providers file (`FLEET_PORTAL_OIDC_PROVIDERS_FILE`).
 
 use std::collections::HashSet;
 use std::fmt;

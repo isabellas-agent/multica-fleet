@@ -1,4 +1,4 @@
-//! Admin page (plan main.typ L433, L516–526): every account (limits, shell on/off), every machine
+//! Admin page: every account (limits, shell on/off), every machine
 //! (status, pause, resume, delete), audit log. Admins get no shells or logins in other users'
 //! machines: the terminal only ever opens machines of the admin's own account.
 

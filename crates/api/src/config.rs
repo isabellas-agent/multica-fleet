@@ -1,4 +1,4 @@
-//! Installation config from `FLEET_*` environment variables (plan: Configuration, main.typ L692–736).
+//! Installation config from `FLEET_*` environment variables tested by the chart and controller.
 //! Unset variables use the plan's defaults; only `FLEET_MULTICA_SERVER_URL` is required.
 
 use std::collections::{BTreeMap, HashMap};

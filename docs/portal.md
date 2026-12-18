@@ -65,12 +65,11 @@ the keys are omitted when unused), copied unchanged by the controller and mounte
 profiles. Nothing is written into the agent's custom env. Per task, the machine-side shim looks up the
 task's `MULTICA_AGENT_ID` (set by the Multica daemon for every task) in the map and applies
 `shared_<provider>`, then `sub_<subscription>`, then the profiles, in order; an explicit
-`AGENT_ENV_PROFILE=a,b` in an agent's env still wins (and the portal removes one left over from the
-old scheme when the agent is saved). The agents page therefore needs no per-agent
-env request. The machine reads the mounted Secret, so a change reaches running machines within about
-a minute without a restart. The portal the portal refuses to save an
-agent whose profiles set one variable to different values. The dialog checks this live in the
-browser from per-variable fingerprints (HMAC of name+value with a per-session key — values never
+`AGENT_ENV_PROFILE=a,b` in an agent's custom env still wins (and the portal removes one left over
+when the agent is saved). The agents page therefore needs no per-agent env request. The machine
+reads the mounted Secret, so a change reaches running machines within about a minute without a
+restart. The portal refuses to save an agent whose profiles set one variable to different values.
+The dialog checks this live in the browser from per-variable fingerprints (HMAC of name+value with a per-session key — values never
 reach the browser) and the server checks again on save.
 
 Variables are ordinary environment variables: the edit dialog shows their values. The editor has two
@@ -108,9 +107,8 @@ esbuild); the Skills page alone allows inline styles in its CSP because CodeMirr
 Skills can also be uploaded from the Skills page: a markdown file becomes a skill named after its file (or front matter `name:`), a folder becomes all its `.md` files (`<dir>/SKILL.md` becomes `<dir>`). A ZIP file is unpacked the same way (its `.md` entries; STORED or DEFLATE, 256 KiB per skill, 8 MiB unpacked per upload) and can be uploaded into an existing set or, with "New set from ZIP", creates a set named after the ZIP's single top-level folder (or the file name). Limits are the same as in the editor (256 KiB per skill, 200 skills per set, 8 MiB per upload). Each skill set can be downloaded as a ZIP file (`/skills/sets/{set}/download`, button in the set row): stored uncompressed, entries `<set>/<skill>.md`.
 
 Skill sets (personal or shared) are picked on **agent profiles** (`skillsets` in the profile entry,
-edited in the profile dialog), not on the agent itself. An agent gets the union of the sets of its profiles (plus
-any legacy `skillsets` left in its agents map entry), deduplicated so two profiles naming the same
-set install its skills only once. On the machine, `agent-env-profile` (`fleet-agent env-profile`) copies them at task start
+edited in the profile dialog), not on the agent itself. An agent gets the union of the sets of its
+profiles, deduplicated so two profiles naming the same set install its skills only once. On the machine, `agent-env-profile` (`fleet-agent env-profile`) copies them at task start
 from `$AGENT_SKILLS_DIR` (default `/etc/multica-agent-runtime/skills`, same layout without the
 account level; mount the account's directory there) into the CLI's project skills directory in the
 task's workdir as `<set>-<skill>/SKILL.md`: claude `.claude/skills`, codex `.agents/skills`,
@@ -141,7 +139,7 @@ JSON object and is stored compact. Editing keeps the stored credential when the 
 values are never shown again. Older subscriptions with other variables keep them until a new
 credential is saved.
 
-**One shared login file per subscription on its machine (HOME-25).** A login-file subscription is
+**One shared login file per subscription on its machine.** A login-file subscription is
 tied to one machine (`machine` in its stored entry; filled from the machine it was taken from or
 picked when pasted). The machine creates
 `/data/fleet-subscriptions/<name>/auth.json` from the portal's copy only if it is missing; after
@@ -193,9 +191,9 @@ agents that picked the provider; Pi/OMP model discovery probes get all allowed s
 so the models are listed even before an agent is saved. The server refuses shared providers for
 other CLIs, providers outside the user's groups, missing models and mismatched model ids.
 
-The page no longer has a separate "Log in with a CLI" card; login terminals are opened from the
-machine dropdown in the subscription credential block. The route `/subscriptions/login?machine=&login=`
-still opens the CLI's login command on a running machine (`claude` runs `claude setup-token`).
+Login terminals are opened from the machine dropdown in the subscription credential block. The route
+`/subscriptions/login?machine=&login=` opens the CLI's login command on a running machine
+(`claude` runs `claude setup-token`).
 
 ## Agent activity
 
@@ -210,12 +208,12 @@ newer than the last `seq` (`step` events; `head` on state change; `reset` when a
 and has a "Follow" toggle; the stream closes with the dialog. Nothing can be written through it.
 
 It shows what the daemon reports to Multica (structured messages), not the CLI's raw stdout; latency
-is 1–2 s and a long tool call shows up when it finishes. `GET /agents/{id}/activity` (the old 5 s
-snapshot) remains. The machine page shows the machine's active tasks from `fleet-agent`'s
+is 1–2 s and a long tool call shows up when it finishes. `GET /agents/{id}/activity` remains the
+non-streaming snapshot used for dialogs. The machine page shows active tasks from `fleet-agent`'s
 `GET /v1/tasks` (`crates/fleet-agent/src/tasks.rs`, from the newest sample of the stats sampler
 below: no extra `/proc` pass per request).
 
-### Machine usage charts (HOME-43)
+### Machine usage charts
 
 The Overview tab starts with four tiles — CPU (busy %, CPUs, load), memory (used of total),
 processes (cores and RSS of every process in the pod) and network in (rate, outgoing rate, total
@@ -225,8 +223,7 @@ received) — each with a sparkline of the recent history. `GET /machines/{name}
 The numbers come from `fleet-agent`'s `GET /v1/stats` (`crates/fleet-agent/src/stats.rs`): a
 background task reads `/proc` every `FLEET_AGENT_STATS_SECONDS` (5) and keeps
 `FLEET_AGENT_STATS_HISTORY` points (180 = 15 min; 0 disables sampling) in memory — the same
-counters as the web UI sampler of `multica-agent-runtime`, in Rust so nothing extra runs on the
-machine. Inside a Kata VM, `/proc/stat` and `/proc/meminfo` describe the
+counters collected by `fleet-agent` in Rust so nothing extra runs on the machine. Inside a Kata VM, `/proc/stat` and `/proc/meminfo` describe the
 machine's VM. The history is not persisted: after a pod restart the charts start empty and fill
 up; a machine with an older image answers 404 and the page says the charts arrive with the next
 update.
@@ -263,13 +260,12 @@ then runtimes and agents, then each agent's env and latest task.
 
 ## Usage page
 
-The Usage page shows only how much of each plan's limit windows is used and when they reset
-(HOME-51): Claude **5 hours** and **week**, OpenCode Go **5 hours**, **week** and **month**, each as
-a meter with the used percent and "resets in … (time)". Claude's per-model weekly windows and the
-harnesses' token statistics (5-hour blocks, today/7/30 days, models, tokens per day) are not shown
-or collected any more.
+The Usage page shows how much of each plan's limit windows is used and when it resets: Claude
+**5 hours** and **week**, OpenCode Go **5 hours**, **week** and **month**, each as a meter with the
+used percent and "resets in … (time)". Per-model weekly windows and token statistics are not
+collected or shown.
 
-- **Subscriptions first, independent of machines** (HOME-25): a subscription's plan limits depend
+- **Subscriptions first, independent of machines**: a subscription's plan limits depend
   only on its credential, so the portal asks the providers itself with the stored credential
   (`crates/portal/src/limits.rs`, cached 5 min per credential, last good answer kept when a request
   fails): Claude's OAuth usage endpoint for `CLAUDE_CODE_OAUTH_TOKEN` (and a Pi/Oh My Pi login
@@ -288,7 +284,7 @@ or collected any more.
   machine without own logins is not listed at all. A machine that does not answer shows "Machine not
   available."; a paused one says so. Credentials never leave the machine (only a hash id and a Go
   key's last four characters).
-- **Claude fallback: rate-limit headers** (HOME-38): Anthropic's OAuth usage endpoint answers 429
+- **Claude fallback: rate-limit headers**: Anthropic's OAuth usage endpoint answers 429
   for long stretches and 403 for `claude setup-token` tokens, which left "Plan limits" empty. Then
   the portal sends one 1-token Messages API request (`FLEET_PORTAL_CLAUDE_PROBE_MODEL`, Haiku by
   default, with Claude Code's identity line, which subscription tokens need) and reads the
@@ -340,8 +336,8 @@ The audit log has its own page (`/audit`, admins) with filters for action and ac
 ## Workspaces and free space (machine page, tabs "Workspaces" and "Storage & files")
 
 - **Workspaces**: `fleet-agent` lists the Multica workspace data on the machine (`GET /v1/workspaces`,
-  `crates/fleet-agent/src/workspaces.rs`, a Rust port of the web UI's `workspace_store` with the same
-  rules: size, last activity, in-use detection by processes, `/proc/locks` and recent changes)
+  `crates/fleet-agent/src/workspaces.rs`: size, last activity, in-use detection by processes,
+  `/proc/locks` and recent changes)
   and the portal shows every workspace with its task directories. Idle directories can be deleted
   one by one (task or whole workspace) or in bulk ("unused for N days"); in-use and protected
   ones (`WEBUI_PROTECT_WORKSPACES`) are refused by `fleet-agent` itself, after a fresh scan of the

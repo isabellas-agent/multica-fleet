@@ -1,4 +1,4 @@
-//! Terminal (plan main.typ L440–450): xterm.js in the browser, WebSocket proxied to the machine's
+//! Terminal: xterm.js in the browser, WebSocket proxied to the machine's
 //! fleet-agent, which runs a shell or an allowed login command as `agent` in a PTY.
 //!
 //! Who may open what is decided here (fleet-agent trusts its token holder):

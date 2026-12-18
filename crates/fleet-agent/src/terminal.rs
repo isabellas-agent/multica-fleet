@@ -1,4 +1,4 @@
-//! Terminal into the machine (plan: Terminal L439–450): a PTY bridged to a WebSocket.
+//! Terminal into the machine: a PTY bridged to a WebSocket.
 //!
 //! `GET /v1/terminal?mode=shell|login&login=<name>&cols=&rows=` (WebSocket upgrade, token auth).
 //! Binary frames carry terminal bytes both ways; text frames from the client are control messages

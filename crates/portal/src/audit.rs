@@ -1,4 +1,4 @@
-//! Audit log (plan main.typ L450, L604): portal and terminal events.
+//! Audit log: portal and terminal events.
 //!
 //! Every event is logged (target `audit`) and, when `FLEET_PORTAL_AUDIT_DIR` is set, appended to a
 //! daily JSONL file `audit-YYYY-MM-DD.jsonl` there. A day is split into `audit-YYYY-MM-DD.N.jsonl`

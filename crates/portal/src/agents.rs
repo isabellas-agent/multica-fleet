@@ -1,4 +1,4 @@
-//! Agents page (plan main.typ L380–383, L430–431, L840–849): the agents on the user's machines,
+//! Agents page: the agents on the user's machines,
 //! straight through the Multica API with the user's key; nothing is stored in Kubernetes.
 //!
 //! - The page is a list; creating and editing happen in dialogs.
@@ -1438,7 +1438,7 @@ async fn update(
         .map_err(|e| AppError(StatusCode::BAD_REQUEST, e))?;
     crate::secrets::save_profiles(&st, &acc, &stored).await?;
     drop(guard);
-    // an AGENT_ENV_PROFILE of the old scheme would win over the map on the machine
+    // an explicit AGENT_ENV_PROFILE would win over the map on the machine
     let mut env = c
         .agent_env(&f.ws, &id)
         .await

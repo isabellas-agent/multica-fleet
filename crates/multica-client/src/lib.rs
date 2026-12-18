@@ -1,5 +1,5 @@
 //! The few Multica REST calls multica-fleet makes with a user's personal access key
-//! (plan appendix "Multica interfaces used", main.typ L840–849; shapes from Multica v0.15.0
+//! (shapes from Multica v0.15.0
 //! `server/internal/handler`). Workspace-scoped calls send `X-Workspace-ID`.
 
 use std::collections::BTreeMap;

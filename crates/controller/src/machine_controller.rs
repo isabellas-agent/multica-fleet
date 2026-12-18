@@ -1,4 +1,4 @@
-//! Reconcile loop of `Machine` (plan: Updates and restarts L393–408, Pausing L410–416).
+//! Reconcile loop of `Machine`: updates/restarts and pausing.
 //!
 //! Each round gathers an [`Observed`] (StatefulSet, pod, fleet-agent `/v1/status`, updates running
 //! elsewhere), asks [`decide`] what to do, drains through fleet-agent, applies the StatefulSet and
@@ -830,7 +830,7 @@ pub async fn sweep_volumes(account: &Account, ctx: &Ctx, ns: &str) -> Result<(),
     Ok(())
 }
 
-/// Next step of deleting a machine (plan: Pausing and deleting L410–416).
+/// Next step of deleting a machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CleanupStep {
     /// Drain the daemon if tasks run, then delete the StatefulSet (grace period lets tasks finish).

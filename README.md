@@ -28,12 +28,15 @@ runtimes, this project is expected to shrink or be retired in favour of it.
 Per-user [Multica](https://github.com/multica-ai/multica) machines on Kubernetes.
 
 One Multica *machine* is one permanently running pod: the stock `multica daemon` with the agent CLIs
-(Claude Code, Codex, OpenCode 2, Pi, Oh My Pi), a rootful Docker engine and Nix inside a Kata VM, plus
-`fleet-agent` for terminal, health and disk. Users get their own machines and manage them in a web
-portal (OIDC login, their own Multica key): create/edit/pause/delete, subscriptions (CLI logins), agent profiles (variables, tokens/API keys,
-MCP servers), agents with live activity, terminal. Machine profiles (image, VM, Docker, CLIs, parallel tasks,
-resources, placement) and MCP servers are declarative Kubernetes resources maintained by the admins. multica-fleet never speaks the daemon protocol — it manages pods, volumes,
-logins and settings.
+(Claude Code, Codex, OpenCode 2, Pi, Oh My Pi), OmniSession, a rootful Docker engine and Nix inside a
+Kata VM, plus `fleet-agent` for terminal, health, usage, handoff and disk. Users get their own machines
+and manage them in a web portal (OIDC login, their own Multica key): create/edit/pause/delete,
+subscriptions (CLI logins), agent profiles (variables, MCP servers, skill sets), agents with model
+picker, live activity, direct-handoff threshold and fallback chain, usage, terminal. Agent CLI sessions
+can continue on another CLI or another machine of the same account through the shared handoff store.
+Machine profiles (image, VM, Docker, CLIs, parallel tasks, resources, placement) and MCP servers are
+declarative Kubernetes resources maintained by the admins. multica-fleet never speaks the daemon
+protocol — it manages pods, volumes, logins and settings.
 
 The machine image (`images/machine`) is built here, by this repository's CI, from public base images (Ubuntu,
 Nix, Node, the Multica backend's static CLI/daemon) and the local `rootfs/`. There is no dependency on a
@@ -45,18 +48,16 @@ design and a few copied rootfs scripts is
 - Documentation: `docs/` — [architecture](docs/architecture.md), [portal](docs/portal.md),
   [operations](docs/operations.md) and [implementation status + open points](docs/status.md). This is the
   source of truth for what is implemented and why.
-- The original design plan, its summary and the step log were removed from the repository; they live in
-  the git history.
 - Repository rules for agents: `AGENTS.md`
 
 ## How it works
 
 | Component | Runs as | Role |
 |---|---|---|
-| **portal** (`crates/portal`) | Deployment in `fleet-system` | OIDC login, links a user to their Multica key, all UI (machines + kept volumes, machine profiles read-only, agent profiles, agents with a model picker and live activity, usage statistics, audit log, admin, terminal). Writes `Account`/`Machine` CRs and Secrets, never pods or profiles. |
-| **controller** (`crates/controller`) | Deployment in `fleet-system` | Reconciles `Account` (namespace, ServiceAccount, NetworkPolicies, quota, key Secret copy, kept-volume expiry) and `Machine` (PVCs with optional backup labels/objects, Service, egress policy, StatefulSet, token Secret, status, drain/update, deletion). Validates `MachineProfile`. Serves `/healthz`, `/readyz` and Prometheus `/metrics` on `:8081`. |
-| **machine** (`images/machine`) | StatefulSet, 1 replica | Multica daemon with a user key in a Kata VM: CLIs, rootful or rootless Docker, Nix, Chrome/Playwright, `fleet-agent`. |
-| **fleet-agent** (`crates/fleet-agent`) | process inside the machine pod | Bearer-token HTTP on `:8443`: `GET /healthz`, `/v1/status` (daemon `/health`), `/v1/disk`, `/v1/stats` (CPU/memory/processes/network history), `POST /v1/drain`, `GET /v1/terminal` (WebSocket PTY), `PUT /v1/files`, `GET /v1/login-file` (a CLI login file for a subscription), `GET /v1/login-files` (shared login files' refresh/expiry status). |
+| **portal** (`crates/portal`) | Deployment in `fleet-system` | OIDC login, links a user to their Multica key, all UI (machines + kept volumes, machine profiles read-only, agent profiles, subscriptions, agents with model picker, activity, direct-handoff threshold and fallback chain, usage, audit log, admin, terminal). Writes `Account`/`Machine` CRs and Secrets, never pods or profiles. Also runs the plan-limit fallback loop that reassigns open issues. |
+| **controller** (`crates/controller`) | Deployment in `fleet-system` | Reconciles `Account` (namespace, ServiceAccount, NetworkPolicies, quota, key Secret copy, shared RWX handoff PVC, kept-volume expiry) and `Machine` (PVCs with optional backup labels/objects, Service, egress policy, StatefulSet, token Secret, status, drain/update, deletion). Validates `MachineProfile`. Serves `/healthz`, `/readyz` and Prometheus `/metrics` on `:8081`. |
+| **machine** (`images/machine`) | StatefulSet, 1 replica | Multica daemon with a user key in a Kata VM: CLIs, OmniSession, rootful or rootless Docker, Nix, Chrome/Playwright, `fleet-agent`. |
+| **fleet-agent** (`crates/fleet-agent`) | process inside the machine pod | Bearer-token HTTP on `:8443`: `GET /healthz`, `/v1/status` (daemon `/health`), `/v1/disk`, `/v1/stats` (CPU/memory/processes/network history), `/v1/usage` (machine CLI plan limits), `/v1/tasks` (running CLIs), `POST /v1/drain`, `GET /v1/terminal` (WebSocket PTY), `PUT /v1/files`, `GET /v1/login-file`, `GET /v1/login-files`, `/v1/workspaces`, `/v1/workspaces/delete`, `POST /v1/maintenance`; task-start subcommands (`env-profile`, `cold-resume`, `handoff`, `history`, `cli-proxy`, `profiles-summary`, `sync-profiles`). |
 
 API group `fleet.niki-on-github.github.io/v1alpha1`:
 
@@ -92,10 +93,13 @@ Isolation and storage:
 - Volumes per machine, owned by the controller (not by the StatefulSet, so they can grow):
   `<machine>-home` → `/home/agent`, `<machine>-data` → `/data`, `<machine>-docker` (block mode) →
   `/dev/docker-disk`, formatted ext4 and mounted at `/data/docker` by the entrypoint when
-  `FLEET_DOCKER_DEVICE` is set.
+  `FLEET_DOCKER_DEVICE` is set. Per account, a shared ReadWriteMany `handoff` PVC is mounted at
+  `/mnt/fleet-handoff` in all machines of `fleet-<account>` for session handoff bundles,
+  transcripts, repo snapshots and the run ledger (invisible inside the task sandbox).
 - Updates drain through fleet-agent (`POST /shutdown` on the daemon) and are applied only when no task
-  runs on the machine (or `FLEET_MACHINE_UPDATE_WAIT` has passed); there is no other update policy
-  (HOME-22). `FLEET_MACHINE_MAX_PARALLEL_UPDATES` limits concurrent restarts. Deletion drains, stops the pod, then deletes the machine's runtimes through the Multica API
+  runs on the machine (or `FLEET_MACHINE_UPDATE_WAIT` has passed); there is no other update policy.
+  `FLEET_MACHINE_MAX_PARALLEL_UPDATES` limits concurrent restarts. Deletion drains, stops the pod,
+  then deletes the machine's runtimes through the Multica API
   (agents still bound → condition `Deleting/AgentsBound`, retried).
 
 ## Requirements
@@ -150,7 +154,7 @@ tagged `main` and `sha-<short>`:
 |---|---|
 | `ghcr.io/isabellas-agent/multica-fleet-controller:main` | distroless controller |
 | `ghcr.io/isabellas-agent/multica-fleet-portal:main` | distroless portal (templates/static compiled in) |
-| `ghcr.io/isabellas-agent/multica-fleet-machine:main` | Ubuntu 26.04 machine: Multica `v0.15.0`, CLIs, Docker, Nix, Chrome/Playwright, `fleet-agent` |
+| `ghcr.io/isabellas-agent/multica-fleet-machine:main` | Ubuntu 26.04 machine: Multica `v0.15.0`, CLIs, OmniSession, Docker, Nix, Chrome/Playwright, `fleet-agent` |
 
 Pin `sha-<short>` instead of `main` for a reproducible install (`controller.image.tag`,
 `portal.image.tag`, `machine.image`).
@@ -198,6 +202,7 @@ kubectl create namespace fleet-system
    storage:
      storageClassName: <rwo class>
      dockerStorageClassName: <block-mode class>
+     handoffStorageClassName: <rwx class>   # shared per-account handoff volume (ReadWriteMany)
    shell:
      users: true            # allow users their own terminal (admins always may)
    ```
@@ -255,7 +260,7 @@ keeps the volumes (`storage.reclaimPolicy=Retain`). Record findings in the issue
 ## Local development
 
 ```sh
-nix develop                 # cargo, rustc, rustfmt, clippy, kubectl, helm, kind, typst, shellcheck, node, esbuild, python3, jq
+nix develop                 # cargo, rustc, rustfmt, clippy, kubectl, helm, kind, shellcheck, node, esbuild, python3, jq
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked          # unit + wiremock tests: no cluster needed
@@ -264,7 +269,9 @@ cargo test --workspace --locked          # unit + wiremock tests: no cluster nee
 - CRDs are generated: `cargo run -p api --bin crdgen > charts/multica-fleet/crds/crds.yaml`
   (a test fails when the file is stale).
 - Chart: `helm lint charts/multica-fleet -n fleet-system -f charts/multica-fleet/ci-values.yaml`.
-- Shell scripts: `shellcheck -x -P images/machine/rootfs/usr/local/lib/multica-agent-runtime images/machine/rootfs/usr/local/bin/entrypoint.sh images/machine/rootfs/usr/local/lib/multica-agent-runtime/fleet.sh`.
+- Shell scripts: `shellcheck -x -P images/machine/rootfs/usr/local/lib/multica-agent-runtime` over
+  `images/machine/rootfs/usr/local/bin/{entrypoint.sh,agent-sandbox,fleet-history,agent-env-profile,multica-cold-resume,runtime-doctor}`,
+  the runtime `*.sh` files, shim directories and `dev/build-jobs.sh`.
 - Images, built from the repository root:
 
   ```sh
@@ -317,12 +324,15 @@ manual.
 ```
 crates/api            CRDs (Account, Machine, MachineProfile, McpServer, PiSharedProvider,
                       SharedSkillset), FLEET_* config, backup hooks, token/URL helpers, crdgen
-crates/multica-client Multica API client (me, runtimes, agents, env)
+crates/multica-client Multica API client (me, workspaces, runtimes, agents, tasks, issues)
 crates/plan-limits    plan-limit windows of Claude and OpenCode Go (portal + fleet-agent)
 crates/controller     Account + Machine reconcilers (pure desired-object builders + kube-runtime loops)
-crates/portal         axum + askama + htmx portal (OIDC, machines, profiles read-only, tokens, agent
-                      environments, agents, usage, audit, admin, terminal)
-crates/fleet-agent    in-pod server: health, status, drain, disk, terminal (PTY/WS), file upload
+crates/portal         axum + askama + htmx portal (OIDC, machines, profiles read-only, agent profiles,
+                      subscriptions, MCP/shared skillsets, agents, handoff fallback, usage, audit,
+                      admin, terminal)
+crates/fleet-agent    in-pod server (status, drain, disk, stats, usage, tasks, terminal, files,
+                      workspaces, maintenance) + Rust task-start shims (env-profile, cold-resume,
+                      handoff, history, cli-proxy, profiles-summary, sync-profiles)
 charts/multica-fleet  Helm chart: CRDs, controller, portal, values
 images/machine        machine image (Dockerfile, rootfs, licenses) — built here; rootfs scripts partly from
                       niki-on-github/multica-agent-runtime (MIT)
@@ -338,5 +348,5 @@ license (Apache-2.0 with additional conditions) is shipped in the image at
 `/usr/share/doc/multica/LICENSE` and in `images/machine/licenses/MULTICA-LICENSE`. Vendored browser
 assets (htmx, xterm.js) keep their licenses (`crates/portal/static/xterm.LICENSE`). A few machine-image
 rootfs files are copied from `niki-on-github/multica-agent-runtime` (MIT, © niki-on-github) and stay under
-that license; `fleet-agent` is a Rust port of its web UI collectors and task-start shims (HOME-51);
+that license; `fleet-agent` is a Rust port of its web UI collectors and task-start shims;
 everything else in the image is built from public base images.

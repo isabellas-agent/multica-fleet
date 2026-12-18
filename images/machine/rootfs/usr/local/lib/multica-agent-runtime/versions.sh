@@ -11,6 +11,7 @@ first_line() { "$@" 2>/dev/null | head -n1 | sed -E 's/\x1b\[[0-9;]*m//g; s/[[:s
 declare -A v=(
   [variant]="${VARIANT:-unknown}"
   [multica]="$(first_line multica version)"
+  [omni]="$(first_line omni --version)"
   [claude-code]="$(first_line claude --version)"
   [codex]="$(first_line codex --version)"
   [opencode]="$(first_line opencode --version)"

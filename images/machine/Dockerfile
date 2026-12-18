@@ -299,7 +299,7 @@ RUN set -eux; \
   test -r /etc/nix/nix.conf; \
   nix config show experimental-features | grep -q flakes; \
   nix eval --expr '1 + 1'; \
-  multica version; claude --version || true; command -v codex opencode opencode2 pi omp claude || true; \
+  multica version; claude --version || true; command -v codex opencode opencode2 pi omp claude omni || true; \
   rm -rf "$HOME"
 
 ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/usr/local/bin/entrypoint.sh"]

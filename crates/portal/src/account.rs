@@ -1,4 +1,4 @@
-//! Onboarding (plan main.typ L367–374, L528–535): the user pastes a Multica personal access key, the
+//! Onboarding: the user pastes a Multica personal access key, the
 //! portal checks it with `GET /api/me`, stores it in a Secret in `fleet-system` and writes the
 //! `Account`. The controller does the rest (namespace, key copy, machines).
 

@@ -52,7 +52,7 @@ pub fn cleanup_pending_duration(e: &Error) -> Option<Duration> {
     }
 }
 
-/// Agent profiles (and legacy token sets) the portal keeps in `fleet-system`: copied into the
+/// Agent profiles the portal keeps in `fleet-system`: copied into the
 /// account namespace, with the profiles' MCP servers resolved from the `McpServer`s in
 /// `fleet-system` and the allowed `SharedSkillset`s added; copies whose source is gone are deleted.
 async fn sync_copies(account: &Account, ctx: &Ctx, ns: &str) -> Result<(), Error> {

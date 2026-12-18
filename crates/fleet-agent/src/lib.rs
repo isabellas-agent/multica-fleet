@@ -1,4 +1,4 @@
-//! fleet-agent: small server inside a machine pod (plan: Components L281–283, appendix L846–847).
+//! fleet-agent: small server inside a machine pod.
 //! Reachable only from the portal and controller (NetworkPolicy) and with the machine's token.
 //!
 //! | Route | Auth | Purpose |

@@ -56,7 +56,15 @@ jobs:
       - run: |
           shellcheck -x -P images/machine/rootfs/usr/local/lib/multica-agent-runtime \
             images/machine/rootfs/usr/local/bin/entrypoint.sh \
-            images/machine/rootfs/usr/local/lib/multica-agent-runtime/fleet.sh \
+            images/machine/rootfs/usr/local/bin/agent-sandbox \
+            images/machine/rootfs/usr/local/bin/fleet-history \
+            images/machine/rootfs/usr/local/bin/agent-env-profile \
+            images/machine/rootfs/usr/local/bin/multica-cold-resume \
+            images/machine/rootfs/usr/local/bin/runtime-doctor \
+            images/machine/rootfs/usr/local/lib/multica-agent-runtime/*.sh \
+            images/machine/rootfs/usr/local/lib/multica-agent-runtime/guard-bin/* \
+            images/machine/rootfs/usr/local/lib/multica-agent-runtime/profile-bin/* \
+            images/machine/rootfs/usr/local/lib/multica-agent-runtime/sandbox-bin/* \
             dev/build-jobs.sh
 
   # Builds in parallel with `rust` and pushes only the commit tag (sha-<short>); `tag-main` moves

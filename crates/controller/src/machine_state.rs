@@ -1,4 +1,4 @@
-//! What the controller does next for a machine (plan: Updates and restarts L393–408, Pausing L410–416).
+//! What the controller does next for a machine: updates/restarts and pausing.
 //! Pure decision logic; the reconcile loop gathers [`Observed`] and executes the [`Plan`].
 //!
 //! A changed pod template is never applied while tasks run, except after

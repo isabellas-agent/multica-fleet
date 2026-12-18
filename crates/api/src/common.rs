@@ -3,7 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// API group of all multica-fleet resources (plan: Names).
+/// API group of all multica-fleet resources.
 pub const GROUP: &str = "fleet.niki-on-github.github.io";
 /// API version of all multica-fleet resources.
 pub const VERSION: &str = "v1alpha1";

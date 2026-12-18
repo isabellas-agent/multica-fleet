@@ -98,7 +98,7 @@ mod tests {
         assert_eq!(docs.matches("kind: CustomResourceDefinition").count(), 6);
     }
 
-    // The examples from the plan (main.typ, Custom resources) must parse.
+    // The example CustomResource manifests must parse.
     #[test]
     fn plan_examples_parse() {
         let account: Account = serde_yaml::from_str(

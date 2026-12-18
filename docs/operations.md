@@ -68,16 +68,15 @@ Pi and Oh My Pi model providers are `PiSharedProvider` resources in `fleet-syste
   env, and discovery probes get all allowed providers' placeholder variables.
 
 The controller merges all providers matching an account's groups into two entries of the profiles
-Secret: `pi-providers` and `omp-providers` (the old single `pi-providers` is still read as fallback).
-`fleet-agent` (its profile sync, HOME-51) writes them to `~/.pi/agent/models.json` and `~/.omp/agent/models.yml` (OMP reads
+Secret: `pi-providers` and `omp-providers`. `fleet-agent` (its profile sync) writes them to `~/.pi/agent/models.json` and `~/.omp/agent/models.yml` (OMP reads
 only `models.yml` after its first run; JSON is valid YAML), so the provider and its models appear in
 model discovery and tasks. `cost`, when given, is written with all four fields (`input`, `output`,
 `cacheRead`, `cacheWrite`, missing ones as `0`) because Pi 1.10 rejects the whole file otherwise.
 Changing a `PiSharedProvider` reconciles every account and reaches running machines within a few
 seconds. On the Agents page users can pick an allowed shared provider in the Subscription dropdown
 (only for Pi/Oh My Pi) and then one of its models (from discovery, or the CRD catalog as fallback)
-without a personal subscription. This takes precedence over the old hand-mounted `models.json` from
-`MachineProfile.spec.files` only when no such file mount shadows it.
+without a personal subscription. A `MachineProfile.spec.files` mount at the same path still shadows
+the generated catalog.
 
 The web UI shows no example manifests (no credentials or placeholders in the UI). Examples:
 
@@ -320,8 +319,8 @@ controller (`backup.*` values, `FLEET_BACKUP_*`; off by default). Pick the volum
 
   The template is checked at controller start (a broken one stops the controller with the reason).
   Objects are applied every machine round with server-side apply; failures show in the machine's
-  `StorageApplied` condition and in `fleet_backup_objects_failed_total`. Objects a changed template
-  no longer renders are not deleted: remove them with
+  `StorageApplied` condition and in `fleet_backup_objects_failed_total`. Objects no longer rendered
+  by a changed template are not deleted: remove them with
   `kubectl delete <kind> -A -l fleet.niki-on-github.github.io/backup-of`.
 
 Labels, annotations and objects never restart a machine (they are not part of the pod template).

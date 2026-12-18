@@ -419,7 +419,7 @@ async fn agent_profiles() {
     assert!(body.contains(r#"name="skillset:team""#), "{body}");
     assert!(!body.contains(r#"name="skillset:devops""#), "{body}");
     assert!(!body.contains(r#"name="skillset:broken""#), "{body}");
-    // no Claude token form and no old token sets any more; variables use the key/value editor
+    // variables use the key/value editor; there is no separate Claude token form
     assert!(!body.contains("claude-token") && !body.contains("/agent-profiles/import/"));
     assert!(body.contains("data-kv"));
 

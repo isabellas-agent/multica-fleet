@@ -1,4 +1,4 @@
-//! multica-fleet portal: OIDC login, Multica key linking, machines UI (plan main.typ L475–535).
+//! multica-fleet portal: OIDC login, Multica key linking and the machines UI.
 //! Server-rendered with askama + htmx; writes CRs and Secrets, never pods.
 
 pub mod account;

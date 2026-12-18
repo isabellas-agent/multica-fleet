@@ -44,16 +44,17 @@ grep -q '# local edit' "$HOME/.vimrc" || fail "seed overwrote an existing file"
 
 step "versions"
 jq . /etc/multica-agent-runtime/versions.json
-for k in multica claude-code codex opencode pi omp chrome playwright docker gh tea; do
+for k in multica omni claude-code codex opencode pi omp chrome playwright docker gh tea; do
   [ -n "$(jq -r --arg k "$k" '.[$k] // empty' /etc/multica-agent-runtime/versions.json)" ] || fail "no version for $k"
 done
 
 step "CLIs"
-for c in multica claude codex opencode opencode2 pi omp gh tea git git-lfs vim tmux node npm pnpm uv uvx python3 \
+for c in multica omni claude codex opencode opencode2 pi omp gh tea git git-lfs vim tmux node npm pnpm uv uvx python3 \
   jq yq rg fd docker playwright playwright-mcp chrome-devtools-mcp bwrap socat nix; do
   command -v "$c" >/dev/null || fail "$c not on PATH"
 done
 multica version
+omni --version
 claude --version
 codex --version
 opencode --version
@@ -115,9 +116,9 @@ claude_lib='. /usr/local/lib/multica-agent-runtime/common.sh; AGENT_ENV_FILE=/de
 cfg=$(mktemp -d) && echo '{"autoCompactWindow": 300000}' > "$cfg/settings.json"
 [ -z "$(env -u CLAUDE_CODE_AUTO_COMPACT_WINDOW CLAUDE_CONFIG_DIR="$cfg" bash -c "$claude_lib; setup_claude_defaults; echo \${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-}" 2>/dev/null)" ] \
   || fail "autoCompactWindow in settings.json overridden"
-out=$(env -u MULTICA_CLAUDE_PATH bash -c "$claude_lib; setup_cold_resume 2>/dev/null; echo \$MULTICA_CLAUDE_PATH \$COLD_RESUME_NEXT")
+out=$(env -u MULTICA_CLAUDE_PATH bash -c "$claude_lib; setup_cold_resume 2>/dev/null; echo \$MULTICA_CLAUDE_PATH \$COLD_RESUME_NEXT_CLAUDE")
 [ "$out" = "/usr/local/lib/multica-agent-runtime/guard-bin/claude $(command -v claude)" ] || fail "guard wiring: $out"
-out=$(env MULTICA_CLAUDE_PATH=/usr/local/lib/multica-agent-runtime/sandbox-bin/claude bash -c "$claude_lib; setup_cold_resume 2>/dev/null; echo \$COLD_RESUME_NEXT")
+out=$(env MULTICA_CLAUDE_PATH=/usr/local/lib/multica-agent-runtime/sandbox-bin/claude bash -c "$claude_lib; setup_cold_resume 2>/dev/null; echo \$COLD_RESUME_NEXT_CLAUDE")
 [ "$out" = /usr/local/lib/multica-agent-runtime/sandbox-bin/claude ] || fail "guard does not chain the sandbox shim: $out"
 [ -z "$(env -u MULTICA_CLAUDE_PATH COLD_RESUME=off bash -c "$claude_lib; setup_cold_resume; echo \${MULTICA_CLAUDE_PATH:-}")" ] \
   || fail "COLD_RESUME=off still wraps claude"

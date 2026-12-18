@@ -1,4 +1,4 @@
-//! Desired objects of an `Account` (plan: Components, Onboarding, Security model).
+//! Desired objects of an `Account`: namespace, quota, policies, key copy and handoff PVC.
 //! Pure functions; the reconcile loop applies them with server-side apply.
 
 use std::collections::BTreeMap;
@@ -638,7 +638,7 @@ pub fn resolve_profiles(
 }
 
 /// Copies of the account's Secrets in `fleet-system` marked with [`api::COPY_LABEL`] (agent
-/// profiles, legacy token sets), named by [`api::COPY_AS_ANNOTATION`]. Invalid or reserved names
+/// profiles), named by [`api::COPY_AS_ANNOTATION`]. Invalid or reserved names
 /// are skipped. The agent profiles get their MCP servers resolved ([`resolve_profiles`]).
 pub fn copies(
     account: &Account,

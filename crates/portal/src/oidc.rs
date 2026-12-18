@@ -1,4 +1,4 @@
-//! OIDC login (plan main.typ L475–526): discovery, code flow with PKCE S256 + nonce, ID token check
+//! OIDC login: discovery, code flow with PKCE S256 + nonce, ID token check
 //! against the provider's JWKS (RS256, ES256), claim mapping, `access` / `admins` groups.
 
 use std::collections::HashMap;
@@ -256,7 +256,7 @@ fn string_claim(claims: &Value, name: &str) -> Option<String> {
     }
 }
 
-/// Maps the provider's claims and applies `access` / `admins` (plan L475–526).
+/// Maps the provider's claims and applies `access` / `admins`.
 pub fn identity(p: &Provider, claims: &Value) -> Result<Identity, LoginError> {
     let subject = string_claim(claims, &p.claims.subject).ok_or_else(|| {
         LoginError::Denied(format!(

@@ -6,7 +6,7 @@
 //! so the kubelet's image GC keeps it. A new click changes a pod-template annotation: the pods are
 //! replaced and pull the current digest of moving tags (e.g. `:main`) again. Prefetching one image
 //! or all of them is the same call with a different image list; "Remove" deletes the DaemonSets.
-//! The pre-HOME-28 single DaemonSet `machine-image-prefetch` is deleted on the next start/remove.
+//! The earlier single DaemonSet `machine-image-prefetch` is deleted on the next start/remove.
 //!
 //! Kata: the image is pulled by the node's containerd, which Kata's runtime classes share (unless a
 //! confidential guest-pull setup is used, where nothing can be prefetched on the host).

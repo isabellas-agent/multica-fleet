@@ -1,8 +1,7 @@
 //! Agent profiles (`/agent-profiles`): named sets of environment variables (tokens, API keys,
 //! settings), MCP servers and skill sets, applied to an agent's tasks. An agent picks none, one or
-//! several of them on the Agents page (`AGENT_ENV_PROFILE=a,b` in its custom env); the machine
-//! image applies them per task. They replace the former "Agent environments" and "Tokens & API
-//! keys" pages.
+//! several of them on the Agents page (stored in the agents map; an explicit `AGENT_ENV_PROFILE`
+//! in its custom env still works), and the machine image applies them per task.
 //!
 //! Storage: one Secret `envp-<account>` in `fleet-system` (the portal's only Secret namespace), one
 //! key `<profile>.json` per profile:
@@ -71,6 +70,7 @@ pub fn reserved_var(k: &str) -> bool {
         "AGENT_ENV_PROFILE",
         "ENV_PROFILE_NEXT_",
         "AGENT_SANDBOX_",
+        "COLD_RESUME_",
         "WEBUI_AUTH",
     ]
     .iter()

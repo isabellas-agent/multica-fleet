@@ -1,4 +1,4 @@
-//! File upload into the home volume (plan: CLI logins L452–470), e.g. Codex or Pi `auth.json`.
+//! File upload into the home volume, e.g. Codex or Pi `auth.json`.
 //!
 //! `PUT /v1/files?path=<path relative to the home>` with the raw file as body (at most
 //! [`MAX_UPLOAD`]). Parent directories are created (mode 0700); the file is written next to its

@@ -1,4 +1,4 @@
-//! Machines page (plan main.typ L376–383, L423–426): list with live phase (SSE), create, edit,
+//! Machines page: list with live phase (SSE), create, edit,
 //! pause, resume, delete. Writes `Machine` objects only; the controller does the rest. A machine
 //! is a name, a display name and a machine profile: CLIs, parallel tasks, CPU/memory and volume
 //! sizes come from the profile, and changes that need a restart wait until no task runs.

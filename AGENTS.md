@@ -28,7 +28,7 @@ next run resumes cheaply.
 Everything for development is in the flake dev shell: `nix develop -c cargo ...`, `nix develop -c helm ...`,
 `nix develop -c shellcheck ...`, `nix develop -c node ...`, `nix develop -c esbuild ...`,
 `nix develop -c python3 ...`, `nix develop -c jq ...`. It provides cargo, rustc, rustfmt, clippy,
-rust-analyzer, gcc, pkg-config, kubectl, kubernetes-helm (helm), kind, typst, shellcheck, nodejs,
+rust-analyzer, gcc, pkg-config, kubectl, kubernetes-helm (helm), kind, shellcheck, nodejs,
 esbuild, python3, jq and sccache. Without flakes, install the same set:
 `nix shell nixpkgs#cargo nixpkgs#rustc nixpkgs#gcc nixpkgs#pkg-config nixpkgs#rustfmt nixpkgs#clippy nixpkgs#shellcheck nixpkgs#nodejs nixpkgs#esbuild nixpkgs#python3 nixpkgs#jq nixpkgs#sccache -c cargo ...` (without its environment variables).
 The dev shell sets up sccache (one compile cache for all checkouts and agents of a machine) and
@@ -39,7 +39,7 @@ cluster runs (e2e, product-install checks) are done by a human and recorded in t
 
 ## Conventions
 
-- Names from the plan: API group `fleet.niki-on-github.github.io`, version `v1alpha1`, kinds `Account`,
+- Names: API group `fleet.niki-on-github.github.io`, version `v1alpha1`, kinds `Account`,
   `Machine`, `MachineProfile`; namespaces `fleet-system`, `fleet-<user>`.
 - Installation config only through `FLEET_*` environment variables (defaults in `crates/api/src/config.rs`).
 - Files copied from `niki-on-github/multica-agent-runtime` (MIT) keep their content; note the origin in

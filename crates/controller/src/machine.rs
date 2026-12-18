@@ -1,4 +1,4 @@
-//! Desired objects of a `Machine` (plan: Machine pod L345–358, Storage L537–566, Retention L594–610).
+//! Desired objects of a `Machine`: PVCs, Service, egress policy, StatefulSet and status.
 //! Pure functions; the reconcile loop decides *when* a changed StatefulSet may be applied.
 
 use std::collections::BTreeMap;

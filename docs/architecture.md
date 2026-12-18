@@ -21,7 +21,7 @@ rejected (per-task pods, a daemon "worker mode") are listed in the open points i
 |---|---|---|
 | **portal** (`crates/portal`) | Deployment in `fleet-system` | OIDC login, links a user to their Multica key, all UI (machines, profiles read-only, agent profiles, agents with activity, usage, audit, admin, terminal). Writes `Account`/`Machine` CRs and Secrets; never pods or profiles. |
 | **controller** (`crates/controller`) | Deployment in `fleet-system` | Reconciles `Account` (namespace, ServiceAccount, NetworkPolicies, quota, key Secret copy, kept-volume expiry) and `Machine` (PVCs, Service, egress policy, StatefulSet, token Secret, status, drain/update, deletion). Validates `MachineProfile`. |
-| **fleet-agent** (`crates/fleet-agent`) | inside every machine pod | Token-authenticated HTTP server: daemon `/health` proxy (`/v1/status`), drain, disk usage, CPU/memory/process/network history (`/v1/stats`), plan limits of the machine's CLI logins (`/v1/usage`), running agent CLIs (`/v1/tasks`), workspace data scan/delete (`/v1/workspaces`), subscription login files (`/v1/login-file(s)`), PTY terminal over WebSocket, file upload; syncs the mounted profiles into the runner home; subcommands for the task-start shims (`env-profile`, `cold-resume`, `handoff`, `history`, `cli-proxy`, `profiles-summary`). |
+| **fleet-agent** (`crates/fleet-agent`) | inside every machine pod | Token-authenticated HTTP server: `/healthz`, daemon `/health` proxy (`/v1/status`), drain, disk usage, CPU/memory/process/network history (`/v1/stats`), plan limits of the machine's CLI logins (`/v1/usage`), running agent CLIs (`/v1/tasks`), workspace data scan/delete (`/v1/workspaces`), maintenance actions (`/v1/maintenance`), subscription login files (`/v1/login-file(s)`), PTY terminal over WebSocket, file upload; syncs the mounted profiles into the runner home; subcommands for the task-start shims (`env-profile`, `cold-resume`, `handoff`, `history`, `cli-proxy`, `profiles-summary`, `sync-profiles`). |
 | **api** (`crates/api`) | library | CRD types, shared config (`FLEET_*`), pure helpers (agent tokens, URLs, quantities), CRD generation (`crdgen`). |
 | **multica-client** (`crates/multica-client`) | library | The handful of Multica REST calls the controller and portal make with a user's key. |
 | **plan-limits** (`crates/plan-limits`) | library | Claude and OpenCode Go plan-limit windows (usage endpoints, Messages API fallback, per-credential cache), shared by the portal and fleet-agent. |
@@ -94,9 +94,8 @@ reconcile and removed with the namespace.
 
 The account `ResourceQuota` caps `pods` (= machines, since a machine is one pod), `limits.cpu` and
 `limits.memory` (max machines × per-machine maximum + pod overhead headroom). It deliberately does
-**not** cap `persistentvolumeclaims`: kept volumes of deleted machines counted against the old PVC
-quota and blocked creating a machine while the user had none (cluster test R4). The machine limit
-is enforced by the quota's `pods` count and by the portal.
+**not** cap `persistentvolumeclaims`, so kept volumes of deleted machines never block creating a new
+machine; the machine limit is enforced by the quota's `pods` count and by the portal.
 
 ## Secrets
 
@@ -105,7 +104,6 @@ The portal writes Secrets only in `fleet-system` (its only Secret namespace): th
 copies it into `fleet-<account>` as `env-profiles`, resolving each profile's `mcpServers` names into
 MCP configuration from the `McpServer`s the owner's groups may use, and adding the allowed
 `SharedSkillset`s under `shared-skillsets`. Machines mount `env-profiles`.
-Old token sets (`tok-<account>-<name>`) are no longer read by the portal or attached to machines.
 Deleting an account also removes its `key-<account>` and `envp-<account>` Secrets from
 `fleet-system`. The per-machine fleet-agent token Secret is kept in sync when the installation key
 rotates, and `fleet-agent` reads its mounted token file on every request instead of only at start.
@@ -116,7 +114,7 @@ Values are plain environment variables: the UI shows and edits them.
 
 Every task runs in the `agent-sandbox` (bubblewrap): the controller always sets
 `AGENT_SANDBOX=required` on machines. There is no profile field for it, and a profile's `env` cannot
-override it (the old `sandbox:` field of `MachineProfile` is gone; it is ignored if still present).
+override it.
 
 The machine image's `agent-sandbox` drops every variable whose name looks secret (`*TOKEN*`,
 `*SECRET*`, `*_KEY`, …) unless the variable is listed in `AGENT_SANDBOX_PASS_ENV`. The per-task
@@ -129,7 +127,7 @@ provider contributes its generated `shared_<name>` profile (its Secret-reference
 `FLEET_PI_<NAME>_KEY`); for Pi/OMP model discovery probes (no task), all allowed `shared_*` profiles
 and any `$VAR` key placeholders present in the pod env are passed so the CLI lists the shared models.
 
-### Session handoff between agents and machines (HOME-44)
+### Session handoff between agents and machines
 
 Multica resumes a session (and reuses the workdir) only for the same agent on the same issue and
 machine. When an issue moves to another agent/CLI, or the same agent continues on another machine,
@@ -162,7 +160,7 @@ the new run would start cold: other workdir, own per-agent home. `agent-sandbox`
     session in the target agent's home; `agent-sandbox` replaces `--resume` (Claude) or
     `--session` (Pi/OMP) or wraps Codex/OpenCode in `fleet-agent cli-proxy` (stdio JSON-RPC/ACP
     rewrite `thread/start`→`thread/resume`, `session/new`→`session/load`). Any failure falls back.
-  - **Indirect** (or `AGENT_SANDBOX_HANDOFF=indirect`, legacy `summary`/`transcript`): writes
+  - **Indirect** (or `AGENT_SANDBOX_HANDOFF=indirect`): writes
     `<task root>/handoff/HANDOFF.md` (digest ≤ ~80k chars, no tool output, secrets redacted),
     `<task root>/handoff/transcript.md` (full redacted OmniSession Markdown), copies materialised
     predecessor repos to `handoff/predecessor/` for cross-machine runs, appends the pointer to
