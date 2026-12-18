@@ -556,6 +556,15 @@ impl Client {
         Ok(out)
     }
 
+    /// Open issues of a workspace (`GET /api/issues?open_only=true`): the server returns every
+    /// non-done/non-cancelled issue (no page limit).
+    pub async fn open_issues(&self, workspace: &str) -> Result<Vec<Issue>> {
+        let page: IssueList =
+            Self::json(self.req(Method::GET, "/api/issues?open_only=true", Some(workspace)))
+                .await?;
+        Ok(page.issues)
+    }
+
     /// Reassigns an issue to an agent (`PUT /api/issues/{id}`).
     pub async fn assign_issue(
         &self,

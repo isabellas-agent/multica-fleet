@@ -112,6 +112,11 @@ pub fn endpoints(cfg: &api::Config) -> Endpoints {
     }
 }
 
+/// Drops cached no-probe trigger answers for credentials no longer present in the account set.
+pub fn retain_no_probe(keep: &[(plan_limits::Kind, String)]) {
+    trigger_checker().retain(keep);
+}
+
 /// The limit groups of one subscription (answers are cached for [`TTL`]; `refresh` accepts only
 /// answers younger than [`MIN_REFRESH`]): `(label, group)` per credential with limits.
 pub async fn of_subscription(

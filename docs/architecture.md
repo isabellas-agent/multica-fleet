@@ -150,11 +150,12 @@ the new run would start cold: other workdir, own per-agent home. `agent-sandbox`
   calls `fleet-agent handoff --mode=push` best-effort (with `AGENT_SANDBOX_HANDOFF_TIMEOUT` /
   `AGENT_SANDBOX_HANDOFF_PUSH_TIMEOUT`, defaults 60 s / 300 s). It exports the current task's
   session (started after the recorded `started_epoch`) through the pinned `omni` binary to a
-  redacted `.omnisession` bundle and `transcript.md`, estimates tokens from the transcript, and
-  snapshots each repository under `repos/...` (branch/head/remote/dirty, a binary patch including
-  untracked files for changes, and a git bundle only for commits not on a remote). Stale temp
-  files are cleaned on later runs and swallowed errors go to `<handoff>/errors.jsonl`. Errors never
-  fail the task.
+  redacted `.omnisession` bundle and `transcript.md`, records the exact `session_path`/`session_ref`,
+  estimates tokens conservatively from the transcript (3 chars/token, identical for Omni and local
+  fallback), and snapshots each repository under `repos/...` (branch/head/remote/dirty, a binary
+  patch including untracked files for changes, and a git bundle only for commits not on a remote).
+  Stale temp files (including OmniSession's `.tmp*` files) are cleaned on later runs and swallowed
+  errors go to `<handoff>/errors.jsonl`. Errors never fail the task.
 - **Task start**: same machine + same agent + same CLI keeps native resume (the cold-resume guard
   handles it). Otherwise:
   - **Direct** (`AGENT_SANDBOX_HANDOFF=auto` default, estimated context ≤
@@ -171,7 +172,8 @@ the new run would start cold: other workdir, own per-agent home. `agent-sandbox`
     redacted), `<task root>/handoff/transcript.md` (full redacted OmniSession Markdown), copies
     materialised predecessor repos to `handoff/predecessor/` when the old workdir is on another
     machine or gone, appends the pointer to the per-task `CLAUDE.md` / `AGENTS.md`, and prints
-    `fresh`/`old-session` hints so stale resume arguments are dropped. Same-agent Codex/OpenCode
+    `fresh`/`old-session`/`old-session-dir` hints so stale resume/session arguments are dropped
+    (directory hints are never emitted as session files). Same-agent Codex/OpenCode
     runs use `reject-resume` through `cli-proxy` so a stale thread/session is rejected and the
     daemon starts fresh. `fleet-agent history search|show` (rootfs wrapper `fleet-history`) gives
     any CLI bounded lookups into the transcript.
@@ -182,7 +184,8 @@ the new run would start cold: other workdir, own per-agent home. `agent-sandbox`
 - **Fallback trigger**: a portal background loop (`crates/portal/src/trigger.rs`,
   `FLEET_PORTAL_FALLBACK_CHECK`, default 60 s) checks Claude/OpenCode Go limits with the
   `plan-limits` checker with the paid Claude Messages API probe forced off; when an agent's
-  subscription is at its limit, its open issues (all pages) are reassigned through the Multica API
+  subscription is at its limit, its open issues (fetched with the server's `open_only=true`,
+  no page cap) are reassigned through the Multica API
   to the first available agent in the entry's `fallbackAgents` chain, which then runs the normal
   handoff above. Codex limit polling remains an open point.
 - `AGENT_SANDBOX_HANDOFF=off` disables records/handoff. Task results never fail on handoff errors;

@@ -112,9 +112,16 @@ fn find_newest_jsonl(root: &Path) -> Option<PathBuf> {
     best.map(|(_, p)| p)
 }
 
+fn same_path(a: &Path, b: &Path) -> bool {
+    let ca = std::fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
+    let cb = std::fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
+    ca == cb
+}
+
 /// Newest session reference of one CLI in its home: `(provider:id, source_path)`.
-/// With `since` (Unix seconds), only a session created or updated no earlier than that task
-/// start (with 5 s clock tolerance) is accepted, so an unrelated older session is never exported.
+/// With `since` (Unix seconds), only a session in this task's workspace and created/updated no
+/// earlier than that task start (with 5 s clock tolerance) is accepted, so concurrent tasks of
+/// the same agent or an unrelated older session are never exported.
 pub fn newest_session(
     cli: &str,
     env: &BTreeMap<String, String>,
@@ -144,7 +151,14 @@ pub fn newest_session(
             .get("source_path")
             .and_then(Value::as_str)
             .map(String::from);
+        let project_match = row
+            .get("project_path")
+            .and_then(Value::as_str)
+            .map(|p| same_path(Path::new(p), cwd));
         if let Some(since) = since {
+            if project_match == Some(false) {
+                continue;
+            }
             let updated = row
                 .get("updated_at")
                 .or_else(|| row.get("created_at"))
@@ -159,8 +173,11 @@ pub fn newest_session(
                             .map(|d| d.as_secs_f64())
                     })
                 });
-            if updated.is_none_or(|t| t + 5.0 < since) {
-                continue;
+            match (updated, project_match) {
+                (Some(t), _) if t + 5.0 >= since => {}
+                // No timestamp on the session row, but its workspace matches this task: accept.
+                (None, Some(true)) => {}
+                _ => continue,
             }
         }
         return Ok(Some((session.to_string(), source)));

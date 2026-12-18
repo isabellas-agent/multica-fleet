@@ -69,15 +69,24 @@ fn agent_home(env: &EnvMap) -> Option<PathBuf> {
 /// guard wrapper runs before `agent-sandbox` with the runner's `CLAUDE_CONFIG_DIR=/home/agent/.claude`.
 /// Resolve the same directory the sandbox will bind, falling back to the env for probes/tests.
 fn claude_dir(env: &EnvMap) -> PathBuf {
-    if let Some(home) = agent_home(env) {
-        return home.join(".claude");
+    let home = env.get("HOME").cloned().unwrap_or_else(|| "/".into());
+    let default_dir = PathBuf::from(&home).join(".claude");
+    let explicit = env
+        .get("CLAUDE_CONFIG_DIR")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    // A custom CLAUDE_CONFIG_DIR (not the runner's default) is honored by agent-sandbox too;
+    // only the default path is mapped to the per-agent home inside the sandbox.
+    if let Some(dir) = explicit.as_ref()
+        && dir != &PathBuf::from("/home/agent/.claude")
+        && dir != &default_dir
+    {
+        return dir.clone();
     }
-    if let Some(dir) = env.get("CLAUDE_CONFIG_DIR").filter(|s| !s.is_empty()) {
-        PathBuf::from(dir)
-    } else {
-        let home = env.get("HOME").cloned().unwrap_or_else(|| "/".into());
-        PathBuf::from(home).join(".claude")
+    if let Some(agent_home) = agent_home(env) {
+        return agent_home.join(".claude");
     }
+    explicit.unwrap_or(default_dir)
 }
 
 fn log(msg: &str) {
@@ -932,6 +941,12 @@ mod tests {
         );
         let probe = env(&[("CLAUDE_CONFIG_DIR", "/tmp/probe/.claude")]);
         assert_eq!(claude_dir(&probe), PathBuf::from("/tmp/probe/.claude"));
+        let custom = env(&[
+            ("MULTICA_AGENT_ID", "agent-1"),
+            ("AGENT_SANDBOX_HOMES", "/data/agent-homes"),
+            ("CLAUDE_CONFIG_DIR", "/tmp/custom/.claude"),
+        ]);
+        assert_eq!(claude_dir(&custom), PathBuf::from("/tmp/custom/.claude"));
     }
 
     #[test]

@@ -98,6 +98,18 @@ echo '{"type":"message","message":{"role":"assistant","content":[{"type":"text",
 jq -e '.agent_id == "agent2" and .cli == "bash" and .machine != ""' /data/handoff/ledger/ws1/issue1/task2.json >/dev/null || fail "handoff ledger"
 jq -e '.agent_id == "agent1" and .exit_code == 0' /data/handoff/ledger/ws1/issue1/task1.json >/dev/null || fail "task end record"
 
+step "stdin is preserved through the sandbox"
+out=$(printf 'stdin-ok\n' | (cd "$root/workdir" && env "${task_env[@]}" AGENT_SANDBOX_HANDOFF=off agent-sandbox cat))
+[ "$out" = stdin-ok ] || fail "sandboxed CLI stdin was not preserved: '$out'"
+
+step "stale handoff temp cleanup"
+touch /data/handoff/.tmpstale
+touch -d '2 hours ago' /data/handoff/.tmpstale
+(cd "$root/workdir" && env "${task_env[@]}" MULTICA_TASK_ID=cleanup1 /usr/local/bin/fleet-agent handoff \
+  --mode=summary --dir=/data/handoff --workspace=ws1 --agent=agent1 --cli=bash --task-root="$root" \
+  --workdir="$root/workdir" --home=/nonexistent --machine=test >/dev/null 2>&1) || true
+[ ! -e /data/handoff/.tmpstale ] || fail "stale Omni-style temp file was not cleaned"
+
 step "refusals and probes"
 (cd "$HOME" && env "${task_env[@]}" agent-sandbox true 2>/dev/null) && fail "task outside /data was not refused"
 (cd "$root/workdir" && env "${task_env[@]}" MULTICA_AGENT_ID=../x agent-sandbox true 2>/dev/null) \

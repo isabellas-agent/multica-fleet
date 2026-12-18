@@ -307,7 +307,9 @@ fn cleanup_temps(a: &Args) {
                 walk(&p, now);
                 continue;
             }
-            if !(name.starts_with('.') && name.ends_with(".tmp")) {
+            let is_temp =
+                name.starts_with('.') && (name.ends_with(".tmp") || name.starts_with(".tmp"));
+            if !is_temp {
                 continue;
             }
             let old = e
@@ -1026,6 +1028,8 @@ fn base_record(a: &Args, env: &BTreeMap<String, String>, now: f64) -> Map<String
     m.insert("started_at".into(), json!(clock::utc_z(now)));
     m.insert("started_epoch".into(), json!(now));
     m.insert("sessions".into(), json!(session_hints(a, env)));
+    m.insert("session_files".into(), json!(a.sessions));
+    m.insert("session_dirs".into(), json!(a.session_dirs));
     let mut homes = Map::new();
     for key in [
         "CLAUDE_CONFIG_DIR",
@@ -1084,6 +1088,18 @@ fn prune(a: &Args, issue: &str, env: &BTreeMap<String, String>) {
 
 // --- task end (push) ---------------------------------------------------------------------------
 
+/// Conservative, consistent token estimate: non-ASCII/code-heavy text can be above 3 chars/token,
+/// so round up at 3 chars per token. Used for the direct-handoff threshold instead of raw bytes/4.
+fn estimate_tokens(text: &str) -> u64 {
+    (text.chars().count() as u64).div_ceil(3)
+}
+
+fn transcript_tokens(path: &Path) -> Option<u64> {
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|text| estimate_tokens(&text))
+}
+
 fn local_transcript_body(path: &str) -> String {
     match parse_session(path) {
         Ok((messages, _)) => messages
@@ -1123,7 +1139,8 @@ fn write_local_transcript(
     match write_atomic(&transcript_abs, body.as_bytes()) {
         Ok(()) => {
             record.insert("transcript".into(), json!(transcript_rel));
-            record.insert("context_tokens".into(), json!(body.len() / 4));
+            record.insert("session_path".into(), json!(path));
+            record.insert("context_tokens".into(), json!(estimate_tokens(&body)));
             true
         }
         Err(e) => {
@@ -1139,6 +1156,7 @@ fn export_artifacts(
     issue: &str,
     record: &mut Map<String, Value>,
 ) {
+    record.insert("session_checked".into(), json!(true));
     let since = record.get("started_epoch").and_then(Value::as_f64);
     let saenv = session_env(a, env);
     let cwd = Path::new(&a.workdir);
@@ -1159,6 +1177,10 @@ fn export_artifacts(
         }
         return;
     };
+    if let Some(path) = source_path.as_deref() {
+        record.insert("session_path".into(), json!(path));
+    }
+    record.insert("session_ref".into(), json!(session.as_str()));
     let bundle_rel = format!("bundles/{}/{}/{}.omnisession", a.workspace, issue, a.task);
     let bundle_abs = Path::new(&a.dir).join(&bundle_rel);
     if !bundle_abs.exists() {
@@ -1172,7 +1194,6 @@ fn export_artifacts(
             Ok(()) => match std::fs::rename(&tmp, &bundle_abs) {
                 Ok(()) => {
                     record.insert("bundle".into(), json!(bundle_rel));
-                    record.insert("session_ref".into(), json!(session));
                 }
                 Err(e) => {
                     let _ = std::fs::remove_file(&tmp);
@@ -1222,8 +1243,8 @@ fn export_artifacts(
         }
         if made {
             record.insert("transcript".into(), json!(transcript_rel));
-            if let Ok(meta) = std::fs::metadata(&transcript_abs) {
-                record.insert("context_tokens".into(), json!(meta.len() / 4));
+            if let Some(tokens) = transcript_tokens(&transcript_abs) {
+                record.insert("context_tokens".into(), json!(tokens));
             }
         }
     }
@@ -1381,6 +1402,7 @@ fn write_indirect(
         .and_then(Value::as_str)
         .map(|rel| Path::new(&a.dir).join(rel))
         .filter(|p| p.is_file());
+    let transcript_from_shared = prev_transcript.is_some();
     let mut transcript_text = prev_transcript
         .as_ref()
         .and_then(|p| std::fs::read_to_string(p).ok())
@@ -1395,26 +1417,69 @@ fn write_indirect(
         })
         .unwrap_or_default();
     let prev_started = pred.get("started_epoch").and_then(Value::as_f64);
-    let local_session = newest_local_session(&prev_sessions, prev_started);
-    let parsed = local_session.as_deref().and_then(|s| parse_session(s).ok());
-    let (messages, files) = parsed.clone().unwrap_or_default();
-    if transcript_text.is_empty()
-        && let Some(session_path) = local_session.as_deref()
-    {
-        if let Ok(parsed) = parse_session(session_path) {
-            let mut t = String::new();
-            for (role, text) in parsed.0 {
-                if role == "tool" {
-                    t.push_str(&format!("- _{}_{}\n", redact(&text), ""));
+    let session_checked = pred
+        .get("session_checked")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let recorded_local = pred
+        .get("session_path")
+        .and_then(Value::as_str)
+        .filter(|p| Path::new(p).is_file())
+        .map(String::from);
+    let mut local_session: Option<String> = None;
+    if !transcript_from_shared {
+        local_session = if same_machine {
+            recorded_local.or_else(|| {
+                if session_checked {
+                    None
                 } else {
-                    t.push_str(&format!("**{}:**\n\n{}\n\n", role, redact(&text)));
+                    // Legacy predecessor record without an exact recorded session path.
+                    newest_local_session(&prev_sessions, prev_started)
                 }
+            })
+        } else {
+            None
+        };
+        if transcript_text.is_empty()
+            && let Some(session_path) = local_session.as_deref()
+        {
+            if let Ok(parsed) = parse_session(session_path) {
+                let mut t = String::new();
+                for (role, text) in parsed.0 {
+                    if role == "tool" {
+                        t.push_str(&format!(
+                            "- _{}_{}
+",
+                            redact(&text),
+                            ""
+                        ));
+                    } else {
+                        t.push_str(&format!(
+                            "**{}:**
+
+{}
+
+",
+                            role,
+                            redact(&text)
+                        ));
+                    }
+                }
+                transcript_text = t;
+            } else if let Ok(raw) = std::fs::read_to_string(session_path) {
+                transcript_text = redact(&raw);
             }
-            transcript_text = t;
-        } else if let Ok(raw) = std::fs::read_to_string(session_path) {
-            transcript_text = redact(&raw);
         }
     }
+    let (messages, files): (Vec<(String, String)>, Vec<String>) = if transcript_from_shared {
+        // The shared transcript is authoritative; never let an unrelated local session override it.
+        (Vec::new(), Vec::new())
+    } else {
+        local_session
+            .as_deref()
+            .and_then(|s| parse_session(s).ok())
+            .unwrap_or_default()
+    };
     let transcript_path = out_dir.join("transcript.md");
     if let Err(e) = std::fs::write(&transcript_path, transcript_text.as_bytes()) {
         record_error(a, "handoff-transcript-write", &e.to_string());
@@ -1531,18 +1596,38 @@ fn write_indirect(
     if same_machine && prev_workdir_ok && !same_dir {
         println!("ro {prev_workdir}");
     }
-    // Cross-machine/agent resume arguments from the daemon may point at a session that is not
-    // here: drop them so the target starts fresh with the digest.
-    if !same_machine
-        || pred.get("agent_id").and_then(Value::as_str) != Some(a.agent.as_str())
-        || pred.get("cli").and_then(Value::as_str) != Some(a.cli.as_str())
+    // Indirect handoff always starts fresh: strip any stale resume/session argument from the
+    // daemon, including the same-agent/same-CLI missing-session fallback.
+    println!("fresh {}", a.cli);
+    let mut old_files: Vec<String> = Vec::new();
+    if let Some(p) = pred.get("session_path").and_then(Value::as_str)
+        && !p.is_empty()
     {
-        println!("fresh {}", a.cli);
-        if let Some(session) = local_session {
-            println!("old-session {session}");
+        old_files.push(p.to_string());
+    }
+    if let Some(arr) = pred.get("session_files").and_then(Value::as_array) {
+        for s in arr.iter().filter_map(Value::as_str) {
+            if !s.is_empty() && !old_files.iter().any(|x| x == s) {
+                old_files.push(s.to_string());
+            }
         }
-        for s in prev_sessions {
-            println!("old-session {s}");
+    } else {
+        // Legacy record: only file-looking hints, never directory hints.
+        for s in &prev_sessions {
+            let is_file = s.ends_with(".jsonl") || Path::new(s).is_file();
+            if is_file && !old_files.iter().any(|x| x == s) {
+                old_files.push(s.clone());
+            }
+        }
+    }
+    for p in old_files {
+        println!("old-session {p}");
+    }
+    if let Some(arr) = pred.get("session_dirs").and_then(Value::as_array) {
+        for d in arr.iter().filter_map(Value::as_str) {
+            if !d.is_empty() && !a.session_dirs.iter().any(|x| x == d) {
+                println!("old-session-dir {d}");
+            }
         }
     }
     if matches!(a.cli.as_str(), "codex" | "opencode") {
@@ -1650,11 +1735,24 @@ fn run_start(a: &Args) {
         .unwrap_or_default();
     let prev_started = pred.get("started_epoch").and_then(Value::as_f64);
     if same_machine && same_agent && same_cli {
-        // Keep the native resume / cold-resume path only if the session still exists here.
-        let mut hints = prev_sessions.clone();
-        hints.extend(a.sessions.iter().cloned());
-        hints.extend(a.session_dirs.iter().cloned());
-        if newest_local_session(&hints, prev_started).is_some() {
+        // Keep the native resume / cold-resume path only if the predecessor session still exists.
+        let session_checked = pred
+            .get("session_checked")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let exists = if session_checked {
+            match pred.get("session_path").and_then(Value::as_str) {
+                Some(path) => Path::new(path).is_file(),
+                None => pred
+                    .get("session_ref")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty()),
+            }
+        } else {
+            // Legacy record without a recorded session path/ref.
+            newest_local_session(&prev_sessions, prev_started).is_some()
+        };
+        if exists {
             return;
         }
         record_error(
@@ -1677,8 +1775,7 @@ fn run_start(a: &Args) {
             .or_else(|| {
                 pred.get("transcript")
                     .and_then(Value::as_str)
-                    .and_then(|rel| std::fs::metadata(Path::new(&a.dir).join(rel)).ok())
-                    .map(|m| m.len() / 4)
+                    .and_then(|rel| transcript_tokens(&Path::new(&a.dir).join(rel)))
             });
         let threshold = effective_threshold(&env);
         if let (Some(bundle_rel), Some(tokens)) = (bundle_rel, tokens)
@@ -2024,6 +2121,30 @@ mod tests {
         assert_eq!(v["method"], "session/load");
         assert_eq!(v["params"]["sessionId"], "ses_1");
     }
+    #[test]
+    fn cleanup_removes_omni_and_own_stale_temps() {
+        let t = tempfile::tempdir().unwrap();
+        let omni_tmp = t.path().join(".tmpAbCdEf");
+        let own_tmp = t.path().join(".issue.task.123.tmp");
+        std::fs::write(&omni_tmp, "x").unwrap();
+        std::fs::write(&own_tmp, "x").unwrap();
+        for p in [&omni_tmp, &own_tmp] {
+            let status = Command::new("touch")
+                .args(["-d", "2 hours ago"])
+                .arg(p)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        let a = Args {
+            dir: t.path().to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        cleanup_temps(&a);
+        assert!(!omni_tmp.exists());
+        assert!(!own_tmp.exists());
+    }
+
     #[test]
     fn parses_session_dir_separately() {
         let a = parse_args(&[

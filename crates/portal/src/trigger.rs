@@ -42,11 +42,13 @@ pub async fn check_once(
         .await
         .map_err(|e| e.to_string())?
         .items;
+    let mut keep: Vec<(plan_limits::Kind, String)> = Vec::new();
     for account in accounts {
-        if let Err(e) = check_account(kube, http, config, &account).await {
+        if let Err(e) = check_account(kube, http, config, &account, &mut keep).await {
             tracing::warn!(account = %account.name_any(), error = %e, "handoff fallback account skipped");
         }
     }
+    crate::limits::retain_no_probe(&keep);
     Ok(())
 }
 
@@ -55,6 +57,7 @@ async fn check_account(
     http: &reqwest::Client,
     config: &api::Config,
     account: &api::Account,
+    keep: &mut Vec<(plan_limits::Kind, String)>,
 ) -> Result<(), String> {
     let acc = account.name_any();
     let secret = Api::<Secret>::namespaced(kube.clone(), api::SYSTEM_NAMESPACE)
@@ -62,6 +65,10 @@ async fn check_account(
         .await
         .map_err(|e| e.to_string())?;
     let stored = crate::secrets::profiles_of(secret.as_ref());
+    let subs = subscriptions_of(&stored);
+    for sub in &subs {
+        keep.extend(crate::limits::credentials(sub, plan_limits::now_secs()));
+    }
     let Some(map) = stored.get(AGENTS_ENTRY).and_then(Value::as_object) else {
         return Ok(());
     };
@@ -75,8 +82,8 @@ async fn check_account(
 
     // Which subscriptions are currently at their plan limit (Claude / OpenCode Go).
     let mut exhausted: HashSet<String> = HashSet::new();
-    for sub in subscriptions_of(&stored) {
-        let groups = crate::limits::of_subscription_no_probe(http, config, &sub, false).await;
+    for sub in &subs {
+        let groups = crate::limits::of_subscription_no_probe(http, config, sub, false).await;
         let rate_limited = groups.iter().any(|(_, g)| {
             g.windows
                 .iter()
@@ -123,7 +130,7 @@ async fn check_account(
                 .unwrap_or("")
                 .to_string()
         };
-        let issues = match client.issues(&ws.id).await {
+        let issues = match client.open_issues(&ws.id).await {
             Ok(i) => i,
             Err(e) => {
                 tracing::warn!(workspace = %ws.id, error = %e.reason(), "fallback: issues");
