@@ -52,7 +52,7 @@ pub fn cleanup_pending_duration(e: &Error) -> Option<Duration> {
 
 /// Agent profiles (and legacy token sets) the portal keeps in `fleet-system`: copied into the
 /// account namespace, with the profiles' MCP servers resolved from the `McpServer`s in
-/// `fleet-system`; copies whose source is gone are deleted.
+/// `fleet-system` and the allowed `SharedSkillset`s added; copies whose source is gone are deleted.
 async fn sync_copies(account: &Account, ctx: &Ctx, ns: &str) -> Result<(), Error> {
     let name = account.name_any();
     let sources = Api::<Secret>::namespaced(ctx.client.clone(), SYSTEM_NAMESPACE)
@@ -66,8 +66,13 @@ async fn sync_copies(account: &Account, ctx: &Ctx, ns: &str) -> Result<(), Error
     let server_api = Api::<api::McpServer>::namespaced(ctx.client.clone(), SYSTEM_NAMESPACE);
     let provider_api =
         Api::<api::PiSharedProvider>::namespaced(ctx.client.clone(), SYSTEM_NAMESPACE);
+    let shared_api = Api::<api::SharedSkillset>::namespaced(ctx.client.clone(), SYSTEM_NAMESPACE);
     let lp = ListParams::default();
-    let (servers, pi_providers) = tokio::try_join!(server_api.list(&lp), provider_api.list(&lp))?;
+    let (servers, pi_providers, shared_skillsets) = tokio::try_join!(
+        server_api.list(&lp),
+        provider_api.list(&lp),
+        shared_api.list(&lp)
+    )?;
     // Resolve the API keys of shared providers that reference a Secret, so the per-task
     // `shared_<name>` profiles carry them. A missing Secret/key leaves the variable unset (the
     // provider's catalog still exists and the portal lists a CRD fallback).
@@ -111,6 +116,7 @@ async fn sync_copies(account: &Account, ctx: &Ctx, ns: &str) -> Result<(), Error
         &sources,
         &servers.items,
         &pi_providers.items,
+        &shared_skillsets.items,
         &shared_keys,
     );
     let target = Api::<Secret>::namespaced(ctx.client.clone(), ns);
@@ -153,7 +159,8 @@ pub async fn run(ctx: Arc<Ctx>) {
                     .map(|a| kube::runtime::reflector::ObjectRef::<Account>::new(a))
             },
         )
-        // an admin changed an MCP server or Pi shared provider: every account's profiles are resolved again
+        // an admin changed an MCP server, Pi shared provider or shared skill set: every account's
+        // profiles are resolved again
         .reconcile_all_on(
             watcher(
                 Api::<api::McpServer>::namespaced(client.clone(), SYSTEM_NAMESPACE),
@@ -165,6 +172,14 @@ pub async fn run(ctx: Arc<Ctx>) {
         .reconcile_all_on(
             watcher(
                 Api::<api::PiSharedProvider>::namespaced(client.clone(), SYSTEM_NAMESPACE),
+                watcher::Config::default(),
+            )
+            .touched_objects()
+            .filter_map(|r| async move { r.ok().map(|_| ()) }),
+        )
+        .reconcile_all_on(
+            watcher(
+                Api::<api::SharedSkillset>::namespaced(client.clone(), SYSTEM_NAMESPACE),
                 watcher::Config::default(),
             )
             .touched_objects()

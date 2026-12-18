@@ -8,10 +8,11 @@
 //! key `<profile>.json` per profile:
 //! `{"description", "vars", "mcpServers": [names], "skillsets": [names]}`. The controller copies it
 //! into `fleet-<account>` as `env-profiles` and resolves the MCP server names from the `McpServer`
-//! resources the account may use (`api::mcp`). Variables are plain environment variables: their
-//! values are shown and edited like any other setting. MCP servers cannot be configured here, only
-//! picked. Skill sets are picked here too; the machine installs their skills into the task's
-//! workdir and keeps two profiles referencing the same set from adding its skills twice.
+//! resources the account may use (`api::mcp`), and adds the allowed `SharedSkillset`s. Variables
+//! are plain environment variables: their values are shown and edited like any other setting. MCP
+//! servers and skill sets cannot be configured here, only picked (personal skill sets from the
+//! Skills page and shared ones from the cluster); the machine installs their skills into the
+//! task's workdir and keeps two profiles referencing the same set from adding its skills twice.
 
 use std::collections::BTreeMap;
 
@@ -425,6 +426,8 @@ pub struct ProfileView {
     pub mcp_needs: Vec<String>,
     /// Skill sets picked by this profile.
     pub skillsets: Vec<String>,
+    /// Skill sets this profile names that the user can no longer use.
+    pub skillsets_gone: Vec<String>,
 }
 
 impl ProfileView {
@@ -436,10 +439,15 @@ impl ProfileView {
     }
 }
 
-fn view(name: &str, p: &Value, visible: &[McpView]) -> ProfileView {
+fn view(name: &str, p: &Value, visible: &[McpView], available_skillsets: &[String]) -> ProfileView {
     let vars = vars_of(p);
     let mcp = mcp_of(p);
     let skillsets = skillsets_of(p);
+    let skillsets_gone = skillsets
+        .iter()
+        .filter(|k| !available_skillsets.contains(k))
+        .cloned()
+        .collect();
     let mut needs: Vec<String> = visible
         .iter()
         .filter(|v| mcp.contains(&v.name))
@@ -461,6 +469,7 @@ fn view(name: &str, p: &Value, visible: &[McpView]) -> ProfileView {
         mcp,
         mcp_needs: needs,
         skillsets,
+        skillsets_gone,
     }
 }
 
@@ -503,14 +512,22 @@ async fn render(
     let stored = load_profiles(st, &acc).await?;
     let mut mcp = visible_mcp(&all_mcp(st).await?, &user.groups);
     mcp.extend(user_views(&stored));
+    let shared_all = crate::shared_skillsets::all(st).await?;
+    let mut skillsets: Vec<String> =
+        crate::skills::Store::new(&st.0.config.portal_skills_dir, &acc)
+            .map(|s| s.list().into_iter().map(|x| x.name).collect())
+            .unwrap_or_default();
+    skillsets.extend(crate::shared_skillsets::allowed_names(
+        &shared_all,
+        &user.groups,
+    ));
+    skillsets.sort();
+    skillsets.dedup();
     let profiles = stored
         .iter()
         .filter(|(n, _)| is_profile(n))
-        .map(|(n, p)| view(n, p, &mcp))
+        .map(|(n, p)| view(n, p, &mcp, &skillsets))
         .collect();
-    let skillsets = crate::skills::Store::new(&st.0.config.portal_skills_dir, &acc)
-        .map(|s| s.list().into_iter().map(|x| x.name).collect())
-        .unwrap_or_default();
     Ok((
         status,
         page(ProfilesPage {
@@ -584,15 +601,27 @@ async fn profile_save(
     let mut profiles = load_profiles(&st, &acc).await?;
     let mut visible = visible_mcp(&all_mcp(&st).await?, &user.groups);
     visible.extend(user_views(&profiles));
-    let available_skillsets: Vec<String> =
+    let shared_all = crate::shared_skillsets::all(&st).await?;
+    let mut available_skillsets: Vec<String> =
         crate::skills::Store::new(&st.0.config.portal_skills_dir, &acc)
             .map(|s| s.list().into_iter().map(|x| x.name).collect())
             .unwrap_or_default();
+    available_skillsets.extend(crate::shared_skillsets::allowed_names(
+        &shared_all,
+        &user.groups,
+    ));
+    available_skillsets.sort();
+    available_skillsets.dedup();
     let chosen_skillsets: Vec<String> = available_skillsets
         .iter()
         .filter(|n| f.extra.contains_key(&format!("skillset:{n}")))
         .cloned()
         .collect();
+    let unknown_skillset = f
+        .extra
+        .keys()
+        .filter_map(|k| k.strip_prefix("skillset:"))
+        .find(|k| !available_skillsets.iter().any(|n| n == k));
     let result = if !valid_name(&name) {
         Err("Name: lowercase letters, digits and -, at most 30.".to_string())
     } else if let Some(bad) = chosen
@@ -600,6 +629,8 @@ async fn profile_save(
         .find(|c| !visible.iter().any(|v| &v.name == *c))
     {
         Err(format!("MCP server {bad} is not available to you."))
+    } else if let Some(bad) = unknown_skillset {
+        Err(format!("Skill set {bad} is not available to you."))
     } else if editing && !profiles.contains_key(&name) {
         Err(format!(
             "The profile named {name} no longer exists; reload the page."
@@ -748,7 +779,7 @@ mod tests {
                 .unwrap(),
         );
         let visible = visible_mcp(&[server], &[]);
-        let v = view("gitea", &back["gitea"], &visible);
+        let v = view("gitea", &back["gitea"], &visible, &["ops".into()]);
         assert_eq!(v.vars_text, "GH_TOKEN=t"); // values are shown
         assert_eq!(v.mcp_gone, ["gone"]);
         assert_eq!(v.mcp_needs, ["GITEA_TOKEN"]);

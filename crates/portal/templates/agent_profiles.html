@@ -32,8 +32,8 @@
       </div>
     </fieldset>
     <fieldset>
-      <legend>Skill sets <small class="hint">markdown skills its agents can use (<a href="/skills">manage</a>)</small></legend>
-      {% if skillsets.is_empty() %}<p class="hint">No skill sets yet.</p>{% endif %}
+      <legend>Skill sets <small class="hint">markdown skills its agents can use: your own (<a href="/skills">manage</a>) and the admins' shared sets for your groups (read-only)</small></legend>
+      {% if skillsets.is_empty() %}<p class="hint">No skill sets available to you yet.</p>{% endif %}
       <div class="choice-list">
       {% for k in skillsets %}
         <label class="choice">
@@ -79,6 +79,7 @@
           {% for k in p.skillsets %}<span class="tag" title="skill set">✦ {{ k }}</span>{% endfor %}
         </div>
         {% if !p.mcp_gone.is_empty() %}<small class="cell-sub error">No longer available to you (skipped): {{ p.mcp_gone.join(", ") }}</small>{% endif %}
+        {% if !p.skillsets_gone.is_empty() %}<small class="cell-sub error">Skill sets no longer available to you (skipped): {{ p.skillsets_gone.join(", ") }}</small>{% endif %}
         {% if !p.mcp_needs.is_empty() %}<small class="cell-sub warn">Its MCP servers need {{ p.mcp_needs.join(", ") }}: set them here or in another profile of the same agent.</small>{% endif %}
       </div>
       <div class="actions end">

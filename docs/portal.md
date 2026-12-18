@@ -15,8 +15,8 @@ the browser never talks to Kubernetes, and no page needs inline JavaScript or st
 | Usage | `/usage` | user | used percent and reset of the 5-hour / week (OpenCode Go also month) windows: each subscription once (asked by the portal itself, no machine needed), then the machines' own CLI logins (see below); loaded with a spinner |
 | Machine profiles | `/profiles` | user | read-only list of the admin-managed `MachineProfile`s, including egress preset names (or "allow all"), validity, "your machines" on each profile with their Multica runtimes (provider + online/offline) |
 | MCP servers | `/mcp` | user | own streamable-HTTP MCP servers (URL, headers) and a read-only table of the admin-configured ones (users see those available to them, admins all) |
-| Agent profiles | `/agent-profiles` | user | named sets of environment variables (values shown and editable: "List" tab with key/value rows or "Text" tab with one `KEY=value` box), MCP servers visible to the user's groups and skill sets (picked in the profile dialog); the list shows a profile's MCP servers, skill sets and its number of variables |
-| Skills | `/skills` | user | skill sets (folders) with skills (markdown files) in a tree next to the navigation; split-pane editor (CodeMirror 6 source, rendered preview, Ctrl/Cmd+S saves); upload a markdown file, a folder (a folder of `.md` files, or `<name>/SKILL.md`) or a skill set ZIP (stored or deflated; "New set from ZIP" creates the set from its top-level folder or file name); download a skill set as a ZIP file (button in the set row); agent profiles pick the sets |
+| Agent profiles | `/agent-profiles` | user | named sets of environment variables (values shown and editable: "List" tab with key/value rows or "Text" tab with one `KEY=value` box), MCP servers visible to the user's groups and skill sets (own and allowed shared sets, picked in the profile dialog); the list shows a profile's MCP servers, skill sets (and ones no longer available) and its number of variables |
+| Skills | `/skills` | user | two tabs: "Your skill sets" (folders) with skills (markdown files) in a tree next to the navigation; split-pane editor (CodeMirror 6 source, rendered preview, Ctrl/Cmd+S saves); upload a markdown file, a folder (a folder of `.md` files, or `<name>/SKILL.md`) or a skill set ZIP (stored or deflated; "New set from ZIP" creates the set from its top-level folder or file name); download a skill set as a ZIP file (button in the set row); "Shared skill sets" is the read-only view of the `SharedSkillset`s visible to the user's groups (download ZIP too); agent profiles pick both kinds of sets |
 | Subscriptions | `/subscriptions` | user | CLI logins: one subscription = one CLI (harness) + one credential (a token, an API key or the CLI's login file, see below); "Open login terminal" runs a CLI's login command on a running machine |
 | Account | `/account` | user | without a linked Multica user: only the onboarding dialog (no navigation; says where in Multica to create a key); linked: account facts and "Replace Multica key" |
 | Audit log | `/audit` | admin | the whole audit log with filters (action, who) |
@@ -48,8 +48,9 @@ resolves them against the `McpServer` resources in `fleet-system` and the accoun
 (`Account.spec.owner.groups`, refreshed at every login) and writes the full MCP configuration into
 the copy. A server the user may not see, or an invalid one, is dropped there. Users cannot write MCP
 configuration for the admin servers — the profile dialog lists the servers they may use, with the `${VAR}`
-placeholders a profile has to provide. `skillsets` also holds *names* of the account's skill sets;
-the profile dialog lists the account's sets with checkboxes.
+placeholders a profile has to provide. `skillsets` also holds *names* of the account's skill sets
+and of the `SharedSkillset`s allowed to the user's OIDC groups; the profile dialog lists both with
+checkboxes and refuses sets outside the groups (a saved set that is no longer allowed is skipped).
 
 Users can add their own streamable-HTTP servers (URL + optional headers, no stdio) on the **MCP servers**
 page (`/mcp`, which also lists the admin `McpServer`s read-only). They live in key `user-mcp.map` of the
@@ -80,15 +81,23 @@ no example credentials or example manifests (those are in `operations.md`).
 
 ## Skills
 
+The **Shared skill sets** tab of `/skills` lists the admins' `SharedSkillset` resources in
+`fleet-system` (`kubectl -n fleet-system get sharedskillsets`): name, description, groups and skills
+are read-only (admins also see invalid/unavailable ones); users only see valid sets their OIDC groups
+allow. The controller copies the allowed sets into the account `env-profiles` key `shared-skillsets`;
+`agent-env-profile` installs a picked shared set under its name (when no personal set of that name
+exists) exactly like `$AGENT_SKILLS_DIR/<set>/<skill>.md`.
+
 Per account, skills live in a directory: `<FLEET_PORTAL_SKILLS_DIR>/<account>/<set>/<skill>.md` (chart: a
 PVC at `/var/lib/multica-fleet/skills`, `portal.skills`). Names: letters, digits, `_ - .`, 64 characters;
-limits: 256 KiB per skill, 100 sets, 200 skills per set. The editor is a vendored CodeMirror 6 +
+limits: 256 KiB per skill, 100 sets, 200 skills per set; `SharedSkillset` uses the same name and size
+limits. The editor is a vendored CodeMirror 6 +
 `marked` + DOMPurify bundle (`static/skills-editor.js`, built from `static/skills-editor.src.js` with
 esbuild); the Skills page alone allows inline styles in its CSP because CodeMirror injects them.
 Skills can also be uploaded from the Skills page: a markdown file becomes a skill named after its file (or front matter `name:`), a folder becomes all its `.md` files (`<dir>/SKILL.md` becomes `<dir>`). A ZIP file is unpacked the same way (its `.md` entries; STORED or DEFLATE, 256 KiB per skill, 8 MiB unpacked per upload) and can be uploaded into an existing set or, with "New set from ZIP", creates a set named after the ZIP's single top-level folder (or the file name). Limits are the same as in the editor (256 KiB per skill, 200 skills per set, 8 MiB per upload). Each skill set can be downloaded as a ZIP file (`/skills/sets/{set}/download`, button in the set row): stored uncompressed, entries `<set>/<skill>.md`.
 
-Skill sets are picked on **agent profiles** (`skillsets` in the profile entry, edited in the
-profile dialog), not on the agent itself. An agent gets the union of the sets of its profiles (plus
+Skill sets (personal or shared) are picked on **agent profiles** (`skillsets` in the profile entry,
+edited in the profile dialog), not on the agent itself. An agent gets the union of the sets of its profiles (plus
 any legacy `skillsets` left in its agents map entry), deduplicated so two profiles naming the same
 set install its skills only once. On the machine, `agent-env-profile` (`fleet-agent env-profile`) copies them at task start
 from `$AGENT_SKILLS_DIR` (default `/etc/multica-agent-runtime/skills`, same layout without the

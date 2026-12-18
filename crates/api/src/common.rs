@@ -36,6 +36,10 @@ pub const PI_PROVIDERS_KEY: &str = "pi-providers";
 /// Key in the env profiles Secret with the generated OMP `models.yml` document. Same shape as
 /// [`PI_PROVIDERS_KEY`], but with OMP's API-key syntax (bare environment variable names).
 pub const OMP_PROVIDERS_KEY: &str = "omp-providers";
+/// Key in the env profiles Secret with the `SharedSkillset`s the account's groups may use:
+/// `{"<set>": {"description": "...", "skills": {"<skill>": "<markdown>"}}}`. Not a `.json` key,
+/// so it is never read as a profile; the machine's profile shim installs picked shared sets.
+pub const SHARED_SKILLSETS_KEY: &str = "shared-skillsets";
 
 /// Namespace of an account's machines.
 pub fn account_namespace(account: &str) -> String {

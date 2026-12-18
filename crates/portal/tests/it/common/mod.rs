@@ -213,6 +213,41 @@ pub async fn kube_with(items: Vec<Value>, machines: Vec<Value>) -> MockServer {
         ))
         .mount(&s)
         .await;
+    // Shared skill sets: "team" for everyone, "devops" for group dev, one invalid
+    Mock::given(method("GET"))
+        .and(path(format!("{NS_API}/fleet-system/sharedskillsets")))
+        .respond_with(list(
+            "SharedSkillsetList",
+            vec![
+                json!({
+                    "apiVersion": "fleet.niki-on-github.github.io/v1alpha1",
+                    "kind": "SharedSkillset",
+                    "metadata": {"name": "team", "namespace": "fleet-system"},
+                    "spec": {
+                        "description": "Shared team skills",
+                        "skills": {"review": "---\nname: review\ndescription: Review\n---\n# Review\n"}
+                    }
+                }),
+                json!({
+                    "apiVersion": "fleet.niki-on-github.github.io/v1alpha1",
+                    "kind": "SharedSkillset",
+                    "metadata": {"name": "devops", "namespace": "fleet-system"},
+                    "spec": {
+                        "description": "DevOps skills",
+                        "groups": ["dev"],
+                        "skills": {"ci": "# CI\n"}
+                    }
+                }),
+                json!({
+                    "apiVersion": "fleet.niki-on-github.github.io/v1alpha1",
+                    "kind": "SharedSkillset",
+                    "metadata": {"name": "broken", "namespace": "fleet-system"},
+                    "spec": {"skills": {"bad/name": "x"}}
+                })
+            ],
+        ))
+        .mount(&s)
+        .await;
     Mock::given(method("GET"))
         .and(path_regex(
             "^/api/v1/namespaces/fleet-system/secrets/[a-z0-9-]+$",

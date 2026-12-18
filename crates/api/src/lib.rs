@@ -10,6 +10,7 @@ pub mod machine;
 pub mod mcp;
 pub mod pi_shared_provider;
 pub mod profile;
+pub mod shared_skillset;
 
 pub use account::{Account, AccountSpec, AccountStatus};
 pub use common::*;
@@ -18,6 +19,7 @@ pub use machine::{Machine, MachinePhase, MachineSpec, MachineStatus};
 pub use mcp::{McpServer, McpServerSpec};
 pub use pi_shared_provider::{PiSecretKeyRef, PiSharedProvider, PiSharedProviderSpec};
 pub use profile::{MachineProfile, MachineProfileSpec};
+pub use shared_skillset::{SharedSkillset, SharedSkillsetSpec};
 
 use kube::CustomResourceExt;
 
@@ -32,6 +34,7 @@ pub fn crds_yaml() -> String {
         MachineProfile::crd(),
         McpServer::crd(),
         PiSharedProvider::crd(),
+        SharedSkillset::crd(),
     ]
     .iter()
     .map(|crd| serde_yaml::to_string(crd).expect("CRD serializes"))
@@ -63,6 +66,13 @@ mod tests {
         let provider = PiSharedProvider::crd();
         assert_eq!(provider.spec.names.kind, "PiSharedProvider");
         assert_eq!(provider.spec.names.plural, "pisharedproviders");
+        let shared = SharedSkillset::crd();
+        assert_eq!(shared.spec.names.kind, "SharedSkillset");
+        assert_eq!(shared.spec.names.plural, "sharedskillsets");
+        assert_eq!(
+            (shared.spec.group.as_str(), shared.spec.scope.as_str()),
+            (GROUP, "Namespaced")
+        );
         for crd in [Account::crd(), Machine::crd(), MachineProfile::crd()] {
             assert_eq!(crd.spec.group, GROUP);
             assert_eq!(crd.spec.versions[0].name, VERSION);
@@ -78,9 +88,9 @@ mod tests {
     }
 
     #[test]
-    fn crds_yaml_has_five_documents() {
+    fn crds_yaml_has_six_documents() {
         let docs = crds_yaml();
-        assert_eq!(docs.matches("kind: CustomResourceDefinition").count(), 5);
+        assert_eq!(docs.matches("kind: CustomResourceDefinition").count(), 6);
     }
 
     // The examples from the plan (main.typ, Custom resources) must parse.

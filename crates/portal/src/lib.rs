@@ -16,6 +16,7 @@ pub mod providers;
 pub mod secrets;
 pub mod session;
 pub mod shared_providers;
+pub mod shared_skillsets;
 pub mod skills;
 pub mod subscriptions;
 pub mod terminal;

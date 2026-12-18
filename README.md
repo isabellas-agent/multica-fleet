@@ -67,10 +67,12 @@ API group `fleet.niki-on-github.github.io/v1alpha1`:
 | `MachineProfile` (`fmp`) | namespaced, **`fleet-system` only** | what a machine runs: image, runtime class, Docker, CLIs, parallel tasks, resources, storage sizes, env, files, node selector, tolerations, egress presets, description. Declarative: admins apply them with kubectl / GitOps; every account may use every profile; profiles elsewhere are ignored |
 | `McpServer` | namespaced, **`fleet-system` only** | an MCP server (stdio command or http/sse url, env/headers with `${VAR}` placeholders) visible to the listed OIDC `groups` (empty = everyone). Declarative only; users add visible servers to their agent profiles |
 | `PiSharedProvider` | namespaced, **`fleet-system` only** | a Pi/Oh My Pi model provider (`baseUrl`, `api`, `apiKey` or `apiKeySecretRef`, `compat`, `models`) visible to the listed OIDC `groups` (empty = everyone); matching providers are merged into the generated Pi/OMP catalogs and can be picked (with a model) on the Agents page without a personal subscription |
+| `SharedSkillset` (`fss`) | namespaced, **`fleet-system` only** | an admin-defined skill set (`description`, `groups`, `skills: {name: markdown}`) visible read-only to the listed OIDC `groups` (empty = everyone); the controller copies allowed sets into the account profiles Secret and users can pick them in agent profiles next to their own sets |
 
 Naming: a **machine profile** (`MachineProfile`) describes the machine (VM, image, Docker, CLIs,
 resources). An **agent profile** (portal page "Agent profiles"; "env profile" inside the image) is a user's named set of variables — tokens and API keys included — plus MCP servers
-picked from the `McpServer`s they may see. An agent uses none, one or several agent profiles; their
+picked from the `McpServer`s they may see, and skill sets from their own Skills page and the
+`SharedSkillset`s their groups may use. An agent uses none, one or several agent profiles; their
 variables and MCP servers are merged per task, and two profiles setting one variable to different
 values are refused (the portal shows the collision and does not save). A **subscription** (page "Subscriptions") is the login of one agent CLI —
 e.g. a Claude Code token (`CLAUDE_CODE_OAUTH_TOKEN`); an agent uses at most one, of its own CLI.
@@ -312,8 +314,8 @@ into weekly PRs. `# renovate-digest:` versions (gh, Oh My Pi: version + SHA256) 
 ## Repository layout
 
 ```
-crates/api            CRDs (Account, Machine, MachineProfile, McpServer, PiSharedProvider), FLEET_* config,
-                      backup hooks, token/URL helpers, crdgen
+crates/api            CRDs (Account, Machine, MachineProfile, McpServer, PiSharedProvider,
+                      SharedSkillset), FLEET_* config, backup hooks, token/URL helpers, crdgen
 crates/multica-client Multica API client (me, runtimes, agents, env)
 crates/plan-limits    plan-limit windows of Claude and OpenCode Go (portal + fleet-agent)
 crates/controller     Account + Machine reconcilers (pure desired-object builders + kube-runtime loops)

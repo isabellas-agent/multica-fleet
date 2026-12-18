@@ -39,6 +39,14 @@ and are copied into `fleet-<account>` by the controller. MCP servers are `McpSer
 `fleet-system` (`kubectl -n fleet-system get mcpservers`); `spec.groups`
 lists the OIDC groups that may use one (the provider's `groups` claim, refreshed at login).
 
+Shared skill sets are `SharedSkillset` resources in `fleet-system` (`kubectl -n fleet-system get
+sharedskillsets`): `spec.description`, `spec.groups` (empty = everyone) and `spec.skills`, a map of
+skill name to markdown content (letters, digits, `_ - .`, at most 64 characters; 256 KiB per skill,
+200 skills per set). The controller resolves the allowed sets into each account's `env-profiles`
+Secret (`shared-skillsets`); the portal shows them read-only on the Skills page's "Shared skill sets"
+tab and lists them for selection in agent profiles only for users in one of the groups. Changing a
+`SharedSkillset` reconciles every account and reaches running machines within seconds.
+
 Pi and Oh My Pi model providers are `PiSharedProvider` resources in `fleet-system`
 (`kubectl -n fleet-system get pisharedproviders`). Each provider has `spec.groups` (empty = everyone),
 `displayName`, `description`, `baseUrl`, `api`, `compat`, a hand-maintained `models` list (`id`,
@@ -112,6 +120,21 @@ spec:
       cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0}
       contextWindow: 128000
       maxTokens: 16384
+---
+apiVersion: fleet.niki-on-github.github.io/v1alpha1
+kind: SharedSkillset
+metadata: {name: devops, namespace: fleet-system}
+spec:
+  description: Shared DevOps skills
+  groups: [developers]                 # empty: every user
+  skills:
+    terraform-review: |
+      ---
+      name: terraform-review
+      description: Review Terraform plan changes
+      ---
+      # Terraform review
+      Check plan output, state drift and destructive changes.
 ```
 
 ### Egress presets
