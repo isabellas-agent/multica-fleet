@@ -182,7 +182,7 @@ WORKDIR /
 # @playwright/test brings the `playwright` CLI; @playwright/mcp pins its own playwright-core.
 # Browsers dir owned by the agent, so `playwright install <browser>` works at runtime.
 # renovate: datasource=npm depName=@playwright/test
-ARG PLAYWRIGHT_VERSION=1.66.0
+ARG PLAYWRIGHT_VERSION=1.66.1
 # renovate: datasource=npm depName=@playwright/mcp
 ARG PLAYWRIGHT_MCP_VERSION=0.0.88
 # renovate: datasource=npm depName=chrome-devtools-mcp
