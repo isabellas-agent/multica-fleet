@@ -186,7 +186,7 @@ ARG PLAYWRIGHT_VERSION=1.66.1
 # renovate: datasource=npm depName=@playwright/mcp
 ARG PLAYWRIGHT_MCP_VERSION=0.0.88
 # renovate: datasource=npm depName=chrome-devtools-mcp
-ARG CHROME_DEVTOOLS_MCP_VERSION=1.16.0
+ARG CHROME_DEVTOOLS_MCP_VERSION=1.17.0
 # renovate: datasource=npm depName=pnpm
 ARG PNPM_VERSION=12.30.1
 # terminal of the management web UI (served from node_modules, no build step)
