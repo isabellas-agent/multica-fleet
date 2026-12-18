@@ -11,10 +11,9 @@
 //!   the link).
 //! - `pi-providers` / `omp-providers`: write `~/.pi/agent/models.json` and
 //!   `~/.omp/agent/models.yml` from the admins' PiSharedProvider resources so model discovery and
-//!   tasks see the configured providers and models. OMP reads only its `models.yml` after the
-//!   first run (JSON is valid YAML); without an `omp-providers` entry it gets the Pi catalog. A
-//!   generated file is tracked by the hash of its content in `.fleet-models` next to it and
-//!   removed (only while unchanged) when the catalog goes away.
+//!   tasks see the configured providers and models. Without an `omp-providers` entry OMP gets the
+//!   Pi catalog. A generated file is tracked by the hash of its content in `.fleet-models` next
+//!   to it and removed (only while unchanged) when the catalog goes away.
 
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -107,7 +106,7 @@ pub fn seed_login_files(p: &Paths) {
     names.sort();
     for name in names {
         let sub = &name[4..name.len() - 5];
-        if sub.is_empty() || sub.contains('/') {
+        if !crate::login_files::valid_subscription(sub) {
             continue;
         }
         let Ok(Some(doc)) = read_doc(&p.profiles.join(&name)) else {
@@ -235,11 +234,6 @@ pub fn sync_pi_providers(p: &Paths) {
     let pi_marker = p.home.join(".pi/agent/.fleet-models");
     let omp_path = p.home.join(".omp/agent/models.yml");
     let omp_marker = p.home.join(".omp/agent/.fleet-models");
-    let legacy_omp_json = p.home.join(".omp/agent/models.json");
-    // An older script wrote the Pi text to both `models.json` files, tracked by one marker in
-    // ~/.pi/agent: remove that obsolete OMP models.json once, while it is unchanged.
-    let old_marker = std::fs::read_to_string(&pi_marker).unwrap_or_default();
-    let old_marker = old_marker.trim();
     let pi = load_catalog(p, "pi-providers");
     let omp = load_catalog(p, "omp-providers");
     let pi_text = match &pi {
@@ -248,15 +242,9 @@ pub fn sync_pi_providers(p: &Paths) {
     };
     let omp_text = match omp {
         Catalog::Ok(t) => Some(t),
-        Catalog::Missing | Catalog::Error => pi_text.clone(),
+        Catalog::Missing => pi_text.clone(),
+        Catalog::Error => None,
     };
-    if omp_text.is_some()
-        && !old_marker.is_empty()
-        && let Ok(t) = std::fs::read_to_string(&legacy_omp_json)
-        && sha256(&t) == old_marker
-    {
-        let _ = std::fs::remove_file(&legacy_omp_json);
-    }
     sync_target(&pi_path, &pi_marker, pi_text.as_deref());
     sync_target(&omp_path, &omp_marker, omp_text.as_deref());
 }
@@ -397,9 +385,15 @@ mod tests {
         )
         .unwrap();
         std::fs::write(p.profiles.join("sub_none.json"), r#"{"vars": {"X": "1"}}"#).unwrap();
+        std::fs::write(
+            p.profiles.join("sub_...json"),
+            r#"{"vars": {"PI_AUTH_JSON": "{\"evil\":1}"}}"#,
+        )
+        .unwrap();
         sync_once(&p);
         let file = p.subscriptions.join("team/auth.json");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"a\":1}\n");
+        assert!(!p.subscriptions.parent().unwrap().join("auth.json").exists());
         let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         assert!(!p.subscriptions.join("none").exists());

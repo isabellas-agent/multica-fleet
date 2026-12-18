@@ -1,5 +1,5 @@
 #!/bin/sh
-# MULTICA_OPENCODE_PATH target: applies the env profiles of AGENT_ENV_PROFILE or of the task's agent (MULTICA_AGENT_ID → agents.map; agent-env-profile),
+# MULTICA_OPENCODE_PATH target: applies the env profiles of the task's agent (MULTICA_AGENT_ID → agents.map; agent-env-profile),
 # then execs ENV_PROFILE_NEXT_OPENCODE (the cold-resume guard, the sandbox shim or the real opencode)
-[ -n "${AGENT_ENV_PROFILE:-}${MULTICA_AGENT_ID:-}" ] || exec "${ENV_PROFILE_NEXT_OPENCODE:-opencode}" "$@"
+[ -n "${MULTICA_AGENT_ID:-}" ] || exec "${ENV_PROFILE_NEXT_OPENCODE:-opencode}" "$@"
 exec /usr/local/bin/agent-env-profile opencode "$@"

@@ -5,8 +5,8 @@
 //! (`imagePullPolicy: Always`, `sleep infinity`) keeps the pod, and with it the image, on every node,
 //! so the kubelet's image GC keeps it. A new click changes a pod-template annotation: the pods are
 //! replaced and pull the current digest of moving tags (e.g. `:main`) again. Prefetching one image
-//! or all of them is the same call with a different image list; "Remove" deletes the DaemonSets.
-//! The earlier single DaemonSet `machine-image-prefetch` is deleted on the next start/remove.
+//! or all of them is the same call with a different image list; an all-image refresh also removes
+//! prefetches of images no longer in use, and "Remove" deletes the DaemonSets.
 //!
 //! Kata: the image is pulled by the node's containerd, which Kata's runtime classes share (unless a
 //! confidential guest-pull setup is used, where nothing can be prefetched on the host).
@@ -207,9 +207,15 @@ pub async fn status(kube: &kube::Client, images: Vec<String>) -> Status {
     Status { images }
 }
 
-/// (Re)starts the prefetch of these images and drops the legacy single DaemonSet.
-pub async fn start(kube: &kube::Client, images: &[String], stamp: &str) -> Result<(), kube::Error> {
-    delete(kube, NAME).await?;
+/// (Re)starts the prefetch of these images. `prune_stale` deletes per-image DaemonSets that are
+/// no longer in `images` (an all-image refresh); a single-image start keeps the others.
+pub async fn start(
+    kube: &kube::Client,
+    images: &[String],
+    stamp: &str,
+    prune_stale: bool,
+) -> Result<(), kube::Error> {
+    let wanted: std::collections::BTreeSet<String> = images.iter().map(|i| name_for(i)).collect();
     for image in images {
         api(kube)
             .patch(
@@ -218,6 +224,18 @@ pub async fn start(kube: &kube::Client, images: &[String], stamp: &str) -> Resul
                 &Patch::Apply(&daemonset(image, stamp)),
             )
             .await?;
+    }
+    if prune_stale {
+        let list = api(kube)
+            .list(&ListParams::default().labels(&format!("app.kubernetes.io/name={NAME}")))
+            .await?;
+        for d in list.items {
+            if let Some(n) = d.metadata.name
+                && !wanted.contains(&n)
+            {
+                delete(kube, &n).await?;
+            }
+        }
     }
     Ok(())
 }
@@ -230,12 +248,11 @@ async fn delete(kube: &kube::Client, name: &str) -> Result<(), kube::Error> {
     }
 }
 
-/// Removes the prefetch of one image, or of all (also the legacy DaemonSet and images no longer in use).
+/// Removes the prefetch of one image, or of all images no longer in use.
 pub async fn stop(kube: &kube::Client, image: Option<&str>) -> Result<(), kube::Error> {
     if let Some(image) = image {
         return delete(kube, &name_for(image)).await;
     }
-    delete(kube, NAME).await?;
     let list = api(kube)
         .list(&ListParams::default().labels(&format!("app.kubernetes.io/name={NAME}")))
         .await?;

@@ -33,6 +33,9 @@ pub const TTL: Duration = Duration::from_secs(300);
 /// A manual refresh asks again only for answers at least this old: clicking the button over and
 /// over must not hammer the providers (Anthropic rate-limits its usage endpoint).
 pub const MIN_REFRESH: Duration = Duration::from_secs(30);
+/// How often the background trigger may spend a Claude Messages API probe for a `setup-token`
+/// credential whose usage endpoint refuses it.
+pub const TRIGGER_PROBE_TTL: Duration = Duration::from_secs(30 * 60);
 
 pub const CLAUDE_LABEL: &str = "Plan limits";
 pub const GO_LABEL: &str = "OpenCode Go";
@@ -102,6 +105,12 @@ fn trigger_checker() -> &'static Checker {
     C.get_or_init(Checker::new)
 }
 
+/// Long-lived cache of the trigger's Messages API fallback for setup-token credentials.
+fn trigger_probe_checker() -> &'static Checker {
+    static C: OnceLock<Checker> = OnceLock::new();
+    C.get_or_init(Checker::new)
+}
+
 pub fn endpoints(cfg: &api::Config) -> Endpoints {
     Endpoints {
         claude_usage_url: cfg.portal_claude_limits_url.clone(),
@@ -112,9 +121,10 @@ pub fn endpoints(cfg: &api::Config) -> Endpoints {
     }
 }
 
-/// Drops cached no-probe trigger answers for credentials no longer present in the account set.
-pub fn retain_no_probe(keep: &[(plan_limits::Kind, String)]) {
+/// Drops cached trigger answers for credentials no longer present in the account set.
+pub fn retain_trigger(keep: &[(plan_limits::Kind, String)]) {
     trigger_checker().retain(keep);
+    trigger_probe_checker().retain(keep);
 }
 
 /// The limit groups of one subscription (answers are cached for [`TTL`]; `refresh` accepts only
@@ -126,20 +136,30 @@ pub async fn of_subscription(
     refresh: bool,
 ) -> Vec<(&'static str, LimitGroup)> {
     let ep = endpoints(cfg);
-    of_subscription_with(http, &ep, sub, refresh, checker()).await
+    of_subscription_with(http, &ep, sub, refresh, checker(), None).await
 }
 
-/// Background-trigger variant: identical limits check with the Claude Messages API probe forced
-/// off, so the periodic loop never spends tokens when nobody is viewing the Usage page.
-pub async fn of_subscription_no_probe(
+/// Background-trigger variant. It normally avoids the paid Claude Messages API probe, but a
+/// `claude setup-token` credential's usage endpoint refuses it (`403 NO_SCOPE`); for those the
+/// trigger falls back to a throttled probe (cached up to [`TRIGGER_PROBE_TTL`]).
+pub async fn of_subscription_for_trigger(
     http: &reqwest::Client,
     cfg: &api::Config,
     sub: &Subscription,
     refresh: bool,
 ) -> Vec<(&'static str, LimitGroup)> {
     let mut ep = endpoints(cfg);
+    let probe_ep = endpoints(cfg);
     ep.claude_probe_url = "off".into();
-    of_subscription_with(http, &ep, sub, refresh, trigger_checker()).await
+    of_subscription_with(
+        http,
+        &ep,
+        sub,
+        refresh,
+        trigger_checker(),
+        Some((&probe_ep, trigger_probe_checker(), TRIGGER_PROBE_TTL)),
+    )
+    .await
 }
 
 async fn of_subscription_with(
@@ -148,6 +168,7 @@ async fn of_subscription_with(
     sub: &Subscription,
     refresh: bool,
     checker: &Checker,
+    probe_fallback: Option<(&Endpoints, &Checker, Duration)>,
 ) -> Vec<(&'static str, LimitGroup)> {
     let max_age = if refresh { MIN_REFRESH } else { TTL };
     let mut out = vec![];
@@ -155,7 +176,22 @@ async fn of_subscription_with(
         if !ep.enabled(kind) {
             continue;
         }
-        let checked = checker.check(http, ep, kind, &cred, max_age).await;
+        let mut checked = checker.check(http, ep, kind, &cred, max_age).await;
+        let needs_probe = kind == Kind::Claude
+            && checked.last_good.is_none()
+            && match &checked.result {
+                // A revoked token fails the probe too and is not a plan-limit answer.
+                Err(e) => e != "token expired or revoked",
+                Ok(w) => w.is_empty(),
+            };
+        if needs_probe
+            && let Some((probe_ep, probe_checker, max_age)) = probe_fallback
+            && probe_ep.claude_probe_url != "off"
+        {
+            checked = probe_checker
+                .check(http, probe_ep, kind, &cred, max_age)
+                .await;
+        }
         // a long-lived `claude setup-token` token has no profile scope and a Zen key is not a Go
         // login: a property of the credential, not an error to show (the usage page notes it) —
         // with the Messages API fallback on, the setup-token still gets its windows from there
@@ -216,6 +252,59 @@ mod tests {
         );
         assert!(
             credentials(&sub(&[("OTHER", "x"), ("OMP_AUTH_JSON", "not json")]), 0.0).is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn setup_token_trigger_uses_throttled_messages_probe() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/usage"))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/messages"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("anthropic-ratelimit-unified-5h-utilization", "1.0")
+                    .insert_header("anthropic-ratelimit-unified-5h-reset", "1797364800")
+                    .insert_header("anthropic-ratelimit-unified-5h-status", "rejected"),
+            )
+            .mount(&server)
+            .await;
+        let ep = Endpoints {
+            claude_usage_url: format!("{}/usage", server.uri()),
+            claude_probe_url: format!("{}/messages", server.uri()),
+            claude_probe_model: "claude-haiku-5-5".into(),
+            go_url: "off".into(),
+            user_agent: "test".into(),
+        };
+        let mut no_probe = ep.clone();
+        no_probe.claude_probe_url = "off".into();
+        let sub = sub(&[(CLAUDE_TOKEN_VAR, "sk-ant-oat01-token")]);
+        let groups = of_subscription_with(
+            &reqwest::Client::new(),
+            &no_probe,
+            &sub,
+            true,
+            &Checker::new(),
+            Some((&ep, &Checker::new(), TRIGGER_PROBE_TTL)),
+        )
+        .await;
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].0, CLAUDE_LABEL);
+        assert!(
+            groups[0]
+                .1
+                .windows
+                .iter()
+                .any(|w| w.status == "rate-limited" && w.percent >= 100.0),
+            "{:?}",
+            groups[0].1
         );
     }
 }

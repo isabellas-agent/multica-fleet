@@ -336,14 +336,11 @@ fn model_switched(requested: Option<&ModelKey>, last: Option<&str>, env: &EnvMap
     };
     let last_norm = normalize(Some(last), env);
     match requested {
-        ModelKey::Family(family) => {
-            let last_text = match last_norm {
-                Some(ModelKey::Exact(s)) => s,
-                Some(ModelKey::Family(f)) => format!("('family', '{f}')"),
-                None => "None".into(),
-            };
-            !format!("-{last_text}-").contains(&format!("-{family}-"))
-        }
+        ModelKey::Family(family) => match last_norm {
+            Some(ModelKey::Family(f)) => f != *family,
+            Some(ModelKey::Exact(s)) => !s.contains(&format!("-{family}-")),
+            None => true,
+        },
         ModelKey::Exact(s) => last_norm != Some(ModelKey::Exact(s.clone())),
     }
 }
@@ -924,6 +921,16 @@ mod tests {
         assert!(!model_switched(
             Some(&ModelKey::Exact("claude-opus-5-5".into())),
             last,
+            &e
+        ));
+        assert!(!model_switched(
+            Some(&ModelKey::Family("sonnet".into())),
+            Some("sonnet"),
+            &e
+        ));
+        assert!(model_switched(
+            Some(&ModelKey::Family("sonnet".into())),
+            Some("opus"),
             &e
         ));
     }

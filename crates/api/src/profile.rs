@@ -201,12 +201,107 @@ pub struct MachineProfileStatus {
     pub message: Option<String>,
 }
 
+/// Environment variable names the machine runtime sets itself; a profile must not override them
+/// (in particular `MULTICA_TOKEN` from the key Secret, which container `env` would override over
+/// `envFrom`).
+pub fn reserved_env(name: &str) -> bool {
+    [
+        "MULTICA_",
+        "FLEET_",
+        "ENV_PROFILE_NEXT_",
+        "AGENT_SANDBOX_",
+        "COLD_RESUME_",
+        "HANDOFF_",
+    ]
+    .iter()
+    .any(|p| name.starts_with(p))
+        || [
+            "HOME",
+            "PATH",
+            "PWD",
+            "OLDPWD",
+            "SHLVL",
+            "USER",
+            "DIND_MODE",
+            "AGENT_PROFILES_DIR",
+            "LD_PRELOAD",
+            "LD_AUDIT",
+            "_",
+        ]
+        .contains(&name)
+}
+
+/// Kubernetes container env name (`[-._a-zA-Z][-._a-zA-Z0-9]*`), bounded for sanity.
+pub fn valid_env_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    (1..=128).contains(&name.len())
+        && bytes
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'_' | b'.' | b'-'))
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+fn valid_mount_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 1024
+        && !path.contains('\0')
+        && path.starts_with('/')
+        && path != "/"
+        && !path.ends_with('/')
+        && path[1..]
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+fn valid_config_map_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 253
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
 /// Checks a profile before machines use it (profiles are admin-written, so only consistency).
 pub fn validate(profile: &MachineProfileSpec, cfg: &crate::Config) -> Result<(), String> {
     if profile.image.trim().is_empty() {
         return Err("image is empty".into());
     }
     validate_egress(&profile.egress)?;
+    for (name, value) in &profile.env {
+        if !valid_env_name(name) {
+            return Err(format!(
+                "env.{name}: not a valid environment variable name (letters, digits, _ . -)"
+            ));
+        }
+        if reserved_env(name) {
+            return Err(format!("env.{name}: reserved by the machine runtime"));
+        }
+        if value.contains('\0') {
+            return Err(format!("env.{name}: NUL is not allowed"));
+        }
+    }
+    let mut mounts = std::collections::BTreeSet::new();
+    for (i, file) in profile.files.iter().enumerate() {
+        if file.config_map_ref.name.trim().is_empty() {
+            return Err(format!("files[{i}].configMapRef.name is empty"));
+        }
+        if !valid_mount_path(&file.path) {
+            return Err(format!(
+                "files[{i}].path: {:?} is not an absolute normalized mount path",
+                file.path
+            ));
+        }
+        let default_key = file.path.rsplit('/').next().unwrap_or_default();
+        let key = file.key.as_deref().unwrap_or(default_key);
+        if !valid_config_map_key(key) {
+            return Err(format!(
+                "files[{i}].key: {key:?} is not a ConfigMap key (letters, digits, _ . -)"
+            ));
+        }
+        if !mounts.insert(file.path.as_str()) {
+            return Err(format!("files[{i}].path: {:?} is mounted twice", file.path));
+        }
+    }
     for c in &profile.clis {
         if !crate::KNOWN_CLIS.contains(&c.as_str()) {
             return Err(format!(
@@ -499,5 +594,31 @@ mod tests {
                 .unwrap_err()
                 .contains("duplicate preset name")
         );
+    }
+
+    #[test]
+    fn validates_env_and_profile_files() {
+        let cfg = crate::Config::from_vars([("FLEET_MULTICA_SERVER_URL", "http://m")]).unwrap();
+        let p = |yaml: &str| -> MachineProfileSpec { serde_yaml::from_str(yaml).unwrap() };
+        assert!(validate(&p("image: i\nenv: {A: b}"), &cfg).is_ok());
+        assert!(validate(&p("image: i\nenv: {MULTICA_TOKEN: x}"), &cfg).is_err());
+        assert!(validate(&p("image: i\nenv: {FLEET_X: x}"), &cfg).is_err());
+        assert!(validate(&p("image: i\nenv: {DIND_MODE: x}"), &cfg).is_err());
+        assert!(validate(&p("image: i\nenv: {'bad name': x}"), &cfg).is_err());
+        let mut nul = p("image: i");
+        nul.env.insert("X".into(), "a\0b".into());
+        assert!(validate(&nul, &cfg).is_err());
+        let ok = "image: i\nfiles:\n  - {configMapRef: {name: cm}, path: /home/agent/.pi/agent/models.json}\n";
+        assert!(validate(&p(ok), &cfg).is_ok());
+        for bad in [
+            "image: i\nfiles:\n  - {configMapRef: {name: cm}, path: relative.json}\n",
+            "image: i\nfiles:\n  - {configMapRef: {name: cm}, path: /a/../b}\n",
+            "image: i\nfiles:\n  - {configMapRef: {name: cm}, path: /a/./b}\n",
+            "image: i\nfiles:\n  - {configMapRef: {name: ''}, path: /a}\n",
+            "image: i\nfiles:\n  - {configMapRef: {name: cm}, path: /a, key: bad/key}\n",
+            "image: i\nfiles:\n  - {configMapRef: {name: cm}, path: /a}\n  - {configMapRef: {name: cm2}, path: /a}\n",
+        ] {
+            assert!(validate(&p(bad), &cfg).is_err(), "{bad}");
+        }
     }
 }

@@ -143,8 +143,8 @@ fn base_name(p: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// `{value: [profile names]}` of one variable over the mounted agent profiles (`<name>.json`
-/// with `vars`, or a file with several `profiles`).
+/// `{value: [profile names]}` of one variable over the mounted agent profiles
+/// (`<name>.json` with `vars`).
 pub fn profile_values(dir: &Path, var: &str) -> BTreeMap<String, Vec<String>> {
     let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
         .map(|d| {
@@ -165,19 +165,14 @@ pub fn profile_values(dir: &Path, var: &str) -> BTreeMap<String, Vec<String>> {
             continue;
         };
         let file = base_name(&path);
-        let profiles: Vec<(String, &Value)> = match doc.get("profiles").and_then(Value::as_object) {
-            Some(p) => p.iter().map(|(k, v)| (k.clone(), v)).collect(),
-            None => vec![(file.split('.').next().unwrap_or_default().to_string(), &doc)],
-        };
-        for (name, entry) in profiles {
-            if let Some(v) = entry["vars"][var].as_str().map(str::trim)
-                && !v.is_empty()
-                && v != "CHANGEME"
-            {
-                let names = out.entry(v.to_string()).or_default();
-                if !names.contains(&name) {
-                    names.push(name);
-                }
+        let name = file.strip_suffix(".json").unwrap_or(&file).to_string();
+        if let Some(v) = doc["vars"][var].as_str().map(str::trim)
+            && !v.is_empty()
+            && v != "CHANGEME"
+        {
+            let names = out.entry(v.to_string()).or_default();
+            if !names.contains(&name) {
+                names.push(name);
             }
         }
     }
@@ -452,9 +447,12 @@ mod tests {
             r#"{"vars": {"CLAUDE_CODE_OAUTH_TOKEN": "tok-a", "OPENCODE_API_KEY": "go-key-1234"}}"#,
         );
         write(
-            &r.join("profiles/team.json"),
-            r#"{"profiles": {"gh": {"vars": {"CLAUDE_CODE_OAUTH_TOKEN": "tok-c"}},
-                             "x": {"vars": {"OPENCODE_API_KEY": "CHANGEME"}}}}"#,
+            &r.join("profiles/gh.json"),
+            r#"{"vars": {"CLAUDE_CODE_OAUTH_TOKEN": "tok-c"}}"#,
+        );
+        write(
+            &r.join("profiles/x.json"),
+            r#"{"vars": {"OPENCODE_API_KEY": "CHANGEME"}}"#,
         );
         write(
             &r.join("home/.local/share/opencode/auth.json"),

@@ -1,7 +1,7 @@
 //! Agent profiles (`/agent-profiles`): named sets of environment variables (tokens, API keys,
 //! settings), MCP servers and skill sets, applied to an agent's tasks. An agent picks none, one or
-//! several of them on the Agents page (stored in the agents map; an explicit `AGENT_ENV_PROFILE`
-//! in its custom env still works), and the machine image applies them per task.
+//! several of them on the Agents page (stored in the agents map), and the machine image applies
+//! them per task.
 //!
 //! Storage: one Secret `envp-<account>` in `fleet-system` (the portal's only Secret namespace), one
 //! key `<profile>.json` per profile:
@@ -62,35 +62,10 @@ pub fn valid_var(k: &str) -> bool {
         && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-/// Variables the machine and the profile chain set themselves (`agent_profiles.RESERVED` in the
-/// machine image); a profile must not replace them.
+/// Variables the machine and the profile chain set themselves; shared with the machine image's
+/// `agent_profiles.RESERVED` list.
 pub fn reserved_var(k: &str) -> bool {
-    [
-        "MULTICA_",
-        "FLEET_",
-        "AGENT_ENV_PROFILE",
-        "ENV_PROFILE_NEXT_",
-        "AGENT_SANDBOX_",
-        "COLD_RESUME_",
-        "HANDOFF_",
-        "WEBUI_AUTH",
-    ]
-    .iter()
-    .any(|p| k.starts_with(p))
-        || [
-            "HOME",
-            "PATH",
-            "PWD",
-            "OLDPWD",
-            "SHLVL",
-            "USER",
-            "DIND_MODE",
-            "AGENT_PROFILES_DIR",
-            "COLD_RESUME_NEXT",
-            "LD_PRELOAD",
-            "LD_AUDIT",
-        ]
-        .contains(&k)
+    api::profile::reserved_env(k)
 }
 
 /// `KEY=value` lines (blank lines and `#` comments are skipped).
@@ -441,19 +416,6 @@ impl ProfileView {
     }
 }
 
-/// Old profiles saved personal skill sets under their short name; show those as `user-<name>`
-/// when no shared set has that plain name (shared names keep working unchanged).
-fn canonical_skillset_ref(name: &str, available: &[String]) -> String {
-    if available.iter().any(|a| a == name) {
-        return name.to_string();
-    }
-    let prefixed = api::shared_skillset::user_name(name);
-    if available.iter().any(|a| a == &prefixed) {
-        return prefixed;
-    }
-    name.to_string()
-}
-
 fn personal_skillsets(st: &AppState, acc: &str) -> Vec<String> {
     crate::skills::Store::new(&st.0.config.portal_skills_dir, acc)
         .map(|s| {
@@ -470,9 +432,8 @@ fn view(name: &str, p: &Value, visible: &[McpView], available_skillsets: &[Strin
     let mcp = mcp_of(p);
     let mut skillsets: Vec<String> = Vec::new();
     for stored in skillsets_of(p) {
-        let current = canonical_skillset_ref(&stored, available_skillsets);
-        if !skillsets.contains(&current) {
-            skillsets.push(current);
+        if !skillsets.contains(&stored) {
+            skillsets.push(stored);
         }
     }
     let skillsets_gone = skillsets
@@ -758,7 +719,10 @@ mod tests {
         assert!(parse_vars("1X=a").is_err());
         for reserved in [
             "MULTICA_TOKEN=x",
-            "AGENT_ENV_PROFILE=x",
+            "USER=x",
+            "DIND_MODE=x",
+            "_=x",
+            "FLEET_HANDOFF_DIRECT_MAX_TOKENS=1",
             "PATH=/x",
             "AGENT_SANDBOX_X=1",
         ] {
@@ -776,10 +740,10 @@ mod tests {
             " Gitea ",
             &vars,
             &["gitea".into(), "gone".into()],
-            &["ops".into()],
+            &["user-ops".into()],
         );
         assert_eq!(p["description"], "Gitea");
-        assert_eq!(skillsets_of(&p), ["ops"]);
+        assert_eq!(skillsets_of(&p), ["user-ops"]);
         let all = BTreeMap::from([("gitea".to_string(), p)]);
         let s = env_profiles_secret("alice-1", &all);
         assert_eq!(s.metadata.name.as_deref(), Some("envp-alice-1"));
@@ -809,16 +773,7 @@ mod tests {
         assert_eq!(v.vars_text, "GH_TOKEN=t"); // values are shown
         assert_eq!(v.mcp_gone, ["gone"]);
         assert_eq!(v.mcp_needs, ["GITEA_TOKEN"]);
-        assert_eq!(v.skillsets, ["user-ops"], "legacy personal ref is prefixed");
-        assert_eq!(
-            canonical_skillset_ref("ops", &["ops".into(), "user-ops".into()]),
-            "ops",
-            "a shared set named ops keeps its plain name"
-        );
-        assert_eq!(
-            canonical_skillset_ref("ops", &["user-ops".into()]),
-            "user-ops"
-        );
+        assert_eq!(v.skillsets, ["user-ops"]);
     }
 
     #[test]

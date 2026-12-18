@@ -65,11 +65,8 @@ Which agent uses which subscription, shared provider and profiles is stored by t
 the keys are omitted when unused), copied unchanged by the controller and mounted next to the
 profiles. Nothing is written into the agent's custom env. Per task, the machine-side shim looks up the
 task's `MULTICA_AGENT_ID` (set by the Multica daemon for every task) in the map and applies
-`shared_<provider>`, then `sub_<subscription>`, then the profiles, in order; an explicit
-`AGENT_ENV_PROFILE=a,b` in an agent's custom env still wins (and the portal removes one left over
-when the agent is saved). The agents page therefore needs no per-agent env request. The machine
-reads the mounted Secret, so a change reaches running machines within about a minute without a
-restart. The portal refuses to save an agent whose profiles set one variable to different values.
+`shared_<provider>`, then `sub_<subscription>`, then the profiles, in order. The machine reads
+the mounted Secret, so a change reaches running machines within about a minute without a restart. The portal refuses to save an agent whose profiles set one variable to different values.
 The dialog checks this live in the browser from per-variable fingerprints (HMAC of name+value with a per-session key — values never
 reach the browser) and the server checks again on save.
 
@@ -83,12 +80,15 @@ no example credentials or example manifests (those are in `operations.md`).
 
 The portal runs a background check every `FLEET_PORTAL_FALLBACK_CHECK` (default 60 s, `0` disables):
 for each account it asks the configured Claude/OpenCode Go plan-limit endpoints for its
-subscriptions; when a subscription is rate-limited, every open issue assigned to an agent using it
-(`status_category` not `done`/`cancelled`/`in_review`) is reassigned through the Multica API to the
-first available agent in that agent's `fallbackAgents` chain (its own subscription must not also be
-exhausted). Manual reassignment works without the loop. Reassignment triggers the normal task
-handoff on the target agent's machine (direct or indirect, see `architecture.md`). Codex plan-limit
-polling is still an open point; Codex can be a fallback target and can be reassigned manually.
+subscriptions; when a fresh, non-stale answer shows a subscription is rate-limited, every open
+issue assigned to an agent using it (`status_category` not `done`/`cancelled`/`in_review`) is
+reassigned through the Multica API to the first available agent in that agent's `fallbackAgents`
+chain (its own subscription must not also be exhausted). For `claude setup-token` credentials the
+usage endpoint refuses with `403 NO_SCOPE`, so the trigger uses the Messages API probe with a
+30-minute cache. Manual reassignment works without the loop. Reassignment triggers the normal task
+handoff on the target agent's machine (direct or indirect, see `architecture.md`). Codex
+plan-limit polling is still an open point; Codex can be a fallback target and can be reassigned
+manually.
 
 ## Skills
 
@@ -98,8 +98,8 @@ are read-only (admins also see invalid/unavailable ones); users only see valid s
 allow. The controller copies the allowed sets into the account `env-profiles` key `shared-skillsets`;
 `agent-env-profile` installs a picked shared set under its plain name exactly like
 `$AGENT_SKILLS_DIR/<set>/<skill>.md`. Personal sets are picked as `user-<name>` and installed from
-`$AGENT_SKILLS_DIR/<name>/<skill>.md` as `user-<name>-<skill>/SKILL.md`; an old profile using a plain
-name still picks a personal set when it has files, otherwise a shared set of that name.
+`$AGENT_SKILLS_DIR/<name>/<skill>.md` as `user-<name>-<skill>/SKILL.md`; plain names are always
+shared sets and `user-<name>` is always the account's own set.
 
 Per account, skills live in a directory: `<FLEET_PORTAL_SKILLS_DIR>/<account>/<set>/<skill>.md` (chart: a
 PVC at `/var/lib/multica-fleet/skills`, `portal.skills`). Names: letters, digits, `_ - .`, 64 characters
@@ -140,9 +140,8 @@ login command, e.g. `pi` → `/login`, `codex login --device-auth`). "Take `~/<f
 makes the portal read the current login file from that machine (`fleet-agent`
 `GET /v1/login-file?cli=&sub=`, only these three paths; when the subscription already has a shared
 file on the machine that file wins, otherwise the CLI's home file is used). It must be a non-empty
-JSON object and is stored compact. Editing keeps the stored credential when the field is left empty;
-values are never shown again. Older subscriptions with other variables keep them until a new
-credential is saved.
+JSON object and is stored compact. Editing keeps the stored credential when the field is left
+empty; values are never shown again.
 
 **One shared login file per subscription on its machine.** A login-file subscription is
 tied to one machine (`machine` in its stored entry; filled from the machine it was taken from or
@@ -230,8 +229,7 @@ background task reads `/proc` every `FLEET_AGENT_STATS_SECONDS` (5) and keeps
 `FLEET_AGENT_STATS_HISTORY` points (180 = 15 min; 0 disables sampling) in memory — the same
 counters collected by `fleet-agent` in Rust so nothing extra runs on the machine. Inside a Kata VM, `/proc/stat` and `/proc/meminfo` describe the
 machine's VM. The history is not persisted: after a pod restart the charts start empty and fill
-up; a machine with an older image answers 404 and the page says the charts arrive with the next
-update.
+up.
 
 ## Model picker for agents
 

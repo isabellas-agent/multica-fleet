@@ -712,23 +712,6 @@ fn read_names(dir: &FsPath, ext: Option<&str>) -> Vec<String> {
     out
 }
 
-/// The skill sets an agent has picked, from the agents map entry.
-pub fn picked_sets(
-    stored: &std::collections::BTreeMap<String, serde_json::Value>,
-    agent: &str,
-) -> Vec<String> {
-    stored
-        .get(crate::secrets::AGENTS_ENTRY)
-        .map(|m| &m[agent]["skillsets"])
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 // ------------------------------------------------------------------ pages and handlers
 
 #[derive(Template)]
@@ -1568,17 +1551,6 @@ mod tests {
         0x50, 0x4b, 0x05, 0x06, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x3a, 0x00, 0x00,
         0x00, 0x7a, 0x00, 0x00, 0x00, 0x00, 0x00,
     ];
-
-    #[test]
-    fn picked_sets_read_from_the_agents_map() {
-        let mut m = std::collections::BTreeMap::new();
-        m.insert(
-            crate::secrets::AGENTS_ENTRY.to_string(),
-            serde_json::json!({"ag1": {"skillsets": ["a", "b"]}}),
-        );
-        assert_eq!(picked_sets(&m, "ag1"), ["a", "b"]);
-        assert!(picked_sets(&m, "other").is_empty());
-    }
 
     #[test]
     fn uploads_take_names_from_paths_and_front_matter() {

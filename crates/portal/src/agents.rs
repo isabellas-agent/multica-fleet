@@ -53,11 +53,6 @@ pub fn routes() -> Router<AppState> {
         .route("/agents/models", get(models))
 }
 
-/// Env var that selects agent profiles explicitly (comma separated, in order). The portal no
-/// longer sets it (the agents map does); it is removed from an agent's custom env when the agent
-/// is saved, because on the machine it would take precedence over the map.
-pub const PROFILE_VAR: &str = "AGENT_ENV_PROFILE";
-
 /// What the agents map says about an agent: (subscription, shared provider, profiles).
 pub fn assignment_of(
     stored: &BTreeMap<String, Value>,
@@ -90,18 +85,10 @@ pub fn split_choice(raw: &str) -> (String, String) {
     }
 }
 
-fn assignment_entry(
-    subscription: &str,
-    shared: &str,
-    profiles: &[String],
-    skillsets: Option<Value>,
-) -> Value {
+fn assignment_entry(subscription: &str, shared: &str, profiles: &[String]) -> Value {
     let mut entry = json!({"subscription": subscription, "profiles": profiles});
     if !shared.is_empty() {
         entry["shared"] = json!(shared);
-    }
-    if let Some(sk) = skillsets.filter(|v| v.as_array().is_some_and(|a| !a.is_empty())) {
-        entry["skillsets"] = sk;
     }
     entry
 }
@@ -258,8 +245,6 @@ pub fn set_assignment(
         *map = json!({});
     }
     let obj = map.as_object_mut().expect("object");
-    // skill sets and the dedicated handoff threshold have their own setters
-    let skillsets = obj.get(agent).map(|e| e["skillsets"].clone());
     let threshold = obj
         .get(agent)
         .and_then(|e| e.get("handoffDirectMaxTokens"))
@@ -268,7 +253,7 @@ pub fn set_assignment(
         .get(agent)
         .and_then(|e| e.get("fallbackAgents"))
         .cloned();
-    let mut entry = assignment_entry(subscription, shared, profiles, skillsets);
+    let mut entry = assignment_entry(subscription, shared, profiles);
     if let Some(t) = threshold {
         entry["handoffDirectMaxTokens"] = t;
     }
@@ -278,7 +263,6 @@ pub fn set_assignment(
     if subscription.is_empty()
         && shared.is_empty()
         && profiles.is_empty()
-        && entry.get("skillsets").is_none()
         && entry.get("handoffDirectMaxTokens").is_none()
         && entry.get("fallbackAgents").is_none()
     {
@@ -291,72 +275,15 @@ pub fn set_assignment(
     }
 }
 
-/// Sets the skill sets an agent gets (call after `set_assignment`).
-pub fn set_skillsets(stored: &mut BTreeMap<String, Value>, agent: &str, sets: &[String]) {
-    let (subscription, shared, profiles) = assignment_of(stored, agent);
-    let map = stored
-        .entry(crate::secrets::AGENTS_ENTRY.to_string())
-        .or_insert_with(|| json!({}));
-    if !map.is_object() {
-        *map = json!({});
-    }
-    let obj = map.as_object_mut().expect("object");
-    let threshold = obj
-        .get(agent)
-        .and_then(|e| e.get("handoffDirectMaxTokens"))
-        .cloned();
-    let fallback = obj
-        .get(agent)
-        .and_then(|e| e.get("fallbackAgents"))
-        .cloned();
-    if sets.is_empty()
-        && subscription.is_empty()
-        && shared.is_empty()
-        && profiles.is_empty()
-        && threshold.is_none()
-        && fallback.is_none()
-    {
-        obj.remove(agent);
-    } else {
-        let mut entry = assignment_entry(
-            &subscription,
-            &shared,
-            &profiles,
-            (!sets.is_empty()).then(|| json!(sets)),
-        );
-        if let Some(t) = threshold {
-            entry["handoffDirectMaxTokens"] = t;
-        }
-        if let Some(f) = fallback {
-            entry["fallbackAgents"] = f;
-        }
-        obj.insert(agent.to_string(), entry);
-    }
-    if obj.is_empty() {
-        stored.remove(crate::secrets::AGENTS_ENTRY);
-    }
-}
-
-/// Skill sets an agent gets: legacy `skillsets` of its agents map entry plus the skill sets of
-/// its profiles, in order and without duplicates.
-pub fn effective_skillsets(
-    stored: &BTreeMap<String, Value>,
-    agent: &str,
-    profiles: &[String],
-) -> Vec<String> {
+/// Skill sets an agent gets: the skill sets of its profiles, in order and without duplicates.
+pub fn effective_skillsets(stored: &BTreeMap<String, Value>, profiles: &[String]) -> Vec<String> {
     let mut out: Vec<String> = vec![];
-    let mut add = |name: String| {
-        if !out.contains(&name) {
-            out.push(name);
-        }
-    };
-    for name in crate::skills::picked_sets(stored, agent) {
-        add(name);
-    }
     for profile in profiles {
         if let Some(entry) = stored.get(profile) {
             for name in crate::secrets::skillsets_of(entry) {
-                add(name);
+                if !out.contains(&name) {
+                    out.push(name);
+                }
             }
         }
     }
@@ -527,7 +454,7 @@ pub struct AgentRow {
     pub profiles: Vec<String>,
     /// Picked profiles that no longer exist.
     pub missing_profiles: Vec<String>,
-    /// Effective skill sets (from its profiles, plus legacy agent-level picks).
+    /// Effective skill sets (from its profiles).
     pub skillsets: Vec<String>,
     pub activity: Activity,
 }
@@ -898,7 +825,7 @@ async fn list(
             },
         };
         let rt = runtimes.iter().find(|r| r.id == ag.runtime_id);
-        let skillsets = effective_skillsets(&stored, &ag.id, &profiles);
+        let skillsets = effective_skillsets(&stored, &profiles);
         agents.push(AgentRow {
             skillsets,
             missing_profiles: profiles
@@ -1438,16 +1365,6 @@ async fn update(
         .map_err(|e| AppError(StatusCode::BAD_REQUEST, e))?;
     crate::secrets::save_profiles(&st, &acc, &stored).await?;
     drop(guard);
-    // an explicit AGENT_ENV_PROFILE would win over the map on the machine
-    let mut env = c
-        .agent_env(&f.ws, &id)
-        .await
-        .map_err(|e| multica_err(&server, e))?;
-    if env.remove(PROFILE_VAR).is_some()
-        && let Err(e) = c.set_agent_env(&f.ws, &id, &env).await
-    {
-        return Ok(back(&f.ws, Some(&multica_err(&server, e).1)));
-    }
     let value = picked.join(",");
     st.0.audit
         .record(crate::audit::Audit::event(
@@ -2075,11 +1992,7 @@ mod tests {
             2,
             "the map is not a profile"
         );
-        set_skillsets(&mut st, "ag-1", &["ops".into()]);
-        assert_eq!(crate::skills::picked_sets(&st, "ag-1"), ["ops"]);
         set_assignment(&mut st, "ag-1", "", "", &[]);
-        assert_eq!(crate::skills::picked_sets(&st, "ag-1"), ["ops"], "kept");
-        set_skillsets(&mut st, "ag-1", &[]);
         assert!(!st.contains_key(crate::secrets::AGENTS_ENTRY));
         // skill sets come from the agent's profiles, merged without duplicates
         st.insert(
@@ -2091,7 +2004,7 @@ mod tests {
             json!({"vars": {}, "skillsets": ["dev", "web"]}),
         );
         assert_eq!(
-            effective_skillsets(&st, "ag-2", &["p1".into(), "p2".into()]),
+            effective_skillsets(&st, &["p1".into(), "p2".into()]),
             ["ops", "dev", "web"]
         );
         // profiles and subscriptions are offered separately
@@ -2250,7 +2163,7 @@ models:
             (String::new(), "gateway".to_string())
         );
         assert_eq!(split_choice("max"), ("max".to_string(), String::new()));
-        // shared assignment is stored beside subscription/profiles and preserved by skillsets
+        // shared assignment is stored beside subscription/profiles
         let mut st = stored.clone();
         set_assignment(&mut st, "ag-1", "", "gateway", &["docs".into()]);
         assert_eq!(
@@ -2265,11 +2178,9 @@ models:
             st[crate::secrets::AGENTS_ENTRY]["ag-1"]["shared"],
             "gateway"
         );
-        set_skillsets(&mut st, "ag-1", &["ops".into()]);
-        assert_eq!(assignment_of(&st, "ag-1").1, "gateway");
         set_assignment(&mut st, "ag-1", "", "", &[]);
         assert_eq!(assignment_of(&st, "ag-1").1, "");
-        assert_eq!(crate::skills::picked_sets(&st, "ag-1"), ["ops"]);
+        assert!(!st.contains_key(crate::secrets::AGENTS_ENTRY));
         // discovered models are filtered by provider and bare ids get provider/ prefix
         let discovered = vec![
             ModelEntry {
@@ -2404,8 +2315,6 @@ models:
         // assignment updates keep the dedicated field
         set_assignment(&mut st, "ag-1", "max", "", &["docs".into()]);
         assert_eq!(handoff_threshold_of(&st, "ag-1"), "90000");
-        set_skillsets(&mut st, "ag-1", &["ops".into()]);
-        assert_eq!(handoff_threshold_of(&st, "ag-1"), "90000");
         assert!(set_handoff_threshold(&mut st, "ag-1", "0").is_err());
         assert!(set_handoff_threshold(&mut st, "ag-1", "abc").is_err());
         // empty removes only the threshold; other fields remain
@@ -2428,8 +2337,6 @@ models:
         set_fallback_agents(&mut st, "ag-1", &["ag-2".into(), "ag-3".into()]).unwrap();
         assert_eq!(fallback_agents_of(&st, "ag-1"), ["ag-2", "ag-3"]);
         set_assignment(&mut st, "ag-1", "max", "", &["docs".into()]);
-        assert_eq!(fallback_agents_of(&st, "ag-1"), ["ag-2", "ag-3"]);
-        set_skillsets(&mut st, "ag-1", &["ops".into()]);
         assert_eq!(fallback_agents_of(&st, "ag-1"), ["ag-2", "ag-3"]);
         set_fallback_agents(&mut st, "ag-1", &[]).unwrap();
         assert!(fallback_agents_of(&st, "ag-1").is_empty());

@@ -7,10 +7,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::CString;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -24,8 +23,6 @@ const SHIM_DIRS: [&str; 3] = [
     "/usr/local/lib/multica-agent-runtime/sandbox-bin",
     "/usr/local/lib/multica-agent-runtime/guard-bin",
 ];
-const MAX_EVENTS_BYTES: usize = 512 * 1024;
-const KEEP_EVENTS: usize = 500;
 const BLOCK_BEGIN: &str = "# BEGIN agent-env-profile mcp_servers (regenerated for every task; edit the env profile instead)";
 const BLOCK_END: &str = "# END agent-env-profile mcp_servers";
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -36,36 +33,6 @@ fn warn(message: &str) {
 
 fn info(message: &str) {
     eprintln!("agent-env-profile: {message}");
-}
-
-fn state_dir(env: &EnvMap) -> PathBuf {
-    if let Some(dir) = env.get("WEBUI_STATE_DIR").filter(|s| !s.is_empty()) {
-        return PathBuf::from(dir);
-    }
-    let home = env
-        .get("HOME")
-        .filter(|s| !s.is_empty())
-        .map(String::as_str);
-    PathBuf::from(home.unwrap_or("/tmp")).join(".local/state/multica-webui")
-}
-
-fn profiles_file(env: &EnvMap) -> PathBuf {
-    if let Some(f) = env.get("AGENT_ENV_PROFILES_FILE").filter(|s| !s.is_empty()) {
-        PathBuf::from(f)
-    } else {
-        state_dir(env).join("env-profiles.json")
-    }
-}
-
-fn events_file(env: &EnvMap) -> PathBuf {
-    if let Some(f) = env
-        .get("AGENT_ENV_PROFILE_EVENTS")
-        .filter(|s| !s.is_empty())
-    {
-        PathBuf::from(f)
-    } else {
-        state_dir(env).join("env-profile-events.jsonl")
-    }
 }
 
 fn make_dirs(dir: &Path, mode: u32) -> std::io::Result<()> {
@@ -95,70 +62,9 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     result
 }
 
-fn record(env: &EnvMap, event: Map<String, Value>) {
-    let path = events_file(env);
-    let write = || -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            make_dirs(parent, 0o700)?;
-        }
-        let mut file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(&path)?;
-        unsafe {
-            libc::flock(file.as_raw_fd(), libc::LOCK_EX);
-        }
-        let line = serde_json::to_string(&Value::Object(event.clone())).unwrap_or_default();
-        file.seek(SeekFrom::End(0))?;
-        file.write_all(line.as_bytes())?;
-        file.write_all(b"\n")?;
-        file.flush()?;
-        if file.metadata()?.len() > MAX_EVENTS_BYTES as u64 {
-            file.seek(SeekFrom::Start(0))?;
-            let mut content = String::new();
-            file.read_to_string(&mut content)?;
-            let lines: Vec<&str> = content.lines().collect();
-            let start = lines.len().saturating_sub(KEEP_EVENTS);
-            let keep = if start < lines.len() {
-                let mut s = lines[start..].join("\n");
-                s.push('\n');
-                s
-            } else {
-                String::new()
-            };
-            file.set_len(0)?;
-            file.seek(SeekFrom::Start(0))?;
-            file.write_all(keep.as_bytes())?;
-            file.flush()?;
-        }
-        Ok(())
-    }();
-    if let Err(e) = write {
-        warn(&format!(
-            "cannot record the event in {}: {e}",
-            path.display()
-        ));
-    }
-}
-
 fn load_profiles(env: &EnvMap, task: bool) -> ProfileMap {
-    let ui_file = profiles_file(env);
-    let ui = match profiles::load_ui(&ui_file.to_string_lossy()) {
-        Ok(doc) => doc
-            .get("profiles")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default(),
-        Err(e) => {
-            warn(&format!("cannot read {}: {e}", ui_file.display()));
-            Map::new()
-        }
-    };
     let directory = profiles::declarative_dir(env);
-    let (declarative, errors) = profiles::load_declarative(&directory);
+    let (profiles, errors) = profiles::load_declarative(&directory);
     if task {
         for error in errors {
             warn(&format!(
@@ -167,7 +73,7 @@ fn load_profiles(env: &EnvMap, task: bool) -> ProfileMap {
             ));
         }
     }
-    profiles::merge(&ui, &declarative)
+    profiles
 }
 
 fn shared_key_vars(env: &EnvMap, cli: &str, names: Option<&HashSet<String>>) -> Vec<String> {
@@ -336,8 +242,7 @@ fn write_skill(target: &Path, name: &str, stem: &str, text: &str) -> bool {
 }
 
 /// Copies sets into `target`: `user-<name>` is the account's personal set
-/// (`<source>/<name>/<skill>.md`); shared sets use their plain names. An old plain name still
-/// picks a personal set when it has files, otherwise a shared set from `shared-skillsets`.
+/// (`<source>/<name>/<skill>.md`); shared sets use their plain names exactly as written.
 fn install_skill_sets(
     target: &Path,
     source: &str,
@@ -346,21 +251,24 @@ fn install_skill_sets(
 ) -> usize {
     let mut count = 0usize;
     for name in unique_sets {
-        let short = name.strip_prefix(USER_SKILLSET_PREFIX);
-        let folder = Path::new(source).join(short.unwrap_or(name));
-        let mut files: Vec<String> = Vec::new();
-        if let Ok(entries) = std::fs::read_dir(&folder) {
-            for entry in entries.flatten() {
-                let fname = entry.file_name().to_string_lossy().into_owned();
-                if let Some(stem) = fname.strip_suffix(".md")
-                    && profiles::skill_name_ok(stem)
-                {
-                    files.push(fname);
+        if let Some(short) = name.strip_prefix(USER_SKILLSET_PREFIX) {
+            let folder = Path::new(source).join(short);
+            let mut files: Vec<String> = Vec::new();
+            if let Ok(entries) = std::fs::read_dir(&folder) {
+                for entry in entries.flatten() {
+                    let fname = entry.file_name().to_string_lossy().into_owned();
+                    if let Some(stem) = fname.strip_suffix(".md")
+                        && profiles::skill_name_ok(stem)
+                    {
+                        files.push(fname);
+                    }
                 }
             }
-        }
-        files.sort();
-        if !files.is_empty() {
+            files.sort();
+            if files.is_empty() {
+                warn(&format!("skill set '{name}' not found in {source}"));
+                continue;
+            }
             for f in files {
                 let stem = f.strip_suffix(".md").unwrap();
                 let path = folder.join(&f);
@@ -375,19 +283,13 @@ fn install_skill_sets(
             }
             continue;
         }
-        if short.is_some() {
-            warn(&format!("skill set '{name}' not found in {source}"));
-            continue;
-        }
         let skills = shared
             .get(name)
             .and_then(Value::as_object)
             .and_then(|entry| entry.get("skills"))
             .and_then(Value::as_object);
         let Some(skills) = skills else {
-            warn(&format!(
-                "skill set '{name}' not found in {source} or shared-skillsets"
-            ));
+            warn(&format!("skill set '{name}' not found in shared-skillsets"));
             continue;
         };
         let mut names: Vec<&String> = skills.keys().collect();
@@ -468,22 +370,24 @@ fn agent_home(env: &EnvMap) -> Option<PathBuf> {
     Some(Path::new(base).join(agent))
 }
 
-fn subscription_name(applied: &[String]) -> String {
-    for profile in applied {
-        if let Some(name) = profile.strip_prefix("sub_") {
-            return name.to_string();
-        }
-    }
-    String::new()
+fn subscription_name(applied: &[String]) -> Option<String> {
+    applied
+        .iter()
+        .filter_map(|profile| profile.strip_prefix("sub_"))
+        .find(|name| crate::login_files::valid_subscription(name))
+        .map(String::from)
 }
 
-fn shared_login_path(env: &EnvMap, subscription: &str) -> PathBuf {
+fn shared_login_path(env: &EnvMap, subscription: &str) -> Option<PathBuf> {
+    if !crate::login_files::valid_subscription(subscription) {
+        return None;
+    }
     let base = env
         .get("AGENT_SUBSCRIPTIONS_DIR")
         .filter(|s| !s.is_empty())
         .map(String::as_str)
         .unwrap_or("/data/fleet-subscriptions");
-    Path::new(base).join(subscription).join("auth.json")
+    Some(Path::new(base).join(subscription).join("auth.json"))
 }
 
 fn ensure_shared_login(path: &Path, value: &str) -> bool {
@@ -648,8 +552,13 @@ fn write_login_files(
         };
         env.remove(var);
         names.remove(var);
-        if !sub.is_empty() {
-            let shared = shared_login_path(env, &sub);
+        if let Some(sub) = &sub {
+            let Some(shared) = shared_login_path(env, sub) else {
+                warn(&format!(
+                    "invalid subscription name {sub:?}; {var} not written"
+                ));
+                continue;
+            };
             ensure_shared_login(&shared, &value);
             if owner != cli || !task {
                 continue;
@@ -1078,7 +987,6 @@ fn apply_mcp(
     cli: &str,
     mut args: Vec<String>,
     servers: &[(String, Value, String)],
-    base: &Map<String, Value>,
 ) -> Vec<String> {
     let mut translated: Vec<(String, Value)> = Vec::new();
     let mut origin: BTreeMap<String, String> = BTreeMap::new();
@@ -1093,12 +1001,6 @@ fn apply_mcp(
                 "MCP server {name} of profile '{profile}': no value for {}",
                 names.join(", ")
             ));
-            let mut event = base.clone();
-            event.insert("kind".into(), json!("mcp-unresolved"));
-            event.insert("profile".into(), json!(profile));
-            event.insert("server".into(), json!(name));
-            event.insert("names".into(), json!(names));
-            record(env, event);
         }
         let cfg_map = expanded.as_object().cloned().unwrap_or_default();
         let (entry, reason, ignored) = profiles::for_harness(&cfg_map, cli);
@@ -1193,12 +1095,6 @@ fn apply_mcp(
             if names.len() == 1 { "" } else { "s" },
             names.join(", ")
         ));
-        let mut event = base.clone();
-        event.insert("kind".into(), json!("mcp-unsupported"));
-        event.insert("profile".into(), json!(profiles.join(",")));
-        event.insert("names".into(), json!(names));
-        event.insert("reason".into(), json!(reason));
-        record(env, event);
     }
     for (name, source) in &replaced {
         if !translated.iter().any(|(n, _)| n == name) {
@@ -1208,65 +1104,28 @@ fn apply_mcp(
         warn(&format!(
             "MCP server {name} of profile '{profile}' replaces the one of the same name from {source} (the profile wins)"
         ));
-        let mut event = base.clone();
-        event.insert("kind".into(), json!("mcp-override"));
-        event.insert("profile".into(), json!(profile));
-        event.insert("names".into(), json!([name]));
-        event.insert("source".into(), json!(source));
-        record(env, event);
     }
     if !translated.is_empty() {
         let names: Vec<&str> = translated.iter().map(|(n, _)| n.as_str()).collect();
-        env.insert("AGENT_ENV_PROFILE_MCP".into(), names.join(","));
         info(&format!("MCP servers for {cli}: {}", names.join(", ")));
-    }
-    let skipped: Vec<String> = unsupported
-        .values()
-        .flat_map(|names| names.iter().cloned())
-        .collect();
-    if !skipped.is_empty() {
-        env.insert("AGENT_ENV_PROFILE_MCP_SKIPPED".into(), skipped.join(","));
     }
     args
 }
 
 pub fn apply(env: &mut EnvMap, cli: &str, mut args: Vec<String>) -> Result<Vec<String>, String> {
-    let mut requested: Vec<String> = env
-        .get("AGENT_ENV_PROFILE")
-        .map(|s| {
-            s.split(',')
-                .map(|x| x.trim().to_string())
-                .filter(|x| !x.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
-    let mut source = "AGENT_ENV_PROFILE";
-    if requested.is_empty()
-        && let Some(agent_id) = env.get("MULTICA_AGENT_ID").filter(|s| !s.is_empty())
-    {
-        requested = profiles::agent_chain(agent_id, &profiles::declarative_dir(env))?;
-        source = "agents map";
-    }
-    let task_id = env.get("MULTICA_TASK_ID").cloned().unwrap_or_default();
     let agent_id = env.get("MULTICA_AGENT_ID").cloned().unwrap_or_default();
-    let workspace_id = env.get("MULTICA_WORKSPACE_ID").cloned().unwrap_or_default();
-    // Dedicated agent field (Agents page), not a generic env-profile variable.
+    let task = env.get("MULTICA_TASK_ID").is_some_and(|s| !s.is_empty());
+    let mut requested: Vec<String> = if agent_id.is_empty() {
+        Vec::new()
+    } else {
+        profiles::agent_chain(&agent_id, &profiles::declarative_dir(env))?
+    };
+    let mut source = "agents map";
     if let Some(tokens) =
         profiles::agent_handoff_direct_max_tokens(&agent_id, &profiles::declarative_dir(env))?
     {
         env.insert("HANDOFF_DIRECT_MAX_TOKENS".into(), tokens.to_string());
     }
-    let ts = (crate::clock::now() * 1000.0).round() / 1000.0;
-    let mut base = Map::new();
-    base.insert(
-        "ts".into(),
-        Value::Number(serde_json::Number::from_f64(ts).unwrap_or_else(|| 0.into())),
-    );
-    base.insert("cli".into(), json!(cli));
-    base.insert("task_id".into(), json!(task_id));
-    base.insert("agent_id".into(), json!(agent_id));
-    base.insert("workspace_id".into(), json!(workspace_id));
-    let task = !task_id.is_empty();
     let mut probe_shared = false;
     if requested.is_empty() && !task && (cli == "pi" || cli == "omp") {
         probe_shared = true;
@@ -1286,7 +1145,7 @@ pub fn apply(env: &mut EnvMap, cli: &str, mut args: Vec<String>) -> Result<Vec<S
         names.sort();
         requested = names;
     }
-    let mut skill_sets = profiles::agent_skillsets(&agent_id, &profiles::declarative_dir(env))?;
+    let mut skill_sets: Vec<String> = Vec::new();
     for profile in &requested {
         let entry = if profiles::profile_name_ok(profile) {
             profiles.get(profile).and_then(Value::as_object)
@@ -1310,7 +1169,6 @@ pub fn apply(env: &mut EnvMap, cli: &str, mut args: Vec<String>) -> Result<Vec<S
     }
     let mut applied: Vec<String> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
-    let mut overridden: BTreeSet<String> = BTreeSet::new();
     let mut names: HashSet<String> = HashSet::new();
     let mut servers: Vec<(String, Value, String)> = Vec::new();
     for profile in &requested {
@@ -1350,12 +1208,6 @@ pub fn apply(env: &mut EnvMap, cli: &str, mut args: Vec<String>) -> Result<Vec<S
                         warn(&format!(
                             "MCP server {server} of profile '{profile}' replaces the one of profile '{prev}'"
                         ));
-                        let mut event = base.clone();
-                        event.insert("kind".into(), json!("mcp-override"));
-                        event.insert("profile".into(), json!(profile));
-                        event.insert("names".into(), json!([server]));
-                        event.insert("source".into(), json!(format!("profile {prev}")));
-                        record(env, event);
                     }
                     servers.remove(pos);
                 }
@@ -1363,23 +1215,13 @@ pub fn apply(env: &mut EnvMap, cli: &str, mut args: Vec<String>) -> Result<Vec<S
             }
         }
         applied.push(profile.clone());
-        if !changed.is_empty() {
-            for name in &changed {
-                overridden.insert(name.clone());
-            }
-            if task {
-                let mut sorted = changed.clone();
-                sorted.sort();
-                warn(&format!(
-                    "profile '{profile}' overrides {} (the profile wins)",
-                    sorted.join(", ")
-                ));
-                let mut event = base.clone();
-                event.insert("kind".into(), json!("override"));
-                event.insert("profile".into(), json!(profile));
-                event.insert("names".into(), json!(sorted));
-                record(env, event);
-            }
+        if task && !changed.is_empty() {
+            let mut sorted = changed;
+            sorted.sort();
+            warn(&format!(
+                "profile '{profile}' overrides {} (the profile wins)",
+                sorted.join(", ")
+            ));
         }
     }
     for profile in &missing {
@@ -1388,24 +1230,10 @@ pub fn apply(env: &mut EnvMap, cli: &str, mut args: Vec<String>) -> Result<Vec<S
                 "env profile '{profile}' not found ({source}: {}): running without it",
                 requested.join(",")
             ));
-            let mut event = base.clone();
-            event.insert("kind".into(), json!("missing"));
-            event.insert("profile".into(), json!(profile));
-            record(env, event);
         }
     }
     write_login_files(env, cli, &mut names, task, &applied);
     cleanup_stale_login_link(env, cli, task);
-    env.insert("AGENT_ENV_PROFILE_APPLIED".into(), applied.join(","));
-    if !missing.is_empty() {
-        env.insert("AGENT_ENV_PROFILE_MISSING".into(), missing.join(","));
-    }
-    if !overridden.is_empty() {
-        env.insert(
-            "AGENT_ENV_PROFILE_OVERRIDDEN".into(),
-            overridden.iter().cloned().collect::<Vec<_>>().join(","),
-        );
-    }
     let mut pass_names: BTreeSet<String> = names.iter().cloned().collect();
     if cli == "pi" || cli == "omp" {
         let selected_shared: HashSet<String> = applied
@@ -1446,7 +1274,7 @@ pub fn apply(env: &mut EnvMap, cli: &str, mut args: Vec<String>) -> Result<Vec<S
         );
     }
     if task && !servers.is_empty() {
-        args = apply_mcp(env, cli, args, &servers, &base);
+        args = apply_mcp(env, cli, args, &servers);
     }
     Ok(args)
 }
@@ -1504,23 +1332,21 @@ mod tests {
             r#"{"vars":{"SMOKE_VAR":"from-profile"},"mcp":{}}"#,
         )
         .unwrap();
-        let events = dir.path().join("events.jsonl");
+        std::fs::write(
+            profiles.join("agents.map"),
+            r#"{"ag1":{"profiles":["smoke","gone"]}}"#,
+        )
+        .unwrap();
         let mut e = env(&[
             ("AGENT_PROFILES_DIR", profiles.to_str().unwrap()),
-            ("AGENT_ENV_PROFILE_EVENTS", events.to_str().unwrap()),
-            ("AGENT_ENV_PROFILE", "smoke,gone"),
+            ("MULTICA_AGENT_ID", "ag1"),
             ("SMOKE_VAR", "agent"),
             ("MULTICA_TASK_ID", "t"),
         ]);
         let args = apply(&mut e, "claude", vec!["-p".into()]).unwrap();
         assert_eq!(args, ["-p"]);
         assert_eq!(e["SMOKE_VAR"], "from-profile");
-        assert_eq!(e["AGENT_ENV_PROFILE_APPLIED"], "smoke");
-        assert_eq!(e["AGENT_ENV_PROFILE_MISSING"], "gone");
         assert!(e["AGENT_SANDBOX_PASS_ENV"].contains("SMOKE_VAR"));
-        let text = std::fs::read_to_string(&events).unwrap();
-        assert!(text.contains("\"kind\":\"override\""));
-        assert!(text.contains("\"kind\":\"missing\""));
     }
 
     #[test]
@@ -1576,7 +1402,7 @@ mod tests {
                 "description": "Shared",
                 "skills": {"review": "# Review\n", "bad/name": "ignored"}
             },
-            "local": {"skills": {"shadowed": "ignored"}},
+            "local": {"skills": {"shared-local": "# Shared\n"}},
             "user-missing": {"skills": {"nope": "ignored"}}
         })
         .as_object()
@@ -1597,14 +1423,14 @@ mod tests {
             "# Review\n"
         );
         assert_eq!(
-            std::fs::read_to_string(target.join("local-local-skill/SKILL.md")).unwrap(),
-            "# Local\n"
+            std::fs::read_to_string(target.join("local-shared-local/SKILL.md")).unwrap(),
+            "# Shared\n"
         );
         assert_eq!(
             std::fs::read_to_string(target.join("user-local-local-skill/SKILL.md")).unwrap(),
             "# Local\n"
         );
-        assert!(!target.join("local-shadowed/SKILL.md").exists());
+        assert!(!target.join("local-local-skill/SKILL.md").exists());
         assert!(!target.join("user-missing-nope/SKILL.md").exists());
         assert!(!target.join("team-bad/name/SKILL.md").exists());
     }
@@ -1632,5 +1458,22 @@ mod tests {
         let path = args[0].strip_prefix("--mcp-config=").unwrap();
         let doc: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         assert_eq!(doc["mcpServers"]["demo"]["command"], "true");
+    }
+
+    #[test]
+    fn reserved_names_match_portal() {
+        for reserved in [
+            "_",
+            "USER",
+            "DIND_MODE",
+            "FLEET_X",
+            "MULTICA_TOKEN",
+            "AGENT_SANDBOX_X",
+        ] {
+            assert!(profiles::reserved_name(reserved), "{reserved}");
+        }
+        for ok in ["MY_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "AGENT_PROFILES_X"] {
+            assert!(!profiles::reserved_name(ok), "{ok}");
+        }
     }
 }

@@ -629,7 +629,7 @@ spec:
         Config::from_vars([
             ("FLEET_MULTICA_SERVER_URL", "http://multica:8080"),
             ("FLEET_DOCKER_STORAGE_CLASS", "zvol"),
-            ("FLEET_MACHINE_IMAGES", "img:1"),
+            ("FLEET_MACHINE_IMAGE", "img:1"),
         ])
         .unwrap()
     }
@@ -930,7 +930,7 @@ egress:
     fn reclaim_delete_makes_machine_own_pvcs() {
         let cfg = Config::from_vars([
             ("FLEET_MULTICA_SERVER_URL", "http://multica:8080"),
-            ("FLEET_MACHINE_IMAGES", "img:1"),
+            ("FLEET_MACHINE_IMAGE", "img:1"),
             ("FLEET_STORAGE_RECLAIM_POLICY", "Delete"),
         ])
         .unwrap();

@@ -278,11 +278,19 @@ pub fn user_placeholders(m: &UserMcp) -> Vec<String> {
 
 /// The account's own servers from the stored map (invalid entries are dropped).
 pub fn parse_user_map(raw: &Value) -> BTreeMap<String, UserMcp> {
-    serde_json::from_value::<BTreeMap<String, UserMcp>>(raw.clone())
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|(n, m)| validate_user(n, m).is_ok())
-        .collect()
+    let mut out = BTreeMap::new();
+    let Some(obj) = raw.as_object() else {
+        return out;
+    };
+    for (name, value) in obj {
+        let Ok(m) = serde_json::from_value::<UserMcp>(value.clone()) else {
+            continue;
+        };
+        if validate_user(name, &m).is_ok() {
+            out.insert(name.clone(), m);
+        }
+    }
+    out
 }
 
 /// Key of an agent profile listing the MCP servers it uses (by name).
@@ -435,7 +443,12 @@ mod tests {
         assert_eq!(out["mcp"]["user-docs"]["type"], "http");
         assert_eq!(out["mcp"].as_object().unwrap().len(), 1);
         assert_eq!(
-            parse_user_map(&json!({"ok": {"url": "https://x"}, "bad": {"url": "nope"}})).len(),
+            parse_user_map(&json!({
+                "ok": {"url": "https://x"},
+                "bad": {"url": "nope"},
+                "wrong": "not-an-object"
+            }))
+            .len(),
             1
         );
     }

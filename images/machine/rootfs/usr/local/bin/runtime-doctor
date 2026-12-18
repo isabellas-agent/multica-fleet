@@ -104,22 +104,12 @@ if command -v claude >/dev/null; then
 fi
 
 section "env profiles"
-profiles=${AGENT_ENV_PROFILES_FILE:-${WEBUI_STATE_DIR:-$HOME/.local/state/multica-webui}/env-profiles.json}
-pevents=${AGENT_ENV_PROFILE_EVENTS:-${WEBUI_STATE_DIR:-$HOME/.local/state/multica-webui}/env-profile-events.jsonl}
-printf '  file %s\n' "$profiles"
-if [ -s "$profiles" ]; then
-  if n=$(jq -r '.profiles | keys | join(", ")' "$profiles" 2>/dev/null); then ok "profiles: ${n:-none}"
-  else bad "$profiles is not valid JSON: tasks run without profiles"; fi
-fi
 pdecl=${AGENT_PROFILES_DIR:-/etc/multica-agent-runtime/profiles}
 if [ -d "$pdecl" ]; then
   # the same loader as env-profile: names, MCP servers and broken files
   /usr/local/bin/fleet-agent profiles-summary "$pdecl" | sed 's/^/  /'
 else
   no "no declarative profiles ($pdecl not mounted; optional: ConfigMap / Secret)"
-fi
-if [ -s "$pevents" ]; then
-  ok "recorded warnings: $(grep -c '"kind":"missing"' "$pevents") unknown profile, $(grep -c '"kind":"override"' "$pevents") override, $(grep -c '"kind":"mcp-' "$pevents") MCP (see the web UI's Profiles view)"
 fi
 
 section "GPU"

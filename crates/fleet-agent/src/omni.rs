@@ -89,27 +89,18 @@ pub fn home_env(cli: &str, home: &Path) -> BTreeMap<String, String> {
     env
 }
 
-fn find_newest_jsonl(root: &Path) -> Option<PathBuf> {
-    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
-    fn walk(dir: &Path, best: &mut Option<(std::time::SystemTime, PathBuf)>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for e in entries.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                walk(&p, best);
-            } else if p.extension().and_then(|x| x.to_str()) == Some("jsonl")
-                && let Ok(meta) = p.metadata()
-                && let Ok(t) = meta.modified()
-                && best.as_ref().is_none_or(|(bt, _)| t > *bt)
-            {
-                *best = Some((t, p));
-            }
+fn collect_jsonl_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            collect_jsonl_files(&p, out);
+        } else if p.extension().and_then(|x| x.to_str()) == Some("jsonl") {
+            out.push(p);
         }
     }
-    walk(root, &mut best);
-    best.map(|(_, p)| p)
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
@@ -249,6 +240,19 @@ pub fn materialize(
     cwd: &Path,
 ) -> Result<String, String> {
     let env = home_env(target_cli, target_home);
+    let sessions_dir = if matches!(target_cli, "pi" | "omp") {
+        Some(if target_cli == "pi" {
+            target_home.join(".pi/agent/sessions")
+        } else {
+            target_home.join(".omp/agent/sessions")
+        })
+    } else {
+        None
+    };
+    let mut before: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = &sessions_dir {
+        collect_jsonl_files(dir, &mut before);
+    }
     let out = command(
         &[
             "resume",
@@ -277,17 +281,21 @@ pub fn materialize(
             "unexpected materialized session reference {created:?}"
         ));
     }
-    // Pi/OMP name the target session file in the CLI arguments (`--session <path>`); resolve it
-    // from the target home instead of relying on the provider id format.
-    if matches!(target_cli, "pi" | "omp") {
-        let dir = if target_cli == "pi" {
-            target_home.join(".pi/agent/sessions")
-        } else {
-            target_home.join(".omp/agent/sessions")
+    // Pi/OMP name the target session file in the CLI arguments (`--session <path>`); resolve the
+    // one file created by this materialization instead of guessing from the newest file in the
+    // shared per-agent home (parallel tasks could race).
+    if let Some(dir) = &sessions_dir {
+        let mut after: Vec<PathBuf> = Vec::new();
+        collect_jsonl_files(dir, &mut after);
+        let mut added: Vec<PathBuf> = after.into_iter().filter(|p| !before.contains(p)).collect();
+        added.sort();
+        return match added.as_slice() {
+            [path] => Ok(path.to_string_lossy().into_owned()),
+            _ => Err(format!(
+                "omni materialize created {} Pi/OMP session files; cannot pick one safely",
+                added.len()
+            )),
         };
-        if let Some(path) = find_newest_jsonl(&dir) {
-            return Ok(path.to_string_lossy().into_owned());
-        }
     }
     Ok(created)
 }

@@ -149,15 +149,6 @@ async fn multica() -> MockServer {
         })))
         .mount(&m)
         .await;
-    Mock::given(method("GET"))
-        .and(path("/api/agents/ag-1/env"))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_json(
-                json!({"custom_env": {"AGENT_ENV_PROFILE": "gitea,gone", "X": "1"}}),
-            ),
-        )
-        .mount(&m)
-        .await;
     // what the agent is doing: its latest run and the run's transcript
     Mock::given(method("GET"))
         .and(path("/api/agents/ag-1/tasks"))
@@ -203,12 +194,6 @@ async fn multica() -> MockServer {
             .mount(&m)
             .await;
     }
-    Mock::given(method("PUT"))
-        .and(path("/api/agents/ag-1/env"))
-        .and(body_partial_json(json!({"custom_env": {"X": "1"}})))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"custom_env": {"X": "1"}})))
-        .mount(&m)
-        .await;
     m
 }
 
@@ -438,7 +423,7 @@ async fn agents_on_own_machines() {
     )
     .await;
     assert_eq!(loc.as_deref(), Some("/agents?ws=ws-1"));
-    // edit: no profile picked → env without AGENT_ENV_PROFILE; the runtime is not changed
+    // edit: no profile picked; the runtime is not changed
     let (_, loc, _) = call(
         app(&k.uri(), &m.uri()),
         post(
@@ -476,7 +461,6 @@ async fn agents_on_own_machines() {
             "POST /api/agents",
             "PUT /api/agents/ag-4",
             "PUT /api/agents/ag-1",
-            "PUT /api/agents/ag-1/env",
         ]
     );
     let put = m

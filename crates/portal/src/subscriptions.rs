@@ -386,12 +386,7 @@ impl Subscription {
                 CredKind::Secret => c.var.to_string(),
             };
         }
-        if self.vars.is_empty() {
-            "no credential".into()
-        } else {
-            // older subscriptions: free variables
-            self.var_names().join(", ")
-        }
+        "no credential".into()
     }
     pub fn value(&self) -> Value {
         let mut v = json!({
@@ -478,14 +473,7 @@ pub fn check(
     let login_file = matches!(cred.kind, CredKind::LoginFile(_));
     let vars = if credential.trim().is_empty() {
         match current {
-            Some(v)
-                if editing
-                    && !v.is_empty()
-                    && (v.contains_key(cred.var)
-                        || !h.creds.iter().any(|c| v.contains_key(c.var))) =>
-            {
-                v.clone()
-            }
+            Some(v) if editing && v.contains_key(cred.var) => v.clone(),
             _ => return Err(format!("{}: {}", cred.field, cred.hint)),
         }
     } else {
@@ -1132,8 +1120,11 @@ mod tests {
         .unwrap();
         assert_eq!(oc.vars["OPENCODE_API_KEY"], "sk-abcdef12");
 
-        // editing without a new credential keeps the stored one (also older free variables)
-        let old = BTreeMap::from([("ANTHROPIC_API_KEY".to_string(), "k".to_string())]);
+        // editing without a new credential keeps the stored one
+        let old = BTreeMap::from([(
+            CLAUDE_TOKEN_VAR.to_string(),
+            "sk-ant-oat01-abcdef0123456789".to_string(),
+        )]);
         let kept = check(
             "max",
             "claude",
@@ -1147,7 +1138,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(kept.vars, old);
-        assert_eq!(kept.credential_summary(), "ANTHROPIC_API_KEY");
+        assert_eq!(kept.credential_summary(), CLAUDE_TOKEN_VAR);
         let replaced = check(
             "max",
             "claude",
@@ -1161,5 +1152,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(replaced.var_names(), [CLAUDE_TOKEN_VAR]);
+        let free = BTreeMap::from([("ANTHROPIC_API_KEY".to_string(), "k".to_string())]);
+        assert!(
+            check(
+                "max",
+                "claude",
+                "token",
+                "",
+                None,
+                Some(&free),
+                None,
+                true,
+                true,
+            )
+            .is_err()
+        );
     }
 }

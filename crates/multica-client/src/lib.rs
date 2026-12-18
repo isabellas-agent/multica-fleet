@@ -397,11 +397,6 @@ pub struct ModelListRequest {
     pub cached: bool,
 }
 
-#[derive(Deserialize, Serialize)]
-struct AgentEnv {
-    custom_env: BTreeMap<String, String>,
-}
-
 #[derive(Deserialize)]
 struct ApiError {
     error: String,
@@ -680,37 +675,6 @@ impl Client {
         ))
         .await
     }
-
-    pub async fn agent_env(&self, workspace: &str, id: &str) -> Result<BTreeMap<String, String>> {
-        let env: AgentEnv = Self::json(self.req(
-            Method::GET,
-            &format!("/api/agents/{id}/env"),
-            Some(workspace),
-        ))
-        .await?;
-        Ok(env.custom_env)
-    }
-
-    pub async fn set_agent_env(
-        &self,
-        workspace: &str,
-        id: &str,
-        env: &BTreeMap<String, String>,
-    ) -> Result<()> {
-        let body = AgentEnv {
-            custom_env: env.clone(),
-        };
-        Self::send(
-            self.req(
-                Method::PUT,
-                &format!("/api/agents/{id}/env"),
-                Some(workspace),
-            )
-            .json(&body),
-        )
-        .await?;
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -918,7 +882,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agents_and_env() {
+    async fn agents() {
         let (server, client) = setup().await;
         Mock::given(method("GET"))
             .and(path("/api/agents"))
@@ -936,24 +900,6 @@ mod tests {
             ))
             .mount(&server)
             .await;
-        Mock::given(method("GET"))
-            .and(path("/api/agents/a1/env"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(
-                json!({"agent_id": "a1", "custom_env": {"AGENT_ENV_PROFILE": "gitea"}}),
-            ))
-            .mount(&server)
-            .await;
-        Mock::given(method("PUT"))
-            .and(path("/api/agents/a1/env"))
-            .and(body_json(
-                json!({"custom_env": {"AGENT_ENV_PROFILE": "docs"}}),
-            ))
-            .respond_with(ResponseTemplate::new(200).set_body_json(
-                json!({"agent_id": "a1", "custom_env": {"AGENT_ENV_PROFILE": "docs"}}),
-            ))
-            .mount(&server)
-            .await;
-
         let agents = client.agents("ws1").await.unwrap();
         assert_eq!(agents[0].runtime_id, "r1");
         assert_eq!(agents[0].extra["runtime_bound"], json!(true));
@@ -963,10 +909,6 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(client.create_agent("ws1", &new).await.unwrap().id, "a2");
-        let env = client.agent_env("ws1", "a1").await.unwrap();
-        assert_eq!(env["AGENT_ENV_PROFILE"], "gitea");
-        let env = BTreeMap::from([("AGENT_ENV_PROFILE".to_string(), "docs".to_string())]);
-        client.set_agent_env("ws1", "a1", &env).await.unwrap();
     }
 
     #[tokio::test]

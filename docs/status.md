@@ -34,7 +34,6 @@ What the code does today and what is still open. History lives in the git log an
 | **Controller leader election** | Controller runs one replica with `Recreate`; a `Lease` would allow two replicas through node drains |
 | **OIDC chart helper** | OIDC providers are plain entries in chart values; no CRD integration for identity-provider clients |
 | **Cluster-side installation** | Storage classes, registry mirror, NetworkPolicies and identity-provider setup live in the cluster repository, applied by hand |
-| **Migration from the old runner** | Not automated; deploy next to the current runner, recreate machines/agents/logins, retire the old runtime |
 | **Per-task pods (`worker mode`)** | Needs an upstream Multica change; not scheduled |
 | **Automated e2e / kind test** | Unit and mock-API tests are broad but do not start real pods; cluster checks remain a human step |
 | **Kept volume reuse** | Same-name machines reuse kept PVCs implicitly; there is no portal action to reuse them for a different machine name |

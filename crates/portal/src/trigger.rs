@@ -48,7 +48,7 @@ pub async fn check_once(
             tracing::warn!(account = %account.name_any(), error = %e, "handoff fallback account skipped");
         }
     }
-    crate::limits::retain_no_probe(&keep);
+    crate::limits::retain_trigger(&keep);
     Ok(())
 }
 
@@ -83,11 +83,13 @@ async fn check_account(
     // Which subscriptions are currently at their plan limit (Claude / OpenCode Go).
     let mut exhausted: HashSet<String> = HashSet::new();
     for sub in &subs {
-        let groups = crate::limits::of_subscription_no_probe(http, config, sub, false).await;
+        let groups = crate::limits::of_subscription_for_trigger(http, config, sub, false).await;
         let rate_limited = groups.iter().any(|(_, g)| {
-            g.windows
-                .iter()
-                .any(|w| w.status == "rate-limited" || w.percent >= 100.0)
+            g.error.is_none()
+                && !g.stale
+                && g.windows
+                    .iter()
+                    .any(|w| w.status == "rate-limited" || w.percent >= 100.0)
         });
         if rate_limited {
             exhausted.insert(sub.name.clone());

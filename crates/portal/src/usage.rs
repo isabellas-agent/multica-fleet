@@ -505,10 +505,6 @@ mod tests {
         assert!(m.go[0].via.contains("key …abcd"));
         assert_eq!(m.go[0].windows[0].percent_text, "10%");
         assert_eq!(m.go[0].windows[1].label, "Month");
-        // an older machine image still sends token statistics: ignored
-        let mut old = payload();
-        old["claude"] = json!({"windows": {"today": {"total": 5}}});
-        assert_eq!(machine_usage("web", "web", &old, now).claude.len(), 1);
         // no own logins: nothing to show
         assert!(!machine_usage("web", "web", &json!({}), now).has_content());
     }

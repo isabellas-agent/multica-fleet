@@ -112,11 +112,15 @@ pub fn parse(yaml: &str) -> Result<Vec<Provider>, Invalid> {
         if !ids.insert(p.id.as_str()) {
             return Err(Invalid(format!("provider id {:?} twice", p.id)));
         }
-        let loopback = ["http://localhost", "http://127.0.0.1"]
-            .iter()
-            .any(|l| p.issuer.starts_with(l));
-        if !p.issuer.starts_with("https://") && !loopback {
-            return Err(Invalid(format!("{}: issuer must be https", p.id)));
+        let issuer = reqwest::Url::parse(&p.issuer).ok();
+        let loopback = issuer.as_ref().is_some_and(|u| {
+            u.scheme() == "http" && matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "::1"))
+        });
+        if !issuer.as_ref().is_some_and(|u| u.scheme() == "https") && !loopback {
+            return Err(Invalid(format!(
+                "{}: issuer must be an https URL (or http for localhost only)",
+                p.id
+            )));
         }
         if !p.scopes.iter().any(|s| s == "openid") {
             return Err(Invalid(format!("{}: scopes must contain openid", p.id)));
@@ -197,6 +201,10 @@ providers:
                 .contains("provider id")
         );
         assert!(parse(&one("").replace("https://i", "http://i")).is_err());
+        assert!(parse(&one("").replace("https://i", "http://localhost.evil")).is_err());
+        assert!(parse(&one("").replace("https://i", "http://127.0.0.1.evil")).is_err());
+        assert!(parse(&one("").replace("https://i", "http://127.0.0.1:8080")).is_ok());
+        assert!(parse(&one("").replace("https://i", "http://localhost:8080")).is_ok());
         let twice = format!(
             "{}\n  - {{id: a, displayName: A, issuer: 'https://i', clientID: c, clientSecretRef: {{name: s, key: k}}}}",
             one("")

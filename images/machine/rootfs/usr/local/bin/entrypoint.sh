@@ -5,7 +5,7 @@
 #                     CLIs per task in bubblewrap per AGENT_SANDBOX (default off, see sandbox.sh);
 #                     Claude through
 #                     the cold-resume guard per COLD_RESUME (default on, see claude.sh); env profiles
-#                     from the web UI per AGENT_ENV_PROFILE (see env-profile.sh)
+#                     from the mounted agent profiles per MULTICA_AGENT_ID (see env-profile.sh)
 #   doctor [--gpu]    runtime-doctor
 # multica-fleet: FLEET_DOCKER_DEVICE (block device for Docker data, formatted on first use) and
 # FLEET_MACHINE_CLIS (comma list: only these CLIs are offered to the daemon), see fleet.sh.

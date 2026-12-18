@@ -1156,7 +1156,6 @@ fn export_artifacts(
     issue: &str,
     record: &mut Map<String, Value>,
 ) {
-    record.insert("session_checked".into(), json!(true));
     let since = record.get("started_epoch").and_then(Value::as_f64);
     let saenv = session_env(a, env);
     let cwd = Path::new(&a.workdir);
@@ -1407,20 +1406,6 @@ fn write_indirect(
         .as_ref()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .unwrap_or_default();
-    let prev_sessions: Vec<String> = pred
-        .get("sessions")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
-    let prev_started = pred.get("started_epoch").and_then(Value::as_f64);
-    let session_checked = pred
-        .get("session_checked")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
     let recorded_local = pred
         .get("session_path")
         .and_then(Value::as_str)
@@ -1428,18 +1413,7 @@ fn write_indirect(
         .map(String::from);
     let mut local_session: Option<String> = None;
     if !transcript_from_shared {
-        local_session = if same_machine {
-            recorded_local.or_else(|| {
-                if session_checked {
-                    None
-                } else {
-                    // Legacy predecessor record without an exact recorded session path.
-                    newest_local_session(&prev_sessions, prev_started)
-                }
-            })
-        } else {
-            None
-        };
+        local_session = if same_machine { recorded_local } else { None };
         if transcript_text.is_empty()
             && let Some(session_path) = local_session.as_deref()
         {
@@ -1611,14 +1585,6 @@ fn write_indirect(
                 old_files.push(s.to_string());
             }
         }
-    } else {
-        // Legacy record: only file-looking hints, never directory hints.
-        for s in &prev_sessions {
-            let is_file = s.ends_with(".jsonl") || Path::new(s).is_file();
-            if is_file && !old_files.iter().any(|x| x == s) {
-                old_files.push(s.clone());
-            }
-        }
     }
     for p in old_files {
         println!("old-session {p}");
@@ -1724,33 +1690,14 @@ fn run_start(a: &Args) {
     let same_machine = opt_string(&Some(pred.clone()), "machine") == a.machine;
     let same_agent = pred.get("agent_id").and_then(Value::as_str) == Some(a.agent.as_str());
     let same_cli = pred.get("cli").and_then(Value::as_str) == Some(a.cli.as_str());
-    let prev_sessions: Vec<String> = pred
-        .get("sessions")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
-    let prev_started = pred.get("started_epoch").and_then(Value::as_f64);
     if same_machine && same_agent && same_cli {
         // Keep the native resume / cold-resume path only if the predecessor session still exists.
-        let session_checked = pred
-            .get("session_checked")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let exists = if session_checked {
-            match pred.get("session_path").and_then(Value::as_str) {
-                Some(path) => Path::new(path).is_file(),
-                None => pred
-                    .get("session_ref")
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| !s.is_empty()),
-            }
-        } else {
-            // Legacy record without a recorded session path/ref.
-            newest_local_session(&prev_sessions, prev_started).is_some()
+        let exists = match pred.get("session_path").and_then(Value::as_str) {
+            Some(path) => Path::new(path).is_file(),
+            None => pred
+                .get("session_ref")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.is_empty()),
         };
         if exists {
             return;

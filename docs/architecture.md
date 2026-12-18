@@ -119,10 +119,9 @@ override it.
 The machine image's `agent-sandbox` drops every variable whose name looks secret (`*TOKEN*`,
 `*SECRET*`, `*_KEY`, …) unless the variable is listed in `AGENT_SANDBOX_PASS_ENV`. The per-task
 shim `agent-env-profile` (a wrapper around `fleet-agent env-profile`) applies the agent's shared
-provider, subscription and profiles (looked up
-by the task's `MULTICA_AGENT_ID` in the agents map `agents.map`, or an explicit `AGENT_ENV_PROFILE=a,b`)
-and adds their variable names to `AGENT_SANDBOX_PASS_ENV` for that task only, so tokens reach the CLI
-without a machine restart (cluster test R2 was the token-set variant of this). A selected shared
+provider, subscription and profiles (looked up by the task's `MULTICA_AGENT_ID` in the agents map
+`agents.map`) and adds their variable names to `AGENT_SANDBOX_PASS_ENV` for that task only, so
+tokens reach the CLI without a machine restart (cluster test R2 was the token-set variant of this). A selected shared
 provider contributes its generated `shared_<name>` profile (its Secret-referenced key as
 `FLEET_PI_<NAME>_KEY`); for Pi/OMP model discovery probes (no task), all allowed `shared_*` profiles
 and any `$VAR` key placeholders present in the pod env are passed so the CLI lists the shared models.
@@ -183,11 +182,13 @@ the new run would start cold: other workdir, own per-agent home. `agent-sandbox`
   `FLEET_HANDOFF_DIRECT_MAX_TOKENS`. It is not a generic env-profile variable.
 - **Fallback trigger**: a portal background loop (`crates/portal/src/trigger.rs`,
   `FLEET_PORTAL_FALLBACK_CHECK`, default 60 s) checks Claude/OpenCode Go limits with the
-  `plan-limits` checker with the paid Claude Messages API probe forced off; when an agent's
-  subscription is at its limit, its open issues (fetched with the server's `open_only=true`,
-  no page cap) are reassigned through the Multica API
-  to the first available agent in the entry's `fallbackAgents` chain, which then runs the normal
-  handoff above. Codex limit polling remains an open point.
+  `plan-limits` checker. It normally avoids the paid Claude Messages API probe, but for
+  `claude setup-token` credentials whose usage endpoint refuses (`403 NO_SCOPE`) it falls back to
+  a Messages API probe cached for up to 30 minutes; stale last-good windows never trigger a
+  reassignment. When an agent's subscription is at its limit, its open issues (fetched with the
+  server's `open_only=true`, no page cap) are reassigned through the Multica API to the first
+  available agent in the entry's `fallbackAgents` chain, which then runs the normal handoff above.
+  Codex limit polling remains an open point.
 - `AGENT_SANDBOX_HANDOFF=off` disables records/handoff. Task results never fail on handoff errors;
   issue comments remain the authoritative history. Tool results, approvals, reasoning and MCP
   runtime state are not carried by OmniSession.

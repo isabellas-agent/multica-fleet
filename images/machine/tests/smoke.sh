@@ -131,41 +131,43 @@ out=$(env -u MULTICA_CLAUDE_PATH bash -c "$prof_lib; setup_cold_resume 2>/dev/nu
 [ "$out" = "/usr/local/lib/multica-agent-runtime/profile-bin/claude /usr/local/lib/multica-agent-runtime/guard-bin/claude" ] \
   || fail "env profile wiring: $out"
 pdir=$(mktemp -d)
-echo '{"profiles":{"smoke":{"vars":{"SMOKE_VAR":"from-profile"}}}}' > "$pdir/p.json"
-out=$(env AGENT_ENV_PROFILES_FILE="$pdir/p.json" AGENT_ENV_PROFILE_EVENTS="$pdir/e.jsonl" AGENT_ENV_PROFILE=smoke \
+mkdir -p "$pdir/decl" "$pdir/task/workdir"
+echo '{"vars":{"SMOKE_VAR":"from-profile"},"mcp":{}}' > "$pdir/decl/smoke.json"
+echo '{"ag-smoke":{"profiles":["smoke"]}}' > "$pdir/decl/agents.map"
+out=$(env AGENT_PROFILES_DIR="$pdir/decl" MULTICA_AGENT_ID=ag-smoke \
   SMOKE_VAR=agent ENV_PROFILE_NEXT_CLAUDE=/usr/bin/printenv MULTICA_TASK_ID=t \
   /usr/local/lib/multica-agent-runtime/profile-bin/claude SMOKE_VAR 2>/dev/null)
 [ "$out" = from-profile ] || fail "env profile not applied: $out"
-grep -q '"kind":"override"' "$pdir/e.jsonl" || fail "override not recorded"
-# declarative profile (ConfigMap / Secret dir) with an MCP server: claude gets a --mcp-config file
-mkdir -p "$pdir/decl" "$pdir/task/workdir"
+# declarative profile with an MCP server: claude gets a --mcp-config file
+# shellcheck disable=SC2016
 echo '{"vars":{"SMOKE_TOKEN":"t"},"mcp":{"smoke":{"command":"true","env":{"T":"${SMOKE_TOKEN}"}}}}' > "$pdir/decl/smoke2.json"
-out=$(cd "$pdir/task/workdir" && env AGENT_ENV_PROFILES_FILE="$pdir/p.json" AGENT_ENV_PROFILE_EVENTS="$pdir/e.jsonl" \
-  AGENT_PROFILES_DIR="$pdir/decl" AGENT_ENV_PROFILE=smoke2 ENV_PROFILE_NEXT_CLAUDE=/usr/bin/echo MULTICA_TASK_ID=t \
+echo '{"ag-mcp":{"profiles":["smoke2"]}}' > "$pdir/decl/agents.map"
+out=$(cd "$pdir/task/workdir" && env AGENT_PROFILES_DIR="$pdir/decl" \
+  MULTICA_AGENT_ID=ag-mcp ENV_PROFILE_NEXT_CLAUDE=/usr/bin/echo MULTICA_TASK_ID=t \
   /usr/local/lib/multica-agent-runtime/profile-bin/claude -p 2>/dev/null)
 [ "$out" = "--mcp-config=$pdir/task/.agent-env-profile/claude-mcp.json -p" ] || fail "profile MCP not passed to claude: $out"
 [ "$(jq -r .mcpServers.smoke.env.T "$pdir/task/.agent-env-profile/claude-mcp.json")" = t ] || fail "MCP placeholder not filled in"
 # the portal's agents map: the task's MULTICA_AGENT_ID selects its subscription and profiles
 echo '{"vars":{"CLAUDE_CODE_OAUTH_TOKEN":"sub-token"},"mcp":{}}' > "$pdir/decl/sub_max.json"
 echo '{"ag-1":{"subscription":"max","profiles":[]}}' > "$pdir/decl/agents.map"
-out=$(env -u AGENT_ENV_PROFILE AGENT_ENV_PROFILES_FILE="$pdir/p.json" AGENT_ENV_PROFILE_EVENTS="$pdir/e.jsonl" \
-  AGENT_PROFILES_DIR="$pdir/decl" MULTICA_AGENT_ID=ag-1 ENV_PROFILE_NEXT_CLAUDE=/usr/bin/printenv MULTICA_TASK_ID=t \
+out=$(env AGENT_PROFILES_DIR="$pdir/decl" MULTICA_AGENT_ID=ag-1 \
+  ENV_PROFILE_NEXT_CLAUDE=/usr/bin/printenv MULTICA_TASK_ID=t \
   /usr/local/lib/multica-agent-runtime/profile-bin/claude CLAUDE_CODE_OAUTH_TOKEN 2>/dev/null)
 [ "$out" = sub-token ] || fail "agents map not applied: $out"
 # a shared skill set (admin SharedSkillset resolved by the controller into shared-skillsets)
 printf '%s\n' '{"team":{"description":"Shared","skills":{"review":"# Review\n"}}}' > "$pdir/decl/shared-skillsets"
 echo '{"vars":{},"skillsets":["team"]}' > "$pdir/decl/team-profile.json"
+echo '{"ag-team":{"profiles":["team-profile"]}}' > "$pdir/decl/agents.map"
 mkdir -p "$pdir/shared/task/workdir"
-(cd "$pdir/shared/task/workdir" && env AGENT_ENV_PROFILES_FILE="$pdir/p.json" AGENT_ENV_PROFILE_EVENTS="$pdir/e.jsonl" \
-  AGENT_PROFILES_DIR="$pdir/decl" AGENT_ENV_PROFILE=team-profile MULTICA_TASK_ID=t ENV_PROFILE_NEXT_CLAUDE=/usr/bin/true \
+(cd "$pdir/shared/task/workdir" && env AGENT_PROFILES_DIR="$pdir/decl" \
+  MULTICA_AGENT_ID=ag-team MULTICA_TASK_ID=t ENV_PROFILE_NEXT_CLAUDE=/usr/bin/true \
   /usr/local/lib/multica-agent-runtime/profile-bin/claude >/dev/null 2>&1) || true
 [ "$(cat "$pdir/shared/task/workdir/.claude/skills/team-review/SKILL.md")" = "# Review" ] \
   || fail "shared skill set not installed"
 # a login-file subscription (pi): shared file per subscription, linked into the agent's home
 echo '{"vars":{"PI_AUTH_JSON":"{\"x\":{\"type\":\"api_key\",\"key\":\"k\"}}"},"mcp":{}}' > "$pdir/decl/sub_pi.json"
 echo '{"ag-2":{"subscription":"pi","profiles":[]}}' > "$pdir/decl/agents.map"
-out=$(env -u AGENT_ENV_PROFILE AGENT_ENV_PROFILES_FILE="$pdir/p.json" AGENT_ENV_PROFILE_EVENTS="$pdir/e.jsonl" \
-  AGENT_PROFILES_DIR="$pdir/decl" AGENT_SANDBOX_HOMES="$pdir/homes" AGENT_SUBSCRIPTIONS_DIR="$pdir/subs" \
+out=$(env AGENT_PROFILES_DIR="$pdir/decl" AGENT_SANDBOX_HOMES="$pdir/homes" AGENT_SUBSCRIPTIONS_DIR="$pdir/subs" \
   MULTICA_AGENT_ID=ag-2 ENV_PROFILE_NEXT_PI=/usr/bin/printenv MULTICA_TASK_ID=t \
   /usr/local/lib/multica-agent-runtime/profile-bin/pi PI_AUTH_JSON 2>/dev/null || true)
 [ -z "$out" ] || fail "PI_AUTH_JSON passed to pi as a variable"

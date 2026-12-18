@@ -1,15 +1,14 @@
-//! Agent env profiles: loading, validation, merging and per-CLI MCP translation.
+//! Agent env profiles: loading, validation and per-CLI MCP translation.
 //!
-//! Rust port of the machine image's `agent_profiles.py` (HOME-51). Profiles come from the web UI's
-//! file and the declarative directory (`$AGENT_PROFILES_DIR/*.json`), are merged entry by entry
-//! (declarative wins), and their MCP servers are translated for Claude, Codex, OpenCode and Pi.
-//! Shared by `fleet-agent env-profile` and `fleet-agent profiles-summary`.
+//! Profiles come from the declarative directory (`$AGENT_PROFILES_DIR/*.json`, one profile per
+//! file) and their MCP servers are translated for Claude, Codex, OpenCode and Pi. Shared by
+//! `fleet-agent env-profile` and `fleet-agent profiles-summary`.
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use regex::Regex;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 pub type ProfileMap = Map<String, Value>;
 pub type EnvMap = BTreeMap<String, String>;
@@ -19,7 +18,6 @@ pub const MAX_VARS: usize = 200;
 pub const MAX_SERVERS: usize = 50;
 pub const MAX_VALUE: usize = 32 * 1024;
 pub const MAX_DESCRIPTION: usize = 500;
-pub const UI: &str = "ui";
 pub const HARNESSES: [&str; 5] = ["claude", "codex", "opencode", "pi", "omp"];
 const SERVER_KEYS: [&str; 13] = [
     "type",
@@ -46,7 +44,7 @@ static VAR_NAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$").unwrap());
 static RESERVED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"^(MULTICA_.*|AGENT_ENV_PROFILE.*|AGENT_PROFILES_DIR|ENV_PROFILE_NEXT_.*|AGENT_SANDBOX_.*|COLD_RESUME_.*|HANDOFF_.*|WEBUI_AUTH.*|HOME|PATH|PWD|OLDPWD|SHLVL|_|LD_PRELOAD|LD_AUDIT)$",
+        r"^(MULTICA_.*|FLEET_.*|AGENT_PROFILES_DIR|ENV_PROFILE_NEXT_.*|AGENT_SANDBOX_.*|COLD_RESUME_.*|HANDOFF_.*|HOME|PATH|PWD|OLDPWD|SHLVL|USER|DIND_MODE|_|LD_PRELOAD|LD_AUDIT)$",
     )
     .unwrap()
 });
@@ -99,22 +97,6 @@ fn is_truthy(v: &Value) -> bool {
     }
 }
 
-fn py_str(v: &Value) -> String {
-    match v {
-        Value::Null => "None".into(),
-        Value::Bool(b) => {
-            if *b {
-                "True".into()
-            } else {
-                "False".into()
-            }
-        }
-        Value::String(s) => s.clone(),
-        Value::Number(n) => n.to_string(),
-        other => other.to_string(),
-    }
-}
-
 // --- validation -------------------------------------------------------------------------------
 
 pub fn check_var(name: &str, value: &Value) -> Result<(), String> {
@@ -125,7 +107,7 @@ pub fn check_var(name: &str, value: &Value) -> Result<(), String> {
     }
     if RESERVED.is_match(name) {
         return Err(format!(
-            "{name} cannot be set by a profile (reserved for the daemon, the sandbox or the web UI)"
+            "{name} cannot be set by a profile (reserved by the machine runtime)"
         ));
     }
     let Some(value) = value.as_str() else {
@@ -399,14 +381,6 @@ pub fn clean_server(name: &str, raw: &Value) -> Result<Value, String> {
 }
 
 pub fn server_map(raw: &Value) -> Result<ProfileMap, String> {
-    let raw = if let Some(obj) = raw.as_object()
-        && obj.len() == 1
-        && let Some(inner) = obj.get("mcpServers")
-    {
-        inner
-    } else {
-        raw
-    };
     let Some(obj) = raw.as_object() else {
         return Err("mcp must be an object of servers".into());
     };
@@ -423,39 +397,6 @@ pub fn declarative_dir(env: &EnvMap) -> String {
         .filter(|s| !s.is_empty())
         .cloned()
         .unwrap_or_else(|| DEFAULT_DIR.into())
-}
-
-pub fn clean_agent_skillsets(raw: &Value) -> Vec<String> {
-    // compatibility alias used by the env-profile shim
-    clean_skillsets(raw)
-}
-
-pub fn agent_skillsets(agent_id: &str, directory: &str) -> Result<Vec<String>, String> {
-    if agent_id.is_empty() || !AGENT_ID.is_match(agent_id) {
-        return Ok(Vec::new());
-    }
-    let path = std::path::Path::new(directory).join("agents.map");
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e.to_string()),
-    };
-    let data: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    let Some(entry) = data.as_object().and_then(|o| o.get(agent_id)) else {
-        return Ok(Vec::new());
-    };
-    let Some(entry) = entry.as_object() else {
-        return Ok(Vec::new());
-    };
-    let Some(sets) = entry.get("skillsets").and_then(Value::as_array) else {
-        return Ok(Vec::new());
-    };
-    Ok(sets
-        .iter()
-        .filter_map(|v| v.as_str())
-        .filter(|s| SKILL_NAME.is_match(s))
-        .map(String::from)
-        .collect())
 }
 
 /// Dedicated per-agent direct-handoff threshold (tokens) from the agents map.
@@ -530,29 +471,6 @@ pub fn agent_chain(agent_id: &str, directory: &str) -> Result<Vec<String>, Strin
     Ok(dedup)
 }
 
-pub fn load_ui(path: &str) -> Result<ProfileMap, String> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let mut m = Map::new();
-            m.insert("profiles".into(), Value::Object(Map::new()));
-            return Ok(m);
-        }
-        Err(e) => return Err(e.to_string()),
-    };
-    let mut data: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    if let Some(obj) = data.as_object_mut() {
-        if !obj.get("profiles").is_some_and(Value::is_object) {
-            obj.insert("profiles".into(), Value::Object(Map::new()));
-        }
-        Ok(obj.clone())
-    } else {
-        let mut m = Map::new();
-        m.insert("profiles".into(), Value::Object(Map::new()));
-        Ok(m)
-    }
-}
-
 fn declarative_files(directory: &str) -> std::io::Result<Vec<String>> {
     let entries = match std::fs::read_dir(directory) {
         Ok(e) => e,
@@ -597,11 +515,11 @@ fn new_decl_entry() -> Map<String, Value> {
     m.insert("vars".into(), Value::Object(Map::new()));
     m.insert("mcp".into(), Value::Object(Map::new()));
     m.insert("skillsets".into(), Value::Array(Vec::new()));
-    m.insert("files".into(), json!({"vars": {}, "mcp": {}}));
-    m.insert("source_files".into(), Value::Array(Vec::new()));
     m
 }
 
+/// Loads `$AGENT_PROFILES_DIR/*.json`; each file is one profile, named after the file without
+/// its `.json` suffix.
 pub fn load_declarative(directory: &str) -> (ProfileMap, Vec<LoadError>) {
     let mut profiles = Map::new();
     let mut errors = Vec::new();
@@ -622,6 +540,14 @@ pub fn load_declarative(directory: &str) -> (ProfileMap, Vec<LoadError>) {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let name = base.strip_suffix(".json").unwrap_or(&base).to_string();
+        if !PROFILE_NAME.is_match(&name) {
+            errors.push(LoadError {
+                file: base,
+                error: format!("invalid profile name {name:?}"),
+            });
+            continue;
+        }
         let text = match std::fs::read_to_string(&path) {
             Ok(t) => t,
             Err(e) => {
@@ -642,280 +568,115 @@ pub fn load_declarative(directory: &str) -> (ProfileMap, Vec<LoadError>) {
                 continue;
             }
         };
-        let Some(data_obj) = data.as_object() else {
+        let Some(doc_obj) = data.as_object() else {
             errors.push(LoadError {
                 file: base,
                 error: "not a JSON object".into(),
             });
             continue;
         };
-        let items: Vec<(String, Value)> =
-            if let Some(p) = data_obj.get("profiles").and_then(Value::as_object) {
-                p.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
-            } else {
-                let name = base.split('.').next().unwrap_or("").to_string();
-                vec![(name, data.clone())]
-            };
-        for (name, doc) in items {
-            if !PROFILE_NAME.is_match(&name) {
+        let mut unknown: Vec<&str> = doc_obj
+            .keys()
+            .map(String::as_str)
+            .filter(|k| !["description", "vars", "mcp", "skillsets"].contains(k))
+            .collect();
+        unknown.sort_unstable();
+        if !unknown.is_empty() {
+            errors.push(LoadError {
+                file: base.clone(),
+                error: format!(
+                    "profile {name}: unknown key {} (ignored)",
+                    unknown.join(", ")
+                ),
+            });
+        }
+        let entry = profiles
+            .entry(name.clone())
+            .or_insert_with(|| Value::Object(new_decl_entry()))
+            .as_object_mut()
+            .unwrap();
+        if let Some(desc) = doc_obj.get("description").and_then(Value::as_str) {
+            let desc = desc.trim();
+            if !desc.is_empty() {
+                let short: String = desc.chars().take(MAX_DESCRIPTION).collect();
+                entry.insert("description".into(), Value::String(short));
+            }
+        }
+        let empty_map = Map::new();
+        let variables = match doc_obj.get("vars") {
+            None => &empty_map,
+            Some(Value::Object(m)) => m,
+            Some(_) => {
                 errors.push(LoadError {
                     file: base.clone(),
-                    error: format!("invalid profile name {name:?}"),
+                    error: format!("profile {name}: vars must be an object"),
+                });
+                &empty_map
+            }
+        };
+        for (var, value) in variables {
+            if let Err(e) = check_var(var, value) {
+                errors.push(LoadError {
+                    file: base.clone(),
+                    error: format!("profile {name}: {e} (skipped)"),
                 });
                 continue;
             }
-            let Some(doc_obj) = doc.as_object() else {
-                errors.push(LoadError {
-                    file: base.clone(),
-                    error: format!("profile {name}: not an object"),
-                });
-                continue;
-            };
-            let mut unknown: Vec<&str> = doc_obj
-                .keys()
-                .map(String::as_str)
-                .filter(|k| !["description", "vars", "mcp", "mcpServers", "skillsets"].contains(k))
-                .collect();
-            unknown.sort_unstable();
-            if !unknown.is_empty() {
-                errors.push(LoadError {
-                    file: base.clone(),
-                    error: format!(
-                        "profile {name}: unknown key {} (ignored)",
-                        unknown.join(", ")
-                    ),
-                });
-            }
-            if !profiles.contains_key(&name) {
-                profiles.insert(name.clone(), Value::Object(new_decl_entry()));
-            }
-            let entry = profiles.get_mut(&name).unwrap().as_object_mut().unwrap();
-            // source_files
-            let source_files = entry
-                .entry("source_files")
-                .or_insert_with(|| Value::Array(Vec::new()));
-            if let Some(arr) = source_files.as_array_mut()
-                && !arr.iter().any(|v| v.as_str() == Some(base.as_str()))
-            {
-                arr.push(Value::String(base.clone()));
-            }
-            if let Some(desc) = doc_obj.get("description").and_then(Value::as_str) {
-                let desc = desc.trim();
-                if !desc.is_empty() {
-                    let short: String = desc.chars().take(MAX_DESCRIPTION).collect();
-                    entry.insert("description".into(), Value::String(short));
-                }
-            }
-            let empty_map = Map::new();
-            let variables = match doc_obj.get("vars") {
-                None => &empty_map,
-                Some(Value::Object(m)) => m,
-                Some(_) => {
-                    errors.push(LoadError {
-                        file: base.clone(),
-                        error: format!("profile {name}: vars must be an object"),
-                    });
-                    &empty_map
-                }
-            };
-            for (var, value) in variables {
-                if let Err(e) = check_var(var, value) {
-                    errors.push(LoadError {
-                        file: base.clone(),
-                        error: format!("profile {name}: {e} (skipped)"),
-                    });
-                    continue;
-                }
-                entry
-                    .get_mut("vars")
-                    .unwrap()
-                    .as_object_mut()
-                    .unwrap()
-                    .insert(var.clone(), value.clone());
-                entry
-                    .get_mut("files")
-                    .unwrap()
-                    .as_object_mut()
-                    .unwrap()
-                    .get_mut("vars")
-                    .unwrap()
-                    .as_object_mut()
-                    .unwrap()
-                    .insert(var.clone(), Value::String(base.clone()));
-            }
-            match doc_obj.get("skillsets") {
-                None => {}
-                Some(Value::Array(_)) => {
-                    let sets = clean_skillsets(doc_obj.get("skillsets").unwrap());
-                    let entry_sets = entry.get_mut("skillsets").unwrap().as_array_mut().unwrap();
-                    for s in sets {
-                        if !entry_sets.iter().any(|v| v.as_str() == Some(s.as_str())) {
-                            entry_sets.push(Value::String(s));
-                        }
+            entry
+                .get_mut("vars")
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert(var.clone(), value.clone());
+        }
+        match doc_obj.get("skillsets") {
+            None => {}
+            Some(Value::Array(_)) => {
+                let sets = clean_skillsets(doc_obj.get("skillsets").unwrap());
+                let entry_sets = entry.get_mut("skillsets").unwrap().as_array_mut().unwrap();
+                for s in sets {
+                    if !entry_sets.iter().any(|v| v.as_str() == Some(s.as_str())) {
+                        entry_sets.push(Value::String(s));
                     }
                 }
-                Some(_) => errors.push(LoadError {
+            }
+            Some(_) => errors.push(LoadError {
+                file: base.clone(),
+                error: format!("profile {name}: skillsets must be a list"),
+            }),
+        }
+        let raw_servers = doc_obj
+            .get("mcp")
+            .cloned()
+            .unwrap_or_else(|| Value::Object(Map::new()));
+        let servers = match server_map(&raw_servers) {
+            Ok(s) => s,
+            Err(e) => {
+                errors.push(LoadError {
                     file: base.clone(),
-                    error: format!("profile {name}: skillsets must be a list"),
+                    error: format!("profile {name}: {e}"),
+                });
+                Map::new()
+            }
+        };
+        for (server, cfg) in servers {
+            match clean_server(&server, &cfg) {
+                Ok(cleaned) => {
+                    entry
+                        .get_mut("mcp")
+                        .unwrap()
+                        .as_object_mut()
+                        .unwrap()
+                        .insert(server, cleaned);
+                }
+                Err(e) => errors.push(LoadError {
+                    file: base.clone(),
+                    error: format!("profile {name}: {e} (skipped)"),
                 }),
-            }
-            let raw_servers = doc_obj
-                .get("mcp")
-                .or_else(|| doc_obj.get("mcpServers"))
-                .cloned()
-                .unwrap_or_else(|| Value::Object(Map::new()));
-            let servers = match server_map(&raw_servers) {
-                Ok(s) => s,
-                Err(e) => {
-                    errors.push(LoadError {
-                        file: base.clone(),
-                        error: format!("profile {name}: {e}"),
-                    });
-                    Map::new()
-                }
-            };
-            for (server, cfg) in servers {
-                match clean_server(&server, &cfg) {
-                    Ok(cleaned) => {
-                        entry
-                            .get_mut("mcp")
-                            .unwrap()
-                            .as_object_mut()
-                            .unwrap()
-                            .insert(server.clone(), cleaned);
-                        entry
-                            .get_mut("files")
-                            .unwrap()
-                            .as_object_mut()
-                            .unwrap()
-                            .get_mut("mcp")
-                            .unwrap()
-                            .as_object_mut()
-                            .unwrap()
-                            .insert(server, Value::String(base.clone()));
-                    }
-                    Err(e) => errors.push(LoadError {
-                        file: base.clone(),
-                        error: format!("profile {name}: {e} (skipped)"),
-                    }),
-                }
             }
         }
     }
     (profiles, errors)
-}
-
-pub fn merge(ui: &ProfileMap, declarative: &ProfileMap) -> ProfileMap {
-    let mut names: Vec<String> = ui.keys().chain(declarative.keys()).cloned().collect();
-    names.sort_by(|a, b| {
-        a.to_lowercase()
-            .cmp(&b.to_lowercase())
-            .then_with(|| a.cmp(b))
-    });
-    names.dedup();
-    let mut out = Map::new();
-    for name in names {
-        let mine = ui.get(&name).and_then(Value::as_object);
-        let decl = declarative.get(&name).and_then(Value::as_object);
-        let mut entry = Map::new();
-        entry.insert("description".into(), Value::String(String::new()));
-        entry.insert("vars".into(), Value::Object(Map::new()));
-        entry.insert("mcp".into(), Value::Object(Map::new()));
-        entry.insert("skillsets".into(), Value::Array(Vec::new()));
-        entry.insert("origin".into(), json!({"vars": {}, "mcp": {}}));
-        entry.insert("shadowed".into(), json!({"vars": [], "mcp": []}));
-        entry.insert("ui".into(), Value::Bool(mine.is_some()));
-        entry.insert("declarative".into(), Value::Bool(decl.is_some()));
-        entry.insert(
-            "files".into(),
-            decl.and_then(|d| d.get("source_files"))
-                .cloned()
-                .unwrap_or_else(|| Value::Array(Vec::new())),
-        );
-        entry.insert(
-            "updated_at".into(),
-            mine.and_then(|m| m.get("updated_at"))
-                .cloned()
-                .unwrap_or(Value::Null),
-        );
-        for kind in ["vars", "mcp"] {
-            let empty = Map::new();
-            let own = mine
-                .and_then(|m| m.get(kind))
-                .and_then(Value::as_object)
-                .unwrap_or(&empty);
-            let mut kind_map = Map::new();
-            let mut origin_map = Map::new();
-            let mut shadowed: Vec<Value> = Vec::new();
-            for (key, value) in own {
-                kind_map.insert(key.clone(), value.clone());
-                origin_map.insert(key.clone(), Value::String(UI.into()));
-            }
-            if let Some(d) = decl
-                && let Some(decl_map) = d.get(kind).and_then(Value::as_object)
-            {
-                let files_kind = d
-                    .get("files")
-                    .and_then(Value::as_object)
-                    .and_then(|f| f.get(kind))
-                    .and_then(Value::as_object)
-                    .cloned()
-                    .unwrap_or_default();
-                for (key, value) in decl_map {
-                    if own.contains_key(key) {
-                        shadowed.push(Value::String(key.clone()));
-                    }
-                    kind_map.insert(key.clone(), value.clone());
-                    let origin = files_kind
-                        .get(key)
-                        .and_then(Value::as_str)
-                        .unwrap_or("declarative")
-                        .to_string();
-                    origin_map.insert(key.clone(), Value::String(origin));
-                }
-            }
-            entry.insert(kind.into(), Value::Object(kind_map));
-            entry
-                .get_mut("origin")
-                .unwrap()
-                .as_object_mut()
-                .unwrap()
-                .insert(kind.into(), Value::Object(origin_map));
-            entry
-                .get_mut("shadowed")
-                .unwrap()
-                .as_object_mut()
-                .unwrap()
-                .insert(kind.into(), Value::Array(shadowed));
-        }
-        let sets_entry = entry.get_mut("skillsets").unwrap().as_array_mut().unwrap();
-        for source in [mine, decl].into_iter().flatten() {
-            let sets =
-                clean_skillsets(source.get("skillsets").unwrap_or(&Value::Array(Vec::new())));
-            for s in sets {
-                if !sets_entry.iter().any(|v| v.as_str() == Some(s.as_str())) {
-                    sets_entry.push(Value::String(s));
-                }
-            }
-        }
-        let description = decl
-            .and_then(|d| d.get("description"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .or_else(|| {
-                mine.map(|m| {
-                    m.get("description")
-                        .map(py_str)
-                        .filter(|s| s != "None")
-                        .unwrap_or_default()
-                })
-            })
-            .unwrap_or_default();
-        entry.insert("description".into(), Value::String(description));
-        out.insert(name, Value::Object(entry));
-    }
-    out
 }
 
 // --- placeholders ----------------------------------------------------------------------------

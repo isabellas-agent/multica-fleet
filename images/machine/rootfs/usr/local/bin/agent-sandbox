@@ -506,7 +506,17 @@ env -i "${envv[@]}" bwrap "${args[@]}" -- "${cmd[@]}" <&0 &
 child=$!
 rc=0
 trap 'kill -TERM "$child" 2>/dev/null || true' TERM INT
-wait "$child" || rc=$?
+while :; do
+  wait "$child" || rc=$?
+  kill -0 "$child" 2>/dev/null || break
+  # `wait` was interrupted by a trapped signal while the child is still alive:
+  # keep waiting so the task-exit hook never exports a session that is still being written.
+  rc=0
+done
+if [ "$rc" -gt 128 ] && ! kill -0 "$child" 2>/dev/null; then
+  # The interrupted wait returned 128+signal; reap the child's real exit status.
+  wait "$child" 2>/dev/null || rc=$?
+fi
 trap - TERM INT
 if [ "$task_mode" = 1 ] && [ "$handoff_mode" != off ] && [ -n "$ws_id" ]; then
   mkdir -p "$root/handoff"

@@ -274,8 +274,9 @@ async fn prefetch_action(
     let one = Some(f.image.trim()).filter(|i| !i.is_empty());
     let detail = match action.as_str() {
         "start" => {
+            let only = one.is_some();
             let mut images = machine_images(&crate::profiles::shared(&st).await?, &st.0.config);
-            if let Some(i) = one {
+            if let Some(i) = &one {
                 if !images.iter().any(|x| x == i) {
                     return Err(AppError(StatusCode::BAD_REQUEST, "unknown image".into()));
                 }
@@ -284,7 +285,7 @@ async fn prefetch_action(
             let stamp = time::OffsetDateTime::now_utc()
                 .format(&time::format_description::well_known::Rfc3339)
                 .unwrap_or_default();
-            crate::prefetch::start(kube, &images, &stamp)
+            crate::prefetch::start(kube, &images, &stamp, !only)
                 .await
                 .map_err(AppError::kube)?;
             images.join(",")
