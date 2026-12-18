@@ -18,7 +18,7 @@
       <button class="secondary" type="submit">Filter</button>
       {% if !action.is_empty() || !who.is_empty() %}<a class="button secondary" href="/audit">Clear</a>{% endif %}
     </form>
-    <span class="hint">{% if dir %}daily JSONL files on the audit volume{% else %}log output only (no audit volume){% endif %}</span>
+    <span class="hint">{% if dir %}daily and size-rotated JSONL files on the audit volume{% else %}log output only (no audit volume){% endif %}</span>
   </div>
   <div class="table-wrap">
   <table class="machines">

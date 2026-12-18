@@ -46,6 +46,8 @@ portal:
     enabled: true
     size: 1Gi
     storageClassName: ""
+    maxFileSize: 64Mi      # FLEET_PORTAL_AUDIT_MAX_FILE_SIZE: rotate a day's JSONL at this size
+    maxTotalSize: 512Mi    # FLEET_PORTAL_AUDIT_MAX_TOTAL_SIZE: prune oldest files above this (0 = no cap)
   skills:                  # FLEET_PORTAL_SKILLS_DIR on a PVC: the users' skill sets (Skills page)
     enabled: true
     size: 1Gi

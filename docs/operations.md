@@ -31,6 +31,7 @@ operation:
 | `retention.auditLog` | audit JSONL retention |
 | machine profile env | `WEBUI_*` switches of the ported usage collectors (e.g. `WEBUI_CLAUDE_LIMITS=0`), `FLEET_AGENT_USAGE_SCRIPT` / `_TIMEOUT_SECONDS` / `_CACHE_SECONDS` of `fleet-agent` |
 | `portal.auditLog.enabled` | audit log on a PVC; off = log output only |
+| `portal.auditLog.maxFileSize`, `portal.auditLog.maxTotalSize` | audit JSONL segment rotation size (`64Mi`) and directory cap (`512Mi`, `0` = no cap); keep the cap below the PVC size |
 | `machineProfiles` (`kubectl apply`) | what machines run; the portal never writes them |
 
 Agent profiles are per account and are managed in the UI; they end up in a Secret in `fleet-system`

@@ -65,9 +65,11 @@ async fn main() {
     let kube =
         kube::Client::try_from(kube_cfg).unwrap_or_else(|e| fail(format!("kube client: {e}")));
     let agent_key = config.read_agent_key().unwrap_or_else(|e| fail(e));
-    let audit = portal::audit::Audit::new(
+    let audit = portal::audit::Audit::with_limits(
         config.portal_audit_dir.clone().map(Into::into),
         config.retention_audit_log,
+        config.portal_audit_max_file_size,
+        config.portal_audit_max_total_size,
     );
     let http = multica_client::http_client(
         multica_client::CONNECT_TIMEOUT,

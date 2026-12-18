@@ -28,7 +28,7 @@ design plan. The step-by-step history is in the git log.
 | Portal profiles | done | Read-only declarative `MachineProfile`s with validity and usage |
 | Portal agent profiles | done | Plain variables (values visible, key/value or text editor), visible MCP servers, skill sets (merged across an agent's profiles without duplicates), audit |
 | Admin page | done | Accounts/limits/shell, all machines, capacity per node, profiles, MCP servers |
-| Audit log | done | JSONL + log, own admin page with filters, retention, all security-relevant actions |
+| Audit log | done | JSONL + log (daily and size-based rotation, age and total-size pruning), own admin page with filters, all security-relevant actions |
 | Usage page | done | Ported from the multica-agent-runtime web UI: collectors run on the machine (`agents_info.py`), `fleet-agent` `/v1/usage`, portal renders Claude Code usage + plan limits and OpenCode Go windows; subscription plan limits are asked by the portal itself (HOME-25) |
 | Machine usage charts | done | fleet-agent samples `/proc` (CPU, memory, processes, network) into a 15 min in-memory history (`GET /v1/stats`); the machine page's Overview shows four tiles with SVG sparklines, polled every 5 s (HOME-43) |
 | Controller health + metrics | done | HOME-45: `/healthz` (loops running, recent reconciles while objects exist) as liveness probe, `/readyz`, hand-written Prometheus `/metrics` (machines per phase, per-machine phase/tasks/update wait/deletion time, reconcile and backup counters); optional Service, ServiceMonitor and PrometheusRule (operations.md → Metrics) |
@@ -63,4 +63,4 @@ design plan. The step-by-step history is in the git log.
 | **Per-task pods (`worker mode`)** | Later | An upstream Multica change; would need a daemon mode that claims exactly one task. Not scheduled. |
 | **Automated e2e / kind test** | P4 | Cluster behaviour is verified by hand (findings recorded in the issues and in the table above); unit and mock-API tests are broad but do not start a real pod. |
 | **Kept volumes: "reuse for a new machine"** | new (R4, optional) | Volumes with the same machine name are reused implicitly when the machine is recreated, and the controller skips kept volumes of existing machines. There is no explicit "reuse these volumes for a different machine name" action. |
-| **Audit log rotation/shipping** | P4 | Daily JSONL on a PVC with retention pruning; no forwarding to a log system and no tamper protection. |
+| **Audit log shipping/tamper protection** | P4 | JSONL on a PVC with daily/size rotation and age/total-size pruning; no forwarding to a log system and no tamper protection. |

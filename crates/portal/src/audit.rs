@@ -1,8 +1,10 @@
 //! Audit log (plan main.typ L450, L604): portal and terminal events.
 //!
 //! Every event is logged (target `audit`) and, when `FLEET_PORTAL_AUDIT_DIR` is set, appended to a
-//! daily JSONL file `audit-YYYY-MM-DD.jsonl` there. Files older than `FLEET_RETENTION_AUDIT_LOG`
-//! are removed when a new day's file starts.
+//! daily JSONL file `audit-YYYY-MM-DD.jsonl` there. A day is split into `audit-YYYY-MM-DD.N.jsonl`
+//! segments when it exceeds `FLEET_PORTAL_AUDIT_MAX_FILE_SIZE`; files older than
+//! `FLEET_RETENTION_AUDIT_LOG` are removed on day change or rotation, and the oldest files are
+//! removed when the whole directory exceeds `FLEET_PORTAL_AUDIT_MAX_TOTAL_SIZE` (`0` = no cap).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -34,11 +36,54 @@ pub struct Event {
     pub detail: String,
 }
 
+/// Default size of one JSONL segment before rotating within a day.
+pub const DEFAULT_MAX_FILE_SIZE: u64 = 64 * 1024 * 1024;
+/// Default cap for all JSONL files in the audit directory.
+pub const DEFAULT_MAX_TOTAL_SIZE: u64 = 512 * 1024 * 1024;
+
+#[derive(Default)]
+struct ActiveFile {
+    /// Day currently being written.
+    day: String,
+    /// Segment within the day: 0 = `audit-DAY.jsonl`, n = `audit-DAY.n.jsonl`.
+    part: u32,
+    /// Size of the active segment.
+    size: u64,
+}
+
 pub struct Audit {
     dir: Option<PathBuf>,
     retention: Duration,
-    /// Day of the file last written (prune once per day).
-    day: Mutex<String>,
+    max_file_size: u64,
+    /// `0` disables the total-size cap.
+    max_total_size: u64,
+    state: Mutex<ActiveFile>,
+}
+
+/// `audit-YYYY-MM-DD.jsonl` (part 0) or `audit-YYYY-MM-DD.N.jsonl` (N > 0).
+fn segment_name(day: &str, part: u32) -> String {
+    if part == 0 {
+        format!("audit-{day}.jsonl")
+    } else {
+        format!("audit-{day}.{part}.jsonl")
+    }
+}
+
+fn parse_segment(name: &str) -> Option<(String, u32)> {
+    let rest = name.strip_prefix("audit-")?.strip_suffix(".jsonl")?;
+    let (date, part) = match rest.split_once('.') {
+        Some((date, part)) => (date, part.parse().ok()?),
+        None => (rest, 0),
+    };
+    let bytes = date.as_bytes();
+    let valid = bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit());
+    valid.then(|| (date.to_string(), part))
 }
 
 fn now() -> time::OffsetDateTime {
@@ -61,10 +106,26 @@ fn rfc3339(t: time::OffsetDateTime) -> String {
 
 impl Audit {
     pub fn new(dir: Option<PathBuf>, retention: Duration) -> Self {
+        Self::with_limits(
+            dir,
+            retention,
+            DEFAULT_MAX_FILE_SIZE,
+            DEFAULT_MAX_TOTAL_SIZE,
+        )
+    }
+
+    pub fn with_limits(
+        dir: Option<PathBuf>,
+        retention: Duration,
+        max_file_size: u64,
+        max_total_size: u64,
+    ) -> Self {
         Self {
             dir,
             retention,
-            day: Mutex::new(String::new()),
+            max_file_size: max_file_size.max(1),
+            max_total_size,
+            state: Mutex::new(ActiveFile::default()),
         }
     }
 
@@ -87,13 +148,21 @@ impl Audit {
         );
         let Some(dir) = &self.dir else { return };
         let today = day_of(now());
-        let mut day = self.day.lock().await;
-        if *day != today {
-            *day = today.clone();
-            self.prune().await;
-        }
         let line = serde_json::to_string(&ev).expect("event serializes") + "\n";
-        let path = dir.join(format!("audit-{today}.jsonl"));
+        let mut st = self.state.lock().await;
+        if st.day != today {
+            let (part, size) = self.latest_segment(&today).await;
+            st.day = today.clone();
+            st.part = part;
+            st.size = size;
+            self.prune(&today, st.part).await;
+        }
+        if st.size > 0 && st.size + line.len() as u64 > self.max_file_size {
+            st.part += 1;
+            st.size = 0;
+            self.prune(&today, st.part).await;
+        }
+        let path = dir.join(segment_name(&today, st.part));
         let res = async {
             let mut f = tokio::fs::OpenOptions::new()
                 .create(true)
@@ -105,24 +174,70 @@ impl Audit {
         .await;
         if let Err(e) = res {
             tracing::warn!(path = %path.display(), error = %e, "audit log not written");
+        } else {
+            st.size += line.len() as u64;
         }
     }
 
-    /// Removes daily files older than the retention.
-    async fn prune(&self) {
+    /// The newest segment of `day` and its size (after a portal restart).
+    async fn latest_segment(&self, day: &str) -> (u32, u64) {
+        let Some(dir) = &self.dir else { return (0, 0) };
+        let Ok(mut rd) = tokio::fs::read_dir(dir).await else {
+            return (0, 0);
+        };
+        let mut latest: Option<(u32, u64)> = None;
+        while let Ok(Some(e)) = rd.next_entry().await {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if let Some((d, part)) = parse_segment(&name)
+                && d == day
+                && latest.is_none_or(|(p, _)| part > p)
+            {
+                let size = e.metadata().await.map(|m| m.len()).unwrap_or(0);
+                latest = Some((part, size));
+            }
+        }
+        latest.unwrap_or((0, 0))
+    }
+
+    /// Removes files older than the retention, then the oldest files above the total-size cap.
+    /// The active segment (`current_day`, `current_part`) is never removed.
+    async fn prune(&self, current_day: &str, current_part: u32) {
         let Some(dir) = &self.dir else { return };
         let cutoff = day_of(now() - self.retention);
         let Ok(mut rd) = tokio::fs::read_dir(dir).await else {
             return;
         };
+        let mut files: Vec<(String, u32, PathBuf, u64)> = vec![];
         while let Ok(Some(e)) = rd.next_entry().await {
             let name = e.file_name().to_string_lossy().into_owned();
-            if let Some(d) = name
-                .strip_prefix("audit-")
-                .and_then(|n| n.strip_suffix(".jsonl"))
-                && d < cutoff.as_str()
-            {
-                let _ = tokio::fs::remove_file(e.path()).await;
+            if let Some((date, part)) = parse_segment(&name) {
+                let size = e.metadata().await.map(|m| m.len()).unwrap_or(0);
+                files.push((date, part, e.path(), size));
+            }
+        }
+        files.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+        let active = |date: &str, part: u32| date == current_day && part == current_part;
+        let mut remaining = Vec::with_capacity(files.len());
+        for (date, part, path, size) in files {
+            if date < cutoff && !active(&date, part) {
+                let _ = tokio::fs::remove_file(path).await;
+            } else {
+                remaining.push((date, part, path, size));
+            }
+        }
+        if self.max_total_size == 0 {
+            return;
+        }
+        let mut total: u64 = remaining.iter().map(|f| f.3).sum();
+        for (date, part, path, size) in remaining {
+            if total <= self.max_total_size {
+                break;
+            }
+            if active(&date, part) {
+                continue;
+            }
+            if tokio::fs::remove_file(path).await.is_ok() {
+                total = total.saturating_sub(size);
             }
         }
     }
@@ -133,16 +248,16 @@ impl Audit {
         let Ok(mut rd) = tokio::fs::read_dir(dir).await else {
             return vec![];
         };
-        let mut files = vec![];
+        let mut files: Vec<(String, u32, PathBuf)> = vec![];
         while let Ok(Some(e)) = rd.next_entry().await {
             let n = e.file_name().to_string_lossy().into_owned();
-            if n.starts_with("audit-") && n.ends_with(".jsonl") {
-                files.push(e.path());
+            if let Some((date, part)) = parse_segment(&n) {
+                files.push((date, part, e.path()));
             }
         }
-        files.sort();
+        files.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
         let mut out = vec![];
-        for f in files.iter().rev() {
+        for (_, _, f) in files.iter().rev() {
             let Ok(text) = tokio::fs::read_to_string(f).await else {
                 continue;
             };
@@ -267,5 +382,74 @@ mod tests {
         assert!(matches("Machine.Create", ""));
         let _ = tokio::fs::remove_dir_all(&dir).await;
         assert!(Audit::new(None, Duration::ZERO).recent(5).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn rotates_by_size_and_reads_newest_first() {
+        let dir =
+            std::env::temp_dir().join(format!("audit-rot-{}", crate::session::random_token()));
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let a = Audit::with_limits(Some(dir.clone()), Duration::from_secs(90 * 86400), 260, 0);
+        let u = Session::new("kanidm", "s1", "a@x", "A", false, Duration::from_secs(60));
+        for i in 0..6 {
+            a.record(Audit::event(
+                &u,
+                &format!("test.{i}"),
+                "fleet-a/web",
+                "x".repeat(80),
+            ))
+            .await;
+        }
+        let today = day_of(now());
+        assert!(dir.join(format!("audit-{today}.jsonl")).exists());
+        assert!(dir.join(format!("audit-{today}.1.jsonl")).exists());
+        let r = a.recent(100).await;
+        assert_eq!(r.len(), 6);
+        for (i, ev) in r.iter().enumerate() {
+            assert_eq!(ev.action, format!("test.{}", 5 - i));
+        }
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[tokio::test]
+    async fn prunes_oldest_files_above_total_size() {
+        let dir =
+            std::env::temp_dir().join(format!("audit-total-{}", crate::session::random_token()));
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let old = day_of(now() - time::Duration::days(2));
+        let mid = day_of(now() - time::Duration::days(1));
+        tokio::fs::write(dir.join(format!("audit-{old}.jsonl")), vec![b'x'; 400])
+            .await
+            .unwrap();
+        tokio::fs::write(dir.join(format!("audit-{mid}.jsonl")), vec![b'x'; 400])
+            .await
+            .unwrap();
+        let a = Audit::with_limits(
+            Some(dir.clone()),
+            Duration::from_secs(90 * 86400),
+            1024,
+            500,
+        );
+        let u = Session::new("kanidm", "s1", "a@x", "A", false, Duration::from_secs(60));
+        a.record(Audit::event(&u, "terminal.open", "fleet-a/web", "shell"))
+            .await;
+        assert!(!dir.join(format!("audit-{old}.jsonl")).exists());
+        assert!(dir.join(format!("audit-{mid}.jsonl")).exists());
+        assert!(dir.join(format!("audit-{}.jsonl", day_of(now()))).exists());
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[test]
+    fn parses_segments() {
+        assert_eq!(
+            parse_segment("audit-2026-12-17.jsonl"),
+            Some(("2026-12-17".into(), 0))
+        );
+        assert_eq!(
+            parse_segment("audit-2026-12-17.12.jsonl"),
+            Some(("2026-12-17".into(), 12))
+        );
+        assert_eq!(parse_segment("audit-not-a-day.jsonl"), None);
+        assert_eq!(parse_segment("other.jsonl"), None);
     }
 }
