@@ -288,7 +288,10 @@ cargo test --workspace --locked          # unit + wiremock tests: no cluster nee
 
 Dependency updates: `renovate.json` (needs the Renovate GitHub app on the repository) groups Rust
 crates, GitHub Actions, Dockerfile base images and the machine image's `# renovate:` tool versions
-into weekly PRs. `# renovate-digest:` versions (gh, Oh My Pi: version + SHA256) stay manual.
+into weekly PRs. Renovate PRs auto-merge (`automerge` + `platformAutomerge` using GitHub's native
+auto-merge); `main` branch protection requires the `rust`, `deny`, `chart-and-scripts` and all three
+`images` checks before merging. `# renovate-digest:` versions (gh, Oh My Pi: version + SHA256) stay
+manual.
 
 ## Troubleshooting
 
