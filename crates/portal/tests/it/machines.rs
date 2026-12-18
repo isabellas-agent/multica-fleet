@@ -415,6 +415,10 @@ async fn agent_profiles() {
     assert_eq!(st, StatusCode::OK, "{body}");
     assert!(body.contains(r#"name="mcp:docs""#), "{body}");
     assert!(!body.contains(r#"name="mcp:gitea""#));
+    // shared skill sets follow the same group visibility as MCP servers
+    assert!(body.contains(r#"name="skillset:team""#), "{body}");
+    assert!(!body.contains(r#"name="skillset:devops""#), "{body}");
+    assert!(!body.contains(r#"name="skillset:broken""#), "{body}");
     // no Claude token form and no old token sets any more; variables use the key/value editor
     assert!(!body.contains("claude-token") && !body.contains("/agent-profiles/import/"));
     assert!(body.contains("data-kv"));
@@ -435,13 +439,28 @@ async fn agent_profiles() {
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(body.contains("not available to you"));
     assert!(common::applied(&k).await.is_empty());
+    let (st, _, body) = call(
+        app(&k.uri()),
+        post(
+            "/agent-profiles",
+            &s,
+            "name=ai&vars=A%3D1&skillset%3Adevops=on",
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        body.contains("Skill set devops is not available to you"),
+        "{body}"
+    );
+    assert!(common::applied(&k).await.is_empty());
 
     let (st, loc, _) = call(
         app(&k.uri()),
         post(
             "/agent-profiles",
             &s,
-            "name=ai&description=AI&vars=OPENAI_API_KEY%3Dsk-1&mcp%3Adocs=on",
+            "name=ai&description=AI&vars=OPENAI_API_KEY%3Dsk-1&mcp%3Adocs=on&skillset%3Ateam=on",
         ),
     )
     .await;
@@ -455,6 +474,7 @@ async fn agent_profiles() {
     let ai = decode(&secret["data"]["ai.json"]);
     assert_eq!(ai["vars"]["OPENAI_API_KEY"], json!("sk-1"));
     assert_eq!(ai["mcpServers"], json!(["docs"]));
+    assert_eq!(ai["skillsets"], json!(["team"]));
     assert!(ai.get("mcp").is_none());
     assert_eq!(
         secret["metadata"]["annotations"]["fleet.niki-on-github.github.io/copy-as"],
@@ -464,12 +484,18 @@ async fn agent_profiles() {
     // a member of "dev" may pick gitea
     let mut dev = alice();
     dev.groups = vec!["dev".into()];
+    let (st, _, body) = call(app(&k.uri()), get("/agent-profiles", &dev)).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(
+        body.contains(r#"name="skillset:team""#) && body.contains(r#"name="skillset:devops""#),
+        "{body}"
+    );
     let (st, _, _) = call(
         app(&k.uri()),
         post(
             "/agent-profiles",
             &dev,
-            "name=git&vars=GITEA_TOKEN%3Dg&mcp%3Agitea=on",
+            "name=git&vars=GITEA_TOKEN%3Dg&mcp%3Agitea=on&skillset%3Adevops=on",
         ),
     )
     .await;

@@ -1,8 +1,9 @@
 //! Skills page (`/skills`): every user keeps skill sets (folders) of skills (markdown files) in a
-//! local directory, `<FLEET_PORTAL_SKILLS_DIR>/<account>/<set>/<skill>.md` (a mounted volume).
-//! The page has a tree of sets and skills next to the navigation and a split-pane markdown editor
-//! (CodeMirror 6 source, rendered preview). Agents pick skill sets with checkboxes (agents map,
-//! `skillsets`); the machine copies the picked sets into the CLI's skills directory per task.
+//! local directory, `<FLEET_PORTAL_SKILLS_DIR>/<account>/<set>/<skill>.md` (a mounted volume), and
+//! sees the admins' `SharedSkillset` resources read-only on a second tab. The page has a tree of
+//! sets and skills next to the navigation and a split-pane markdown editor (CodeMirror 6 source,
+//! rendered preview). Agent profiles pick sets (personal and shared); the machine installs the
+//! picked sets into the CLI's skills directory per task.
 
 use std::path::{Path as FsPath, PathBuf};
 
@@ -42,6 +43,14 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/skills/sets/{set}/skills/{skill}",
             get(read_skill).put(write_skill),
+        )
+        .route(
+            "/skills/shared/sets/{set}/download",
+            get(download_shared_set),
+        )
+        .route(
+            "/skills/shared/sets/{set}/skills/{skill}",
+            get(read_shared_skill),
         )
         .route(
             "/skills/sets/{set}/skills/{skill}/delete",
@@ -712,15 +721,25 @@ struct SkillsPage {
     csrf: Option<String>,
     user: Session,
     sets: Vec<SkillSet>,
+    /// Shared sets visible to the viewer (read-only tab).
+    shared: Vec<crate::shared_skillsets::SharedSkillsetView>,
+    /// `mine` or `shared`.
+    tab: String,
     /// The set and skill open in the editor (empty: none).
     open_set: String,
     open_skill: String,
+    /// Markdown of the open shared skill (read-only).
+    open_content: String,
+    /// Description of the open shared set.
+    open_description: String,
     error: Option<String>,
     notice: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct PageQuery {
+    #[serde(default)]
+    tab: String,
     #[serde(default)]
     set: String,
     #[serde(default)]
@@ -792,12 +811,38 @@ async fn page_handler(
         Ok(s) => s,
         Err(r) => return Ok(r),
     };
+    let shared_all = crate::shared_skillsets::all(&st).await?;
+    let shared = crate::shared_skillsets::system_views(&shared_all, &user.groups, user.admin);
+    let tab = if q.tab == "shared" { "shared" } else { "mine" };
+    let mut open_set = q.set;
+    let mut open_skill = q.skill;
+    let mut open_content = String::new();
+    let mut open_description = String::new();
+    if tab == "shared" {
+        let found = shared.iter().find(|s| s.name == open_set).and_then(|s| {
+            s.skills
+                .iter()
+                .find(|k| k.name == open_skill)
+                .map(|k| (k, s.description.clone()))
+        });
+        if let Some((k, description)) = found {
+            open_content = k.content.clone();
+            open_description = description;
+        } else {
+            open_set.clear();
+            open_skill.clear();
+        }
+    }
     let body = SkillsPage {
         csrf: Some(user.csrf.clone()),
         user,
         sets: store.list(),
-        open_set: q.set,
-        open_skill: q.skill,
+        shared,
+        tab: tab.to_string(),
+        open_set,
+        open_skill,
+        open_content,
+        open_description,
         error: q.error,
         notice: q.notice,
     }
@@ -1222,6 +1267,72 @@ async fn download_set(
         }
         Err(e) => Ok(text_err(e)),
     }
+}
+
+async fn download_shared_set(
+    State(st): State<AppState>,
+    User(user): User,
+    Path(set): Path<String>,
+) -> Result<Response, AppError> {
+    let all = crate::shared_skillsets::all(&st).await?;
+    let view = crate::shared_skillsets::system_views(&all, &user.groups, user.admin)
+        .into_iter()
+        .find(|v| v.name == set && (v.available || user.admin));
+    let Some(v) = view else {
+        return Ok(text_err("Not found.".into()));
+    };
+    if let Err(e) = v.valid {
+        return Ok(text_err(e));
+    }
+    let entries: Vec<ZipEntry> = v
+        .skills
+        .into_iter()
+        .map(|k| ZipEntry {
+            name: format!("{}/{}.md", v.name, k.name),
+            data: k.content.into_bytes(),
+        })
+        .collect();
+    match zip_stored(&entries) {
+        Ok(bytes) => {
+            let disposition =
+                HeaderValue::from_str(&format!("attachment; filename=\"{}.zip\"", v.name))
+                    .map_err(|_| {
+                        AppError(StatusCode::BAD_REQUEST, "invalid skill set name".into())
+                    })?;
+            let mut r = bytes.into_response();
+            r.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/zip"),
+            );
+            r.headers_mut()
+                .insert(header::CONTENT_DISPOSITION, disposition);
+            Ok(r)
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "shared skillsets zip");
+            Ok(text_err("The skill set could not be packed.".into()))
+        }
+    }
+}
+
+async fn read_shared_skill(
+    State(st): State<AppState>,
+    User(user): User,
+    Path((set, skill)): Path<(String, String)>,
+) -> Result<Response, AppError> {
+    let all = crate::shared_skillsets::all(&st).await?;
+    let content = crate::shared_skillsets::system_views(&all, &user.groups, user.admin)
+        .into_iter()
+        .find(|v| v.name == set && (v.available || user.admin))
+        .and_then(|v| {
+            v.valid.ok()?;
+            v.skills.into_iter().find(|k| k.name == skill)
+        })
+        .map(|k| k.content);
+    Ok(match content {
+        Some(t) => ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], t).into_response(),
+        None => text_err("Not found.".into()),
+    })
 }
 
 async fn write_skill(

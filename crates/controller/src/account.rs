@@ -254,6 +254,7 @@ mod copy_tests {
             ],
             &[],
             &[],
+            &[],
             &BTreeMap::new(),
         );
         let names: Vec<_> = c.iter().map(|s| s.metadata.name.clone().unwrap()).collect();
@@ -284,6 +285,7 @@ mod copy_tests {
             Some(&data),
             &servers,
             &[],
+            &[],
             &["dev".into()],
             &BTreeMap::new(),
         );
@@ -293,14 +295,14 @@ mod copy_tests {
         assert_eq!(p["mcp"]["docs"]["url"], "https://d");
         assert_eq!(p["skillsets"], serde_json::json!(["ops"]));
         assert!(p.get("mcpServers").is_none());
-        let out = resolve_profiles(Some(&data), &servers, &[], &[], &BTreeMap::new());
+        let out = resolve_profiles(Some(&data), &servers, &[], &[], &[], &BTreeMap::new());
         let p: serde_json::Value = serde_json::from_slice(&out["p.json"].0).unwrap();
         assert!(p["mcp"].get("gitea").is_none());
         // the agents map is copied unchanged
         let map = br#"{"ag-1":{"subscription":"max","profiles":["p"]}}"#.to_vec();
         let mut data = data;
         data.insert(api::AGENTS_MAP_KEY.into(), ByteString(map.clone()));
-        let out = resolve_profiles(Some(&data), &servers, &[], &[], &BTreeMap::new());
+        let out = resolve_profiles(Some(&data), &servers, &[], &[], &[], &BTreeMap::new());
         assert_eq!(out[api::AGENTS_MAP_KEY].0, map);
         // user servers are resolved by name and the map itself is not handed on
         let doc = br#"{"vars":{},"mcpServers":["user-wiki","user-gone"]}"#;
@@ -311,12 +313,46 @@ mod copy_tests {
                 ByteString(br#"{"wiki":{"url":"https://w/mcp","headers":{"X-Key":"k"}}}"#.to_vec()),
             ),
         ]);
-        let out = resolve_profiles(Some(&data), &servers, &[], &[], &BTreeMap::new());
+        let out = resolve_profiles(Some(&data), &servers, &[], &[], &[], &BTreeMap::new());
         assert_eq!(out.len(), 1);
         let p: serde_json::Value = serde_json::from_slice(&out["p.json"].0).unwrap();
         assert_eq!(p["mcp"]["user-wiki"]["headers"]["X-Key"], "k");
         assert!(p["mcp"].get("user-gone").is_none());
     }
+    #[test]
+    fn shared_skill_sets_respect_groups_and_are_resolved() {
+        let all = [
+            api::SharedSkillset::new(
+                "team",
+                serde_yaml::from_str(
+                    "description: Team skills\ngroups: [dev]\nskills: {review: \"# Review\\n\"}",
+                )
+                .unwrap(),
+            ),
+            api::SharedSkillset::new(
+                "open",
+                serde_yaml::from_str("description: Everyone\nskills: {help: \"# Help\\n\"}")
+                    .unwrap(),
+            ),
+            api::SharedSkillset::new(
+                "broken",
+                serde_yaml::from_str("groups: [dev]\nskills: {'bad/name': x}").unwrap(),
+            ),
+        ];
+        let out = resolve_profiles(None, &[], &[], &all, &["dev".into()], &BTreeMap::new());
+        let sets: serde_json::Value =
+            serde_json::from_slice(&out[api::SHARED_SKILLSETS_KEY].0).unwrap();
+        assert_eq!(sets["team"]["skills"]["review"], "# Review\n");
+        assert_eq!(sets["open"]["description"], "Everyone");
+        assert!(sets.get("broken").is_none());
+        let out = resolve_profiles(None, &[], &[], &all, &[], &BTreeMap::new());
+        let sets: serde_json::Value =
+            serde_json::from_slice(&out[api::SHARED_SKILLSETS_KEY].0).unwrap();
+        assert!(sets.get("team").is_none() && sets.get("open").is_some());
+        let out = resolve_profiles(None, &[], &[], &all[0..1], &[], &BTreeMap::new());
+        assert!(!out.contains_key(api::SHARED_SKILLSETS_KEY));
+    }
+
     #[test]
     fn shared_provider_profiles_and_catalogs() {
         let provider = api::PiSharedProvider::new(
@@ -338,6 +374,7 @@ models: [{id: combo-text, name: Text}]
             None,
             &[],
             std::slice::from_ref(&provider),
+            &[],
             &["dev".into()],
             &keys,
         );
@@ -358,7 +395,7 @@ models: [{id: combo-text, name: Text}]
         assert_eq!(shared["vars"]["FLEET_PI_GATEWAY_KEY"], "sk-secret");
         assert_eq!(shared["mcp"], serde_json::json!({}));
         // an account outside the provider's groups gets neither catalog nor profile
-        let out = resolve_profiles(None, &[], std::slice::from_ref(&provider), &[], &keys);
+        let out = resolve_profiles(None, &[], std::slice::from_ref(&provider), &[], &[], &keys);
         assert!(out.is_empty(), "{:?}", out.keys().collect::<Vec<_>>());
     }
 }
@@ -454,13 +491,15 @@ fn reserved(name: &str) -> bool {
 
 /// The agent profiles Secret as machines read it: every `<profile>.json` with its MCP server names
 /// resolved from the `McpServer`s the account may use ([`api::mcp::resolve_profile`]), plus the
-/// generated Pi/OMP model catalogs (`pi-providers`, `omp-providers`) and one `shared_<name>.json`
+/// generated Pi/OMP model catalogs (`pi-providers`, `omp-providers`), one `shared_<name>.json`
 /// profile per allowed `PiSharedProvider` (the selected provider's key is delivered to its tasks
-/// through that profile). `shared_keys` maps provider names to their resolved Secret keys.
+/// through that profile) and the allowed `SharedSkillset`s (`shared-skillsets`). `shared_keys` maps
+/// provider names to their resolved Secret keys.
 pub fn resolve_profiles(
     data: Option<&BTreeMap<String, ByteString>>,
     servers: &[api::McpServer],
     pi_providers: &[api::PiSharedProvider],
+    shared_skillsets: &[api::SharedSkillset],
     groups: &[String],
     shared_keys: &BTreeMap<String, String>,
 ) -> BTreeMap<String, ByteString> {
@@ -482,6 +521,9 @@ pub fn resolve_profiles(
             if k == api::PI_PROVIDERS_KEY || k == api::OMP_PROVIDERS_KEY {
                 return None; // always replaced by the resolved catalogs below
             }
+            if k == api::SHARED_SKILLSETS_KEY {
+                return None; // always replaced by the resolved shared skill sets below
+            }
             let doc: serde_json::Value = serde_json::from_slice(&v.0).ok()?;
             let out = api::mcp::resolve_profile(&doc, servers, &user_servers, groups);
             Some((k.clone(), ByteString(out.to_string().into_bytes())))
@@ -497,6 +539,12 @@ pub fn resolve_profiles(
         out.insert(
             api::OMP_PROVIDERS_KEY.into(),
             ByteString(catalog.to_string().into_bytes()),
+        );
+    }
+    if let Some(sets) = api::shared_skillset::resolve(shared_skillsets, groups) {
+        out.insert(
+            api::SHARED_SKILLSETS_KEY.into(),
+            ByteString(sets.to_string().into_bytes()),
         );
     }
     let mut allowed: Vec<_> = pi_providers
@@ -535,6 +583,7 @@ pub fn copies(
     sources: &[Secret],
     servers: &[api::McpServer],
     pi_providers: &[api::PiSharedProvider],
+    shared_skillsets: &[api::SharedSkillset],
     shared_keys: &BTreeMap<String, String>,
 ) -> Vec<Secret> {
     let acc = account.metadata.name.clone().unwrap_or_default();
@@ -577,6 +626,7 @@ pub fn copies(
                 src.data.as_ref(),
                 servers,
                 pi_providers,
+                shared_skillsets,
                 &account.spec.owner.groups,
                 shared_keys,
             ))

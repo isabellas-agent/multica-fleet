@@ -151,6 +151,15 @@ out=$(env -u AGENT_ENV_PROFILE AGENT_ENV_PROFILES_FILE="$pdir/p.json" AGENT_ENV_
   AGENT_PROFILES_DIR="$pdir/decl" MULTICA_AGENT_ID=ag-1 ENV_PROFILE_NEXT_CLAUDE=/usr/bin/printenv MULTICA_TASK_ID=t \
   /usr/local/lib/multica-agent-runtime/profile-bin/claude CLAUDE_CODE_OAUTH_TOKEN 2>/dev/null)
 [ "$out" = sub-token ] || fail "agents map not applied: $out"
+# a shared skill set (admin SharedSkillset resolved by the controller into shared-skillsets)
+printf '%s\n' '{"team":{"description":"Shared","skills":{"review":"# Review\n"}}}' > "$pdir/decl/shared-skillsets"
+echo '{"vars":{},"skillsets":["team"]}' > "$pdir/decl/team-profile.json"
+mkdir -p "$pdir/shared/task/workdir"
+(cd "$pdir/shared/task/workdir" && env AGENT_ENV_PROFILES_FILE="$pdir/p.json" AGENT_ENV_PROFILE_EVENTS="$pdir/e.jsonl" \
+  AGENT_PROFILES_DIR="$pdir/decl" AGENT_ENV_PROFILE=team-profile MULTICA_TASK_ID=t ENV_PROFILE_NEXT_CLAUDE=/usr/bin/true \
+  /usr/local/lib/multica-agent-runtime/profile-bin/claude >/dev/null 2>&1) || true
+[ "$(cat "$pdir/shared/task/workdir/.claude/skills/team-review/SKILL.md")" = "# Review" ] \
+  || fail "shared skill set not installed"
 # a login-file subscription (pi): shared file per subscription, linked into the agent's home
 echo '{"vars":{"PI_AUTH_JSON":"{\"x\":{\"type\":\"api_key\",\"key\":\"k\"}}"},"mcp":{}}' > "$pdir/decl/sub_pi.json"
 echo '{"ag-2":{"subscription":"pi","profiles":[]}}' > "$pdir/decl/agents.map"

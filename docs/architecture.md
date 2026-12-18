@@ -38,6 +38,7 @@ JavaScript — the CSP is `default-src 'self'`.
 | `MachineProfile` (`fmp`) | `fleet-system` only | What a machine runs: image, runtime class, Docker, CLIs, parallel tasks, resources, storage sizes, env, files, node selector, tolerations, egress presets, description. Declarative: admins apply them with kubectl/GitOps; profiles in other namespaces are ignored. The portal shows them read-only. |
 | `McpServer` | `fleet-system` only | An MCP server and the OIDC groups that may use it (empty = everyone). Declarative only; resolved into the agent profiles by the account controller. |
 | `PiSharedProvider` | `fleet-system` only | A Pi/Oh My Pi model provider (`baseUrl`, `api`, `apiKey` or `apiKeySecretRef`, `compat`, `models`) with the OIDC groups that may use it (empty = everyone). Declarative only; the account controller merges matching providers into the generated Pi `models.json` and OMP `models.yml` and generates a `shared_<name>` env profile carrying a Secret-referenced key; the portal lists them (without keys) so users can pick a provider and model on the Agents page. |
+| `SharedSkillset` (`fss`) | `fleet-system` only | A named set of markdown skills (`skills: {name: content}`) and the OIDC groups that may use it (empty = everyone). Declarative only; the account controller copies allowed sets to the profiles Secret key `shared-skillsets`; the portal shows them read-only on the Skills page and lets agent profiles pick them. |
 
 The controller adds the derived objects: `<machine>-home/-data/-docker` PVCs, a headless Service,
 a `<machine>-egress` NetworkPolicy (one egress rule per `MachineProfile.spec.egress` preset),
@@ -99,7 +100,8 @@ is enforced by the quota's `pods` count and by the portal.
 The portal writes Secrets only in `fleet-system` (its only Secret namespace): the Multica key
 (`key-<account>`) and the single agent profiles Secret (`envp-<account>`). The account controller
 copies it into `fleet-<account>` as `env-profiles`, resolving each profile's `mcpServers` names into
-MCP configuration from the `McpServer`s the owner's groups may use. Machines mount `env-profiles`.
+MCP configuration from the `McpServer`s the owner's groups may use, and adding the allowed
+`SharedSkillset`s under `shared-skillsets`. Machines mount `env-profiles`.
 Old token sets (`tok-<account>-<name>`) are no longer read by the portal or attached to machines.
 Deleting an account also removes its `key-<account>` and `envp-<account>` Secrets from
 `fleet-system`. The per-machine fleet-agent token Secret is kept in sync when the installation key

@@ -36,6 +36,14 @@
   })();
   var set = root.dataset.set, skill = root.dataset.skill, csrf = root.dataset.csrf;
   if (!set || !skill) return;
+  if (root.dataset.mode === 'shared') {
+    var source = root.querySelector('[data-skills-shared-source]');
+    var sharedPreview = root.querySelector('[data-skills-shared-preview]');
+    if (source && sharedPreview && window.FleetEditor) {
+      sharedPreview.innerHTML = FleetEditor.renderMarkdown(source.textContent || '');
+    }
+    return;
+  }
   var status = root.querySelector('[data-skills-status]');
   var save = root.querySelector('[data-skills-save]');
   var preview = root.querySelector('[data-skills-preview]');

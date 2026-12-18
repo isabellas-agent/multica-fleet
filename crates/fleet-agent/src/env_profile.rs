@@ -293,6 +293,110 @@ fn skill_dir(cli: &str) -> Option<&'static str> {
     }
 }
 
+/// The allowed `SharedSkillset`s resolved by the controller into the mounted profiles Secret's
+/// `shared-skillsets` key (`{"<set>": {"description": "...", "skills": {"<skill>": "<markdown>"}}}`).
+fn shared_skillsets(env: &EnvMap) -> Map<String, Value> {
+    let path = Path::new(&profiles::declarative_dir(env)).join("shared-skillsets");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Map::new(),
+        Err(e) => {
+            warn(&format!("cannot read {}: {e}", path.display()));
+            return Map::new();
+        }
+    };
+    match serde_json::from_str::<Value>(&text) {
+        Ok(Value::Object(doc)) => doc,
+        Ok(_) => {
+            warn(&format!("cannot use {}: not a JSON object", path.display()));
+            Map::new()
+        }
+        Err(e) => {
+            warn(&format!("cannot read {}: {e}", path.display()));
+            Map::new()
+        }
+    }
+}
+
+fn write_skill(target: &Path, name: &str, stem: &str, text: &str) -> bool {
+    let dir = target.join(format!("{name}-{stem}"));
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        warn(&format!("skill {name}/{stem} not installed: {e}"));
+        return false;
+    }
+    if let Err(e) = write_private(&dir.join("SKILL.md"), text) {
+        warn(&format!("skill {name}/{stem} not installed: {e}"));
+        return false;
+    }
+    true
+}
+
+/// Copies sets into `target`: a personal set (`<source>/<set>/<skill>.md`) wins when it has files;
+/// otherwise a shared set from `shared-skillsets` is installed.
+fn install_skill_sets(
+    target: &Path,
+    source: &str,
+    shared: &Map<String, Value>,
+    unique_sets: &[String],
+) -> usize {
+    let mut count = 0usize;
+    for name in unique_sets {
+        let folder = Path::new(source).join(name);
+        let mut files: Vec<String> = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(&folder) {
+            for entry in entries.flatten() {
+                let fname = entry.file_name().to_string_lossy().into_owned();
+                if let Some(stem) = fname.strip_suffix(".md")
+                    && profiles::skill_name_ok(stem)
+                {
+                    files.push(fname);
+                }
+            }
+        }
+        files.sort();
+        if !files.is_empty() {
+            for f in files {
+                let stem = f.strip_suffix(".md").unwrap();
+                let path = folder.join(&f);
+                match std::fs::read_to_string(&path) {
+                    Ok(text) => {
+                        if write_skill(target, name, stem, &text) {
+                            count += 1;
+                        }
+                    }
+                    Err(e) => warn(&format!("skill {name}/{stem} not installed: {e}")),
+                }
+            }
+            continue;
+        }
+        let skills = shared
+            .get(name)
+            .and_then(Value::as_object)
+            .and_then(|entry| entry.get("skills"))
+            .and_then(Value::as_object);
+        let Some(skills) = skills else {
+            warn(&format!(
+                "skill set '{name}' not found in {source} or shared-skillsets"
+            ));
+            continue;
+        };
+        let mut names: Vec<&String> = skills.keys().collect();
+        names.sort();
+        for skill in names {
+            if !profiles::skill_name_ok(skill) {
+                continue;
+            }
+            let Some(text) = skills.get(skill).and_then(Value::as_str) else {
+                continue;
+            };
+            if write_skill(target, name, skill, text) {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
 fn install_skills(env: &EnvMap, cli: &str, sets: &[String]) {
     if env
         .get("MULTICA_TASK_ID")
@@ -318,48 +422,8 @@ fn install_skills(env: &EnvMap, cli: &str, sets: &[String]) {
     };
     let target = cwd.join(rel);
     let source = skills_source(env);
-    let mut count = 0usize;
-    for name in &unique_sets {
-        let folder = Path::new(&source).join(name);
-        let entries = match std::fs::read_dir(&folder) {
-            Ok(e) => e,
-            Err(_) => {
-                warn(&format!("skill set '{name}' not found in {source}"));
-                continue;
-            }
-        };
-        let mut files: Vec<String> = Vec::new();
-        for entry in entries.flatten() {
-            let fname = entry.file_name().to_string_lossy().into_owned();
-            if let Some(stem) = fname.strip_suffix(".md")
-                && profiles::skill_name_ok(stem)
-            {
-                files.push(fname);
-            }
-        }
-        files.sort();
-        for f in files {
-            let stem = f.strip_suffix(".md").unwrap();
-            let path = folder.join(&f);
-            let text = match std::fs::read_to_string(&path) {
-                Ok(t) => t,
-                Err(e) => {
-                    warn(&format!("skill {name}/{stem} not installed: {e}"));
-                    continue;
-                }
-            };
-            let dir = target.join(format!("{name}-{stem}"));
-            if let Err(e) = std::fs::create_dir_all(&dir) {
-                warn(&format!("skill {name}/{stem} not installed: {e}"));
-                continue;
-            }
-            if let Err(e) = write_private(&dir.join("SKILL.md"), &text) {
-                warn(&format!("skill {name}/{stem} not installed: {e}"));
-                continue;
-            }
-            count += 1;
-        }
-    }
+    let shared = shared_skillsets(env);
+    let count = install_skill_sets(&target, &source, &shared, &unique_sets);
     if count > 0 {
         eprintln!(
             "agent-env-profile: installed {count} skill(s) from {}",
@@ -1452,6 +1516,42 @@ mod tests {
         let (entry, reason, _) = profiles::for_harness(cfg.as_object().unwrap(), "omp");
         assert!(entry.is_none());
         assert!(reason.contains("not supported"));
+    }
+
+    #[test]
+    fn installs_personal_and_shared_skill_sets() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("skills");
+        std::fs::create_dir_all(source.join("local")).unwrap();
+        std::fs::write(source.join("local/local-skill.md"), "# Local\n").unwrap();
+        let shared: Map<String, Value> = json!({
+            "team": {
+                "description": "Shared",
+                "skills": {"review": "# Review\n", "bad/name": "ignored"}
+            },
+            "local": {"skills": {"shadowed": "ignored"}}
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let target = dir.path().join("target");
+        let sets = vec![
+            "team".to_string(),
+            "local".to_string(),
+            "missing".to_string(),
+        ];
+        let count = install_skill_sets(&target, source.to_str().unwrap(), &shared, &sets);
+        assert_eq!(count, 2);
+        assert_eq!(
+            std::fs::read_to_string(target.join("team-review/SKILL.md")).unwrap(),
+            "# Review\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(target.join("local-local-skill/SKILL.md")).unwrap(),
+            "# Local\n"
+        );
+        assert!(!target.join("local-shadowed/SKILL.md").exists());
+        assert!(!target.join("team-bad/name/SKILL.md").exists());
     }
 
     #[test]

@@ -118,3 +118,138 @@ async fn upload_zip_creates_a_new_skill_set() {
     assert_eq!(store.read("devops", "terraform").unwrap(), "# tf\n");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn shared_skillsets_tab_and_read_only_routes() {
+    let root = std::env::temp_dir().join(format!(
+        "portal-shared-skills-it-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let root_str = root.to_str().unwrap();
+    let issuer = "https://id.example/oauth2/openid/fleet";
+    let kube = common::kube(vec![common::account("alice-1", issuer, "sub-1", "u1")]).await;
+    let portal = Portal {
+        config: api::Config::from_vars([
+            ("FLEET_MULTICA_SERVER_URL", "http://multica"),
+            ("FLEET_PORTAL_SKILLS_DIR", root_str),
+        ])
+        .unwrap(),
+        providers: providers::parse(PROVIDERS).unwrap(),
+        cookie: cookie_cfg(),
+        oidc: portal::oidc::Oidc::new("https://portal.test", Default::default()),
+        kube: portal::test_kube_client(&kube.uri()),
+        http: common::http(),
+        agent_key: b"test-agent-key".to_vec(),
+        agent_url_override: None,
+        audit: portal::audit::Audit::new(None, Default::default()),
+    };
+    let app = router(portal);
+    let s = Session::new(
+        "kanidm",
+        "sub-1",
+        "alice@example.org",
+        "Alice",
+        false,
+        Duration::from_secs(600),
+    );
+    let get = |uri: &str| {
+        Request::get(uri)
+            .header(header::COOKIE, session_cookie(&s))
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    let r = app
+        .clone()
+        .oneshot(get("/skills?tab=shared"))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let body = r.into_body().collect().await.unwrap().to_bytes();
+    let text = String::from_utf8_lossy(&body);
+    assert!(
+        text.contains("Shared skill sets") && text.contains("team"),
+        "{text}"
+    );
+    assert!(text.contains("Shared team skills"), "{text}");
+    assert!(text.contains("read-only"), "{text}");
+    // unavailable and invalid shared sets are hidden from normal users
+    assert!(
+        !text.contains("devops") && !text.contains("broken"),
+        "{text}"
+    );
+
+    let r = app
+        .clone()
+        .oneshot(get("/skills?tab=shared&set=team&skill=review"))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let body = r.into_body().collect().await.unwrap().to_bytes();
+    let text = String::from_utf8_lossy(&body);
+    assert!(
+        text.contains("# Review") && text.contains("Download ZIP"),
+        "{text}"
+    );
+    // read-only: no editor save or delete controls for shared skills
+    assert!(
+        !text.contains("data-skills-save")
+            && !text.contains("/skills/sets/team/skills/review/delete"),
+        "{text}"
+    );
+
+    let r = app
+        .clone()
+        .oneshot(get("/skills/shared/sets/team/skills/review"))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let body = r.into_body().collect().await.unwrap().to_bytes();
+    assert!(String::from_utf8_lossy(&body).contains("# Review"));
+
+    let r = app
+        .clone()
+        .oneshot(get("/skills/shared/sets/team/download"))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(
+        r.headers()[header::CONTENT_TYPE].to_str().unwrap(),
+        "application/zip"
+    );
+    let body = r.into_body().collect().await.unwrap().to_bytes();
+    assert!(
+        body.windows(b"team/review.md".len())
+            .any(|w| w == b"team/review.md")
+    );
+
+    // a member of dev sees devops as well
+    let mut dev = Session::new(
+        "kanidm",
+        "sub-1",
+        "alice@example.org",
+        "Alice",
+        false,
+        Duration::from_secs(600),
+    );
+    dev.groups = vec!["dev".into()];
+    let r = app
+        .clone()
+        .oneshot(
+            Request::get("/skills?tab=shared")
+                .header(header::COOKIE, session_cookie(&dev))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let body = r.into_body().collect().await.unwrap().to_bytes();
+    let text = String::from_utf8_lossy(&body);
+    assert!(text.contains("team") && text.contains("devops"), "{text}");
+    assert!(!text.contains("broken"), "{text}");
+    let _ = std::fs::remove_dir_all(&root);
+}
