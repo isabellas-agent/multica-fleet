@@ -299,7 +299,8 @@ Dependency updates: `renovate.json` (needs the Renovate GitHub app on the reposi
 crates, GitHub Actions, Dockerfile base images and the machine image's `# renovate:` tool versions
 into weekly PRs. Renovate PRs auto-merge (`automerge` + `platformAutomerge` using GitHub's native
 auto-merge); `main` branch protection requires the `rust`, `deny`, `chart-and-scripts` and all three
-`images` checks before merging. `# renovate-digest:` versions (gh, Oh My Pi: version + SHA256) stay
+`images` checks before merging, without requiring branches to be up to date first (parallel
+Renovate PRs do not invalidate each other's passing checks). `# renovate-digest:` versions (gh, Oh My Pi: version + SHA256) stay
 manual.
 
 ## Troubleshooting
