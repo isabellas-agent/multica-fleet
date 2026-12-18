@@ -812,6 +812,11 @@ pub fn main_cold_resume(args: Vec<String>) -> ! {
         }
     };
     let task = task_id(&env);
+    let cli = env
+        .get("COLD_RESUME_CLI")
+        .filter(|s| !s.is_empty())
+        .cloned()
+        .unwrap_or_else(|| "claude".into());
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
     let now = clock::now();
     let original = args.clone();
@@ -821,7 +826,8 @@ pub fn main_cold_resume(args: Vec<String>) -> ! {
         .get("COLD_RESUME")
         .map(|s| s.to_lowercase())
         .unwrap_or_else(|| "on".into());
-    if !["off", "0", "false", "no"].contains(&mode.as_str()) && !task.is_empty() {
+    if cli == "claude" && !["off", "0", "false", "no"].contains(&mode.as_str()) && !task.is_empty()
+    {
         match guard(&env, args.clone(), &task, &cwd, now) {
             Ok((new_args, declined)) => {
                 args = new_args;

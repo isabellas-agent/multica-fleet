@@ -21,7 +21,7 @@ rejected (per-task pods, a daemon "worker mode") are listed in the open points i
 |---|---|---|
 | **portal** (`crates/portal`) | Deployment in `fleet-system` | OIDC login, links a user to their Multica key, all UI (machines, profiles read-only, agent profiles, agents with activity, usage, audit, admin, terminal). Writes `Account`/`Machine` CRs and Secrets; never pods or profiles. |
 | **controller** (`crates/controller`) | Deployment in `fleet-system` | Reconciles `Account` (namespace, ServiceAccount, NetworkPolicies, quota, key Secret copy, kept-volume expiry) and `Machine` (PVCs, Service, egress policy, StatefulSet, token Secret, status, drain/update, deletion). Validates `MachineProfile`. |
-| **fleet-agent** (`crates/fleet-agent`) | inside every machine pod | Token-authenticated HTTP server: daemon `/health` proxy (`/v1/status`), drain, disk usage, CPU/memory/process/network history (`/v1/stats`), plan limits of the machine's CLI logins (`/v1/usage`), running agent CLIs (`/v1/tasks`), workspace data scan/delete (`/v1/workspaces`), subscription login files (`/v1/login-file(s)`), PTY terminal over WebSocket, file upload; syncs the mounted profiles into the runner home; subcommands for the task-start shims (`env-profile`, `cold-resume`, `handoff`, `profiles-summary`). |
+| **fleet-agent** (`crates/fleet-agent`) | inside every machine pod | Token-authenticated HTTP server: daemon `/health` proxy (`/v1/status`), drain, disk usage, CPU/memory/process/network history (`/v1/stats`), plan limits of the machine's CLI logins (`/v1/usage`), running agent CLIs (`/v1/tasks`), workspace data scan/delete (`/v1/workspaces`), subscription login files (`/v1/login-file(s)`), PTY terminal over WebSocket, file upload; syncs the mounted profiles into the runner home; subcommands for the task-start shims (`env-profile`, `cold-resume`, `handoff`, `history`, `cli-proxy`, `profiles-summary`). |
 | **api** (`crates/api`) | library | CRD types, shared config (`FLEET_*`), pure helpers (agent tokens, URLs, quantities), CRD generation (`crdgen`). |
 | **multica-client** (`crates/multica-client`) | library | The handful of Multica REST calls the controller and portal make with a user's key. |
 | **plan-limits** (`crates/plan-limits`) | library | Claude and OpenCode Go plan-limit windows (usage endpoints, Messages API fallback, per-credential cache), shared by the portal and fleet-agent. |
@@ -78,7 +78,10 @@ still being deleted, then removes the namespace and the account-owned Secrets in
 
 Per machine: `home` → `/home/agent`, `data` → `/data`, and a block device `docker` for rootful
 Docker. The PVCs are controller-owned (not `volumeClaimTemplates`) so their size can grow later;
-the pod references them by name.
+the pod references them by name. Per account, the controller also creates the shared ReadWriteMany
+`handoff` PVC (mounted at `/mnt/fleet-handoff` in all machines of `fleet-<account>`) for session
+handoff bundles, transcripts, repo snapshots and the run ledger; it is created only by the account
+reconcile and removed with the namespace.
 
 - `FLEET_STORAGE_RECLAIM_POLICY=Delete` → the PVCs have an ownerReference to the `Machine` and are
   garbage-collected after the finalizer.
@@ -126,25 +129,58 @@ provider contributes its generated `shared_<name>` profile (its Secret-reference
 `FLEET_PI_<NAME>_KEY`); for Pi/OMP model discovery probes (no task), all allowed `shared_*` profiles
 and any `$VAR` key placeholders present in the pod env are passed so the CLI lists the shared models.
 
-### Session handoff between agents (HOME-44)
+### Session handoff between agents and machines (HOME-44)
 
-Multica resumes a session (and reuses the workdir) only for the same agent on the same issue. When an
-issue moves to another agent on the same machine, or an agent changes its CLI, the new run would start
-cold: other workdir, own per-agent home. `agent-sandbox` therefore runs
-`fleet-agent handoff` (as the runner, before bubblewrap) for every task with an issue
-(`workdir/.multica/daemon_task_context.json`):
+Multica resumes a session (and reuses the workdir) only for the same agent on the same issue and
+machine. When an issue moves to another agent/CLI, or the same agent continues on another machine,
+the new run would start cold: other workdir, own per-agent home. `agent-sandbox` therefore runs
+`fleet-agent handoff` as the runner before bubblewrap and once more after the CLI exits
+(`--mode=push`) for every task with an issue (`workdir/.multica/daemon_task_context.json`).
 
-- **Ledger** `AGENT_SANDBOX_HANDOFF_DIR` (default `/data/handoff`) `/<workspace>/<issue>.json`: the last
-  50 runs (agent, CLI, task, workdir, where the CLI keeps its session: Claude `projects/<cwd>` in the
-  agent home, Codex `CODEX_HOME/sessions`, Pi/OMP the `--session` argument). Not visible to tasks.
-- **Switch** (previous run of the issue was another agent or another CLI): `<task root>/handoff/HANDOFF.md`
-  with the predecessor, its repos/branches/uncommitted state, files it edited and the last 40 messages
-  of its newest session (secret-looking values redacted), plus a pointer appended to the per-task
-  `CLAUDE.md` / `AGENTS.md` (regenerated by the daemon each task). The predecessor's workdir is bound
-  **read-only** at its own path; its home never is. OpenCode sessions (SQLite) get no transcript.
-- `AGENT_SANDBOX_HANDOFF` (machine profile `env`): `summary` (default), `transcript` (also a raw,
-  unredacted copy of the session in `handoff/`; it may contain the predecessor's profile secrets),
-  `off`. Errors never fail a task. Same machine and same Multica workspace only.
+- **Shared store**: every account gets one controller-created `ReadWriteMany` PVC named `handoff`
+  in `fleet-<account>` (chart: `storage.handoffStorageClassName`, `storage.sizes.handoff`,
+  `handoff.*`; config `FLEET_HANDOFF_*`), mounted at `/mnt/fleet-handoff` in all its machines. It is
+  not under `/data` and is not bind-mounted into the bubblewrap sandbox. Deleting the account
+  deletes its namespace and PVC. No encryption layer is applied; the namespace boundary and
+  OmniSession's redacted bundles are the isolation.
+- **Per-run ledger**: `<handoff>/ledger/<workspace>/<issue>/<task>.json`, one immutable record per
+  task (machine, agent, CLI, workdir, task root, session hints/homes, start/end timestamps, exit
+  code, repo snapshots, bundle/transcript references). No cross-machine `flock`; writes are
+  temp+rename in the same directory. Records older than `FLEET_RETENTION_HANDOFF` or beyond
+  `FLEET_HANDOFF_MAX_RUNS` per issue are pruned, together with their artifacts.
+- **Task end** (`--mode=push`): `agent-sandbox` runs bwrap as a child, forwards signals and then
+  calls `fleet-agent handoff --mode=push` best-effort. It exports the newest session through the
+  pinned `omni` binary to a redacted `.omnisession` bundle and `transcript.md`, estimates tokens
+  from the transcript, and snapshots each repository under `repos/...` (branch/head/dirty, a
+  binary patch for uncommitted changes, and a git bundle only for commits not on a remote).
+  Errors never fail the task.
+- **Task start**: same machine + same agent + same CLI keeps native resume (the cold-resume guard
+  handles it). Otherwise:
+  - **Direct** (`AGENT_SANDBOX_HANDOFF=auto` default, estimated context ≤ `T =
+    min(HANDOFF_DIRECT_MAX_TOKENS, 40% of target context)`, bundle present): `omni import` +
+    `omni resume <imported> --in <cli> --materialize-only` writes and verifies a native target
+    session in the target agent's home; `agent-sandbox` replaces `--resume` (Claude) or
+    `--session` (Pi/OMP) or wraps Codex/OpenCode in `fleet-agent cli-proxy` (stdio JSON-RPC/ACP
+    rewrite `thread/start`→`thread/resume`, `session/new`→`session/load`). Any failure falls back.
+  - **Indirect** (or `AGENT_SANDBOX_HANDOFF=indirect`, legacy `summary`/`transcript`): writes
+    `<task root>/handoff/HANDOFF.md` (digest ≤ ~80k chars, no tool output, secrets redacted),
+    `<task root>/handoff/transcript.md` (full redacted OmniSession Markdown), copies materialised
+    predecessor repos to `handoff/predecessor/` for cross-machine runs, appends the pointer to
+    the per-task `CLAUDE.md` / `AGENTS.md`, and prints `fresh`/`old-session` hints so stale resume
+    arguments are dropped. `fleet-agent history search|show` (rootfs wrapper `fleet-history`) gives
+    any CLI bounded lookups into the transcript.
+- **Threshold**: the dedicated per-agent field on the Agents page (`handoffDirectMaxTokens` in the
+  agent's `agents.map` entry, rendered as its own numeric input) is exported by
+  `fleet-agent env-profile` as `HANDOFF_DIRECT_MAX_TOKENS`; the installation default is
+  `FLEET_HANDOFF_DIRECT_MAX_TOKENS`. It is not a generic env-profile variable.
+- **Fallback trigger**: a portal background loop (`crates/portal/src/trigger.rs`,
+  `FLEET_PORTAL_FALLBACK_CHECK`, default 60 s) checks Claude/OpenCode Go limits with the existing
+  `plan-limits` checker; when an agent's subscription is at its limit, its open issues are
+  reassigned through the Multica API to the first available agent in the entry's `fallbackAgents`
+  chain, which then runs the normal handoff above. Codex limit polling remains an open point.
+- `AGENT_SANDBOX_HANDOFF=off` disables records/handoff. Task results never fail on handoff errors;
+  issue comments remain the authoritative history. Tool results, approvals, reasoning and MCP
+  runtime state are not carried by OmniSession.
 
 ## Network
 

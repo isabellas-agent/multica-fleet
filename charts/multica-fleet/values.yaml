@@ -19,6 +19,7 @@ portal:
   # request whose rate-limit headers carry the 5-hour and weekly windows.
   claudeProbeUrl: ""       # FLEET_PORTAL_CLAUDE_PROBE_URL, default https://api.anthropic.com/v1/messages
   claudeProbeModel: ""     # FLEET_PORTAL_CLAUDE_PROBE_MODEL, default claude-haiku-5-5
+  fallbackCheck: ""        # FLEET_PORTAL_FALLBACK_CHECK, default 60s (0s disables the limit fallback loop)
   # OIDC providers (plan: OIDC in the portal). clientSecretRef = Secret in the release namespace.
   providers: []
   #  - id: kanidm
@@ -89,8 +90,19 @@ machine:
 storage:
   storageClassName: ""          # FLEET_STORAGE_CLASS (home, data)
   dockerStorageClassName: ""    # FLEET_DOCKER_STORAGE_CLASS (must support volumeMode: Block)
-  sizes: {home: 5Gi, data: 100Gi, docker: 50Gi}
+  # RWX StorageClass for the per-account shared session-handoff volume (agents across machines).
+  # Must support ReadWriteMany (e.g. cephfs, nfs-rwx); empty = cluster default.
+  handoffStorageClassName: ""   # FLEET_HANDOFF_STORAGE_CLASS
+  sizes: {home: 5Gi, data: 100Gi, docker: 50Gi, handoff: 10Gi}
   reclaimPolicy: Retain         # FLEET_STORAGE_RECLAIM_POLICY
+
+# Session handoff between agents / machines (HOME-44 follow-up)
+handoff:
+  retention: 14d                # FLEET_RETENTION_HANDOFF
+  maxRuns: 50                   # FLEET_HANDOFF_MAX_RUNS
+  directMaxTokens: 150000       # FLEET_HANDOFF_DIRECT_MAX_TOKENS (agent override in Agents page)
+  pvcLabels: {}                 # FLEET_HANDOFF_PVC_LABELS
+  pvcAnnotations: {}            # FLEET_HANDOFF_PVC_ANNOTATIONS
 
 shell:
   users: false             # FLEET_SHELL_USERS

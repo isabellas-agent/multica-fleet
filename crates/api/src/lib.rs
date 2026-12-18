@@ -26,6 +26,11 @@ use kube::CustomResourceExt;
 /// Agent CLIs the machine image ships (`MachineProfile.spec.clis`).
 pub const KNOWN_CLIS: [&str; 5] = ["claude", "codex", "opencode", "pi", "omp"];
 
+/// Per-account shared session-handoff volume (one RWX PVC in `fleet-<account>`).
+pub const HANDOFF_PVC: &str = "handoff";
+/// Mount point of that volume in every machine pod (invisible inside the task sandbox).
+pub const HANDOFF_MOUNT_PATH: &str = "/mnt/fleet-handoff";
+
 /// All CRDs as one multi-document YAML (used by `crdgen` and the Helm chart).
 pub fn crds_yaml() -> String {
     [

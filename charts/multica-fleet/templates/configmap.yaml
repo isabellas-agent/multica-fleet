@@ -18,6 +18,7 @@ data:
     "FLEET_PORTAL_OPENCODE_GO_URL" $v.portal.opencodeGoUrl
     "FLEET_PORTAL_CLAUDE_PROBE_URL" $v.portal.claudeProbeUrl
     "FLEET_PORTAL_CLAUDE_PROBE_MODEL" $v.portal.claudeProbeModel
+    "FLEET_PORTAL_FALLBACK_CHECK" $v.portal.fallbackCheck
     "FLEET_PORTAL_AUDIT_MAX_FILE_SIZE" $v.portal.auditLog.maxFileSize
     "FLEET_PORTAL_AUDIT_MAX_TOTAL_SIZE" $v.portal.auditLog.maxTotalSize
     "FLEET_MACHINE_IMAGE" $v.machine.image
@@ -41,6 +42,13 @@ data:
     "FLEET_STORAGE_HOME_SIZE" $v.storage.sizes.home
     "FLEET_STORAGE_DATA_SIZE" $v.storage.sizes.data
     "FLEET_STORAGE_DOCKER_SIZE" $v.storage.sizes.docker
+    "FLEET_HANDOFF_STORAGE_CLASS" $v.storage.handoffStorageClassName
+    "FLEET_HANDOFF_SIZE" $v.storage.sizes.handoff
+    "FLEET_RETENTION_HANDOFF" $v.handoff.retention
+    "FLEET_HANDOFF_MAX_RUNS" $v.handoff.maxRuns
+    "FLEET_HANDOFF_DIRECT_MAX_TOKENS" $v.handoff.directMaxTokens
+    "FLEET_HANDOFF_PVC_LABELS" (include "fleet.jsonMap" $v.handoff.pvcLabels)
+    "FLEET_HANDOFF_PVC_ANNOTATIONS" (include "fleet.jsonMap" $v.handoff.pvcAnnotations)
     "FLEET_STORAGE_RECLAIM_POLICY" $v.storage.reclaimPolicy
     "FLEET_SHELL_USERS" $v.shell.users
     "FLEET_SHELL_ADMINS" $v.shell.admins

@@ -37,28 +37,32 @@ setup_claude_defaults() {
   fi
 }
 
-# COLD_RESUME (default on, `off` disables): MULTICA_CLAUDE_PATH -> guard shim, which execs what
-# MULTICA_CLAUDE_PATH was before (the sandbox shim, a custom path or the real claude). Runs after setup_sandbox.
+# COLD_RESUME (default on, `off` disables): wraps every CLI's MULTICA_<CLI>_PATH with its guard
+# shim, which applies the same cold-resume/handoff decision and execs what the variable pointed to
+# before (the sandbox shim, a custom path or the real CLI). Runs after setup_sandbox.
 setup_cold_resume() {
-  command -v claude >/dev/null || return 0
-  if [ -n "${CLAUDE_RESUME_GUARD:-}" ]; then
-    warn "CLAUDE_RESUME_GUARD is replaced by COLD_RESUME (on/off)"
-    case "$CLAUDE_RESUME_GUARD" in off | 0 | false | no) : "${COLD_RESUME:=off}" ;; esac
-  fi
   case "${COLD_RESUME:-on}" in
     off | 0 | false | no)
       agent_env COLD_RESUME off
       return 0
       ;;
   esac
-  local next=${MULTICA_CLAUDE_PATH:-}
-  if [ "$next" = "$GUARD_SHIMS/claude" ]; then
-    return 0 # already wrapped (the entrypoint ran twice)
-  fi
-  [ -n "$next" ] || next=$(command -v claude)
-  export COLD_RESUME_NEXT=$next MULTICA_CLAUDE_PATH=$GUARD_SHIMS/claude
+  local cli upper var next wrapped=()
+  for cli in claude codex opencode pi omp; do
+    command -v "$cli" >/dev/null || continue
+    upper=${cli^^}
+    var=MULTICA_${upper}_PATH
+    next=${!var:-}
+    if [ "$next" = "$GUARD_SHIMS/$cli" ]; then
+      continue # already wrapped (the entrypoint ran twice)
+    fi
+    [ -n "$next" ] || next=$(command -v "$cli")
+    export "COLD_RESUME_NEXT_${upper}=$next"
+    export "$var=$GUARD_SHIMS/$cli"
+    wrapped+=("$cli")
+  done
   agent_env COLD_RESUME on
   local lifetime="Claude's cache lifetime"
   [ -z "${COLD_RESUME_IDLE_MINUTES:-}" ] || lifetime="$COLD_RESUME_IDLE_MINUTES min idle"
-  log "claude: cold-resume guard on (from ${COLD_RESUME_MIN_TOKENS:-150000} tokens, after $lifetime or a model switch; then $next)"
+  log "cold-resume guard on for ${wrapped[*]:-no CLI} (from ${COLD_RESUME_MIN_TOKENS:-150000} tokens, after $lifetime or a model switch)"
 }

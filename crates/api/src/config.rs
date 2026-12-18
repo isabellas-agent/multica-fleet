@@ -1,7 +1,7 @@
 //! Installation config from `FLEET_*` environment variables (plan: Configuration, main.typ L692–736).
 //! Unset variables use the plan's defaults; only `FLEET_MULTICA_SERVER_URL` is required.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::time::Duration;
 
@@ -50,6 +50,9 @@ pub struct Config {
     /// `anthropic-ratelimit-unified-*` response headers carry the windows (`off` disables it).
     pub portal_claude_probe_url: String,
     pub portal_claude_probe_model: String,
+    /// How often the portal checks plan limits and reassigns open issues along each agent's
+    /// handoff fallback chain; `0s` disables the loop.
+    pub portal_fallback_check: Duration,
     // Machines
     pub machine_image: String,
     pub machine_runtime_class: String,
@@ -90,6 +93,20 @@ pub struct Config {
     /// How long volumes kept with `FLEET_STORAGE_RECLAIM_POLICY=Retain` survive a deleted machine
     /// before the controller deletes their PVCs; `0` = keep them forever (and never sweep).
     pub retention_volumes: Duration,
+    // Session handoff across agents and machines (HOME-44 follow-up)
+    /// StorageClass for the per-account ReadWriteMany handoff volume. Empty = cluster default.
+    pub handoff_storage_class: Option<String>,
+    /// Size of the per-account handoff PVC.
+    pub handoff_size: String,
+    /// How long shared handoff run records, bundles and transcripts are kept.
+    pub handoff_retention: Duration,
+    /// Maximum number of runs kept per workspace/issue in the shared ledger.
+    pub handoff_max_runs: u32,
+    /// Default maximum source context (tokens) that can continue directly in another CLI.
+    pub handoff_direct_max_tokens: u64,
+    /// Extra labels/annotations on each account's handoff PVC (e.g. backup selectors).
+    pub handoff_pvc_labels: BTreeMap<String, String>,
+    pub handoff_pvc_annotations: BTreeMap<String, String>,
     // Controller
     /// Address of the controller's health and metrics server (`/healthz`, `/readyz`, `/metrics`).
     pub controller_listen: String,
@@ -209,6 +226,7 @@ impl Config {
             ),
             portal_claude_probe_model: r
                 .string("FLEET_PORTAL_CLAUDE_PROBE_MODEL", "claude-haiku-5-5"),
+            portal_fallback_check: r.duration("FLEET_PORTAL_FALLBACK_CHECK", "60s")?,
             machine_image,
             machine_kata_runtime_classes: r.list(
                 "FLEET_MACHINE_KATA_RUNTIME_CLASSES",
@@ -263,6 +281,13 @@ impl Config {
             retention_task_dirs_max: r.duration("FLEET_RETENTION_TASK_DIRS_MAX", "30d")?,
             retention_audit_log: r.duration("FLEET_RETENTION_AUDIT_LOG", "90d")?,
             retention_volumes: r.duration("FLEET_RETENTION_VOLUMES", "14d")?,
+            handoff_storage_class: r.opt("FLEET_HANDOFF_STORAGE_CLASS"),
+            handoff_size: r.quantity("FLEET_HANDOFF_SIZE", "10Gi")?,
+            handoff_retention: r.duration("FLEET_RETENTION_HANDOFF", "14d")?,
+            handoff_max_runs: r.u32("FLEET_HANDOFF_MAX_RUNS", 50)?,
+            handoff_direct_max_tokens: r.u64("FLEET_HANDOFF_DIRECT_MAX_TOKENS", 150_000)?,
+            handoff_pvc_labels: r.string_map("FLEET_HANDOFF_PVC_LABELS")?,
+            handoff_pvc_annotations: r.string_map("FLEET_HANDOFF_PVC_ANNOTATIONS")?,
             controller_listen: r.string("FLEET_CONTROLLER_LISTEN", "0.0.0.0:8081"),
             backup: r.backup()?,
         })
@@ -312,6 +337,16 @@ impl Reader<'_> {
         }
     }
     fn u32(&self, var: &'static str, default: u32) -> Result<u32, ConfigError> {
+        match self.opt(var) {
+            None => Ok(default),
+            Some(v) => v.parse().map_err(|_| ConfigError::Invalid {
+                var,
+                value: v,
+                expected: "a non-negative integer",
+            }),
+        }
+    }
+    fn u64(&self, var: &'static str, default: u64) -> Result<u64, ConfigError> {
         match self.opt(var) {
             None => Ok(default),
             Some(v) => v.parse().map_err(|_| ConfigError::Invalid {
@@ -551,6 +586,12 @@ mod tests {
         );
         assert_eq!(c.retention_audit_log, Duration::from_secs(90 * 86_400));
         assert_eq!(c.retention_volumes, Duration::from_secs(14 * 86_400));
+        assert_eq!(c.handoff_size, "10Gi");
+        assert_eq!(c.handoff_retention, Duration::from_secs(14 * 86_400));
+        assert_eq!(c.handoff_max_runs, 50);
+        assert_eq!(c.handoff_direct_max_tokens, 150_000);
+        assert!(c.handoff_storage_class.is_none());
+        assert_eq!(c.portal_fallback_check, Duration::from_secs(60));
         assert_eq!(c.controller_listen, "0.0.0.0:8081");
         assert!(!c.backup.enabled());
     }
@@ -630,6 +671,25 @@ mod tests {
             })
         ));
         assert!(cfg(&[("FLEET_DEFAULT_MAX_CONCURRENT_TASKS", "-1")]).is_err());
+        let h = cfg(&[
+            ("FLEET_HANDOFF_STORAGE_CLASS", " cephfs "),
+            ("FLEET_HANDOFF_SIZE", "25Gi"),
+            ("FLEET_RETENTION_HANDOFF", "7d"),
+            ("FLEET_HANDOFF_MAX_RUNS", "12"),
+            ("FLEET_HANDOFF_DIRECT_MAX_TOKENS", "90000"),
+            ("FLEET_HANDOFF_PVC_LABELS", "backup=daily"),
+            ("FLEET_HANDOFF_PVC_ANNOTATIONS", "k8up.io/backup=true"),
+        ])
+        .unwrap();
+        assert_eq!(h.handoff_storage_class.as_deref(), Some("cephfs"));
+        assert_eq!(h.handoff_size, "25Gi");
+        assert_eq!(h.handoff_retention, Duration::from_secs(7 * 86_400));
+        assert_eq!(h.handoff_max_runs, 12);
+        assert_eq!(h.handoff_direct_max_tokens, 90_000);
+        assert_eq!(h.handoff_pvc_labels["backup"], "daily");
+        assert_eq!(h.handoff_pvc_annotations["k8up.io/backup"], "true");
+        assert!(cfg(&[("FLEET_HANDOFF_SIZE", "many")]).is_err());
+        assert!(cfg(&[("FLEET_HANDOFF_DIRECT_MAX_TOKENS", "-1")]).is_err());
     }
 
     #[test]

@@ -3,8 +3,10 @@
 ## Requirements
 
 - Kubernetes with the [Kata Containers](https://katacontainers.io) runtime class the machines use
-  (default `kata-qemu`), a storage class for `home`/`data` and one that supports
-  `volumeMode: Block` for the Docker volume, and a CNI that enforces NetworkPolicy (e.g. Cilium).
+  (default `kata-qemu`), a storage class for `home`/`data`, one that supports `volumeMode: Block`
+  for the Docker volume, an RWX (`ReadWriteMany`) storage class for the shared per-account
+  `handoff` volume (`storage.handoffStorageClassName`, e.g. CephFS/NFS; falls back to the cluster
+  default when empty), and a CNI that enforces NetworkPolicy (e.g. Cilium).
 - A Multica server ≥ v0.15.0 reachable from the portal and the controller.
 - An OIDC provider (Kanidm, Entra ID, …) for the portal.
 - The chart is installed into namespace `fleet-system`; it refuses any other namespace.
@@ -26,10 +28,12 @@ operation:
 | `machine.maxMachinesPerUser` | `pods` quota per account and the portal's machine limit |
 | `machine.maximums.*` | per-machine CPU/memory/data maximum a user may pick |
 | `storage.reclaimPolicy` | `Retain` (default) keeps volumes of deleted machines, `Delete` removes them with the machine |
+| `storage.handoffStorageClassName`, `storage.sizes.handoff`, `handoff.retention`, `handoff.maxRuns`, `handoff.directMaxTokens`, `handoff.pvcLabels`, `handoff.pvcAnnotations` | per-account ReadWriteMany `handoff` PVC (mounted at `/mnt/fleet-handoff` in every machine), retention/pruning of handoff records and bundles, installation default for the Agents page direct-handoff threshold (`FLEET_HANDOFF_DIRECT_MAX_TOKENS`), optional PVC labels/annotations for backups; the storage class must support `ReadWriteMany` |
 | `retention.volumes` | how long kept volumes survive a deleted machine (`0` = forever); overwritable per account (`Account.spec.retention.volumes`) |
 | `retention.taskDirs*` | daemon GC of task directories (`MULTICA_GC_*`), clamped by `taskDirsMax` |
 | `retention.auditLog` | audit JSONL retention |
 | machine profile env | `fleet-agent`: `FLEET_AGENT_USAGE_CACHE_SECONDS` (plan limits per credential, 300), `FLEET_AGENT_CLAUDE_LIMITS_URL` / `FLEET_AGENT_OPENCODE_GO_URL` (`off` disables), `FLEET_AGENT_CLAUDE_PROBE_URL` (Messages API fallback, `off` by default), `FLEET_AGENT_PROFILE_SYNC_SECONDS` (5); workspace scan: `WEBUI_PROTECT_WORKSPACES`, `WEBUI_ACTIVITY_GRACE`, `WEBUI_BLIND_GRACE`, `WEBUI_TRASH`, … |
+| `portal.fallbackCheck` | `FLEET_PORTAL_FALLBACK_CHECK` (default `60s`, `0` disables): how often the portal asks subscription plan limits and reassigns open issues through each agent's handoff fallback chain |
 | `portal.auditLog.enabled` | audit log on a PVC; off = log output only |
 | `portal.auditLog.maxFileSize`, `portal.auditLog.maxTotalSize` | audit JSONL segment rotation size (`64Mi`) and directory cap (`512Mi`, `0` = no cap); keep the cap below the PVC size |
 | `machineProfiles` (`kubectl apply`) | what machines run; the portal never writes them |

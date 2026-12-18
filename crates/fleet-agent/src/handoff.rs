@@ -1,29 +1,40 @@
-//! Session handoff between the agents of one Multica issue on one machine (HOME-44 / HOME-51).
+//! Session handoff between agents of one Multica issue, on one machine or across the account's
+//! machines through the shared ReadWriteMany handoff store (HOME-44 / HOME-51).
 //!
-//! Rust port of the machine image's `handoff.py`. `agent-sandbox` runs `fleet-agent handoff ...`
-//! before every task with an issue: it keeps the issue's run ledger (not visible to tasks), writes
-//! `<task root>/handoff/HANDOFF.md` when the predecessor was another agent or CLI, and prints
-//! `ro <predecessor workdir>` lines for the sandbox to bind read-only. Never fails a task.
+//! `agent-sandbox` runs `fleet-agent handoff` before every task with an issue and once more after
+//! the CLI exits (`--mode=push`). Runs are immutable records under
+//! `<dir>/ledger/<workspace>/<issue>/<task>.json`; task end also stores the redacted OmniSession
+//! bundle, transcript and repo snapshots. Task start decides for the target CLI:
+//! - same machine, same agent and CLI: no handoff (native resume / cold-resume guard);
+//! - direct (context <= threshold): OmniSession materialises a native target session;
+//! - indirect: digest in `handoff/HANDOFF.md` + `handoff/transcript.md` + `fleet-history`.
+//!
+//! Errors never fail a task.
 
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::LazyLock;
 
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::clock;
+use crate::omni;
 
-const MAX_RUNS: usize = 50;
+const MAX_RUNS_DEFAULT: usize = 50;
+const RETENTION_DEFAULT_SECS: u64 = 14 * 86_400;
 const MAX_MESSAGES: usize = 40;
 const MAX_CHARS: usize = 1500;
+const DIGEST_CHARS: usize = 80_000;
 const MAX_TAIL_BYTES: u64 = 8 << 20;
+const MAX_BUNDLE_BYTES: u64 = 64 * 1024 * 1024;
 const MARKER: &str = "<!-- fleet-handoff -->";
+const DIRECT_DEFAULT_TOKENS: u64 = 150_000;
 
 static ID_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[A-Za-z0-9_-]{1,128}$").unwrap());
-
 static SECRET_RES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     [
         r"\b(mat|mul|ghp|gho|ghs|ghu|github_pat|glpat|xox[abpr]|sk|sk-ant|AKIA)[-_][A-Za-z0-9_\-]{12,}",
@@ -52,7 +63,7 @@ fn redact(text: &str) -> String {
     out
 }
 
-fn claude_slug(path: &str) -> String {
+fn slug(path: &str) -> String {
     path.chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect()
@@ -72,50 +83,33 @@ fn is_truthy(v: &Value) -> bool {
 fn py_str(v: &Value) -> String {
     match v {
         Value::Null => "None".into(),
-        Value::Bool(b) => {
-            if *b {
-                "True".into()
-            } else {
-                "False".into()
-            }
-        }
+        Value::Bool(b) => if *b { "True" } else { "False" }.into(),
         Value::String(s) => s.clone(),
         Value::Number(n) => n.to_string(),
         other => other.to_string(),
     }
 }
 
-fn issue_of(task_root: &str, workdir: &str) -> Option<String> {
-    let paths = [
-        Path::new(workdir)
-            .join(".multica")
-            .join("daemon_task_context.json"),
-        Path::new(task_root).join(".managed_env.json"),
-    ];
-    for path in paths {
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&text) else {
-            continue;
-        };
-        let issue = obj
-            .get("issue_id")
-            .filter(|v| is_truthy(v))
-            .map(py_str)
-            .unwrap_or_default();
-        if ID_RE.is_match(&issue) {
-            return Some(issue);
-        }
-    }
-    None
+fn opt_string(v: &Option<Map<String, Value>>, key: &str) -> String {
+    v.as_ref()
+        .and_then(|m| m.get(key))
+        .filter(|v| is_truthy(v))
+        .map(py_str)
+        .unwrap_or_default()
 }
 
-fn realpath(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+fn val_string(v: &Option<Map<String, Value>>, key: &str) -> String {
+    let s = opt_string(v, key);
+    if s.is_empty() { "None".into() } else { s }
 }
 
-#[derive(Default)]
+fn env_u64(env: &BTreeMap<String, String>, name: &str, default: u64) -> u64 {
+    env.get(name)
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(default)
+}
+
+#[derive(Default, Debug)]
 struct Args {
     mode: String,
     dir: String,
@@ -127,6 +121,8 @@ struct Args {
     task_root: String,
     workdir: String,
     home: String,
+    machine: String,
+    exit_code: Option<i32>,
     sessions: Vec<String>,
 }
 
@@ -176,12 +172,75 @@ fn parse_args(args: &[String]) -> Args {
             "task-root" => a.task_root = value.unwrap_or_default(),
             "workdir" => a.workdir = value.unwrap_or_default(),
             "home" => a.home = value.unwrap_or_default(),
+            "machine" => a.machine = value.unwrap_or_default(),
+            "exit-code" => a.exit_code = value.and_then(|v| v.parse().ok()),
             _ => {}
         }
         i += 1;
     }
     a
 }
+
+fn issue_of(task_root: &str, workdir: &str) -> Option<String> {
+    let paths = [
+        Path::new(workdir)
+            .join(".multica")
+            .join("daemon_task_context.json"),
+        Path::new(task_root).join(".managed_env.json"),
+    ];
+    for path in paths {
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        let issue = obj
+            .get("issue_id")
+            .filter(|v| is_truthy(v))
+            .map(py_str)
+            .unwrap_or_default();
+        if ID_RE.is_match(&issue) {
+            return Some(issue);
+        }
+    }
+    None
+}
+
+fn realpath(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn make_dirs(dir: &Path) -> Result<(), String> {
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|e| e.to_string())
+}
+
+fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        make_dirs(parent)?;
+    }
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".into());
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, data).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
+fn write_json(path: &Path, v: &Value) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(v).map_err(|e| e.to_string())?;
+    write_atomic(path, text.as_bytes())
+}
+
+// --- session hints / homes ---------------------------------------------------------------------
 
 fn session_hints(a: &Args, env: &BTreeMap<String, String>) -> Vec<String> {
     let mut hints = Vec::new();
@@ -190,18 +249,32 @@ fn session_hints(a: &Args, env: &BTreeMap<String, String>) -> Vec<String> {
             Path::new(&a.home)
                 .join(".claude")
                 .join("projects")
-                .join(claude_slug(&a.workdir))
+                .join(slug(&a.workdir))
                 .to_string_lossy()
                 .into_owned(),
         );
-    } else if a.cli == "codex"
-        && let Some(codex_home) = env.get("CODEX_HOME").filter(|s| !s.is_empty())
-    {
+    } else if a.cli == "codex" {
+        let codex_home = env
+            .get("CODEX_HOME")
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .unwrap_or_else(|| format!("{}/.codex", a.home));
         hints.push(
-            realpath(&Path::new(codex_home).join("sessions"))
+            realpath(&Path::new(&codex_home).join("sessions"))
                 .to_string_lossy()
                 .into_owned(),
         );
+    } else if a.cli == "opencode" {
+        let data = env
+            .get("XDG_DATA_HOME")
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .unwrap_or_else(|| format!("{}/.local/share", a.home));
+        hints.push(format!("{data}/opencode"));
+    } else if a.cli == "pi" {
+        hints.push(format!("{}/.pi/agent/sessions", a.home));
+    } else if a.cli == "omp" {
+        hints.push(format!("{}/.omp/agent/sessions", a.home));
     }
     for s in &a.sessions {
         if s.starts_with('/') {
@@ -209,6 +282,65 @@ fn session_hints(a: &Args, env: &BTreeMap<String, String>) -> Vec<String> {
         }
     }
     hints
+}
+
+fn session_env(a: &Args, env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    if a.home.is_empty() {
+        return out;
+    }
+    let home = PathBuf::from(&a.home);
+    match a.cli.as_str() {
+        "claude" => {
+            out.insert(
+                "CLAUDE_CONFIG_DIR".into(),
+                home.join(".claude").to_string_lossy().into_owned(),
+            );
+        }
+        "codex" => {
+            out.insert(
+                "CODEX_HOME".into(),
+                env.get("CODEX_HOME")
+                    .filter(|s| !s.is_empty() && Path::new(s).exists())
+                    .cloned()
+                    .unwrap_or_else(|| home.join(".codex").to_string_lossy().into_owned()),
+            );
+        }
+        "opencode" => {
+            out.insert("HOME".into(), home.to_string_lossy().into_owned());
+            out.insert(
+                "XDG_DATA_HOME".into(),
+                env.get("XDG_DATA_HOME")
+                    .filter(|s| !s.is_empty() && Path::new(s).exists())
+                    .cloned()
+                    .unwrap_or_else(|| home.join(".local/share").to_string_lossy().into_owned()),
+            );
+        }
+        "pi" | "omp" => {
+            out.extend(omni::home_env(&a.cli, &home));
+            // `--session <path>` names the transcript directly; point OmniSession at its directory.
+            if let Some(session) = a
+                .sessions
+                .iter()
+                .find(|s| s.starts_with('/') && Path::new(s).is_file())
+                && let Some(parent) = Path::new(session).parent()
+            {
+                if a.cli == "pi" {
+                    out.insert(
+                        "PI_CODING_AGENT_SESSION_DIR".into(),
+                        parent.to_string_lossy().into_owned(),
+                    );
+                } else {
+                    out.insert(
+                        "OMP_SESSION_DIR".into(),
+                        parent.to_string_lossy().into_owned(),
+                    );
+                }
+            }
+        }
+        _ => {}
+    }
+    out
 }
 
 fn collect_jsonl(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -229,7 +361,7 @@ fn collect_jsonl(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn newest_session(hints: &[String]) -> Option<String> {
+fn newest_local_session(hints: &[String]) -> Option<String> {
     let mut files: Vec<PathBuf> = Vec::new();
     for h in hints {
         let path = Path::new(h);
@@ -257,11 +389,13 @@ fn newest_session(hints: &[String]) -> Option<String> {
     best.map(|(_, f)| f.to_string_lossy().into_owned())
 }
 
+// --- old transcript parser (same-machine fallback) ---------------------------------------------
+
 fn read_tail(path: &str) -> Result<Vec<Value>, String> {
     let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let size = f.metadata().map_err(|e| e.to_string())?.len();
     let start = size.saturating_sub(MAX_TAIL_BYTES);
-    use std::io::{Read, Seek, SeekFrom};
+    use std::io::{Seek, SeekFrom};
     f.seek(SeekFrom::Start(start)).map_err(|e| e.to_string())?;
     let mut data = Vec::new();
     f.read_to_end(&mut data).map_err(|e| e.to_string())?;
@@ -434,17 +568,21 @@ fn parse_session(path: &str) -> Result<Session, String> {
     Ok((messages, files))
 }
 
+// --- git snapshots -----------------------------------------------------------------------------
+
 fn git_output(repo: &Path, args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new("git")
+    let out = Command::new("git")
         .arg("-C")
         .arg(repo)
         .args(args)
         .output()
         .ok()?;
-    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn git_lines(workdir: &str) -> Vec<String> {
+fn work_repos(workdir: &str) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(workdir) else {
         return Vec::new();
     };
@@ -456,8 +594,12 @@ fn git_lines(workdir: &str) -> Vec<String> {
         .collect();
     repos.sort();
     repos.truncate(10);
+    repos
+}
+
+fn git_lines(workdir: &str) -> Vec<String> {
     let mut lines = Vec::new();
-    for repo in repos {
+    for repo in work_repos(workdir) {
         let branch = git_output(&repo, &["rev-parse", "--abbrev-ref", "HEAD"])
             .unwrap_or_default()
             .trim()
@@ -473,11 +615,7 @@ fn git_lines(workdir: &str) -> Vec<String> {
         } else {
             "clean".into()
         };
-        let branch = if branch.is_empty() {
-            "?"
-        } else {
-            branch.as_str()
-        };
+        let branch = if branch.is_empty() { "?" } else { &branch };
         lines.push(format!(
             "- `{}`: branch `{branch}`, {state}",
             repo.to_string_lossy()
@@ -486,44 +624,502 @@ fn git_lines(workdir: &str) -> Vec<String> {
     lines
 }
 
-fn val_string(prev: &Map<String, Value>, key: &str) -> String {
-    match prev.get(key) {
-        Some(Value::String(s)) => s.clone(),
-        Some(v) if is_truthy(v) => py_str(v),
-        _ => "None".into(),
+/// Stores uncommitted patches and unpushed commit bundles for the workdir repos.
+fn snapshot_repos(a: &Args, issue: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    let base_rel = format!("repos/{}/{}/{}", a.workspace, issue, a.task);
+    for (idx, repo) in work_repos(&a.workdir).into_iter().enumerate() {
+        let name = repo
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| format!("repo{idx}"));
+        let branch = git_output(&repo, &["rev-parse", "--abbrev-ref", "HEAD"])
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let head = git_output(&repo, &["rev-parse", "HEAD"])
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        let status = git_output(
+            &repo,
+            &["status", "--porcelain", "--untracked-files=normal"],
+        )
+        .unwrap_or_default();
+        let dirty = status.lines().count()
+            + git_output(&repo, &["ls-files", "--others", "--exclude-standard"])
+                .map(|s| s.lines().count())
+                .unwrap_or(0);
+        let mut patch_rel = Value::Null;
+        let patch = git_output(&repo, &["diff", "--binary", "HEAD"]).unwrap_or_default();
+        if !patch.trim().is_empty() {
+            let rel = format!("{base_rel}/{idx}.patch");
+            if write_atomic(&Path::new(&a.dir).join(&rel), patch.as_bytes()).is_ok() {
+                patch_rel = Value::String(rel);
+            }
+        }
+        let mut bundle_rel = Value::Null;
+        // Bundle only when the repository has commits not reachable from a remote.
+        let unpushed =
+            git_output(&repo, &["rev-list", "--all", "--not", "--remotes"]).unwrap_or_default();
+        if !unpushed.trim().is_empty() {
+            let rel = format!("{base_rel}/{idx}.bundle");
+            let dest = Path::new(&a.dir).join(&rel);
+            if let Some(parent) = dest.parent() {
+                let _ = make_dirs(parent);
+            }
+            let tmp = dest.with_file_name(format!(".{idx}.bundle.tmp"));
+            let _ = std::fs::remove_file(&tmp);
+            let ok = Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["bundle", "create"])
+                .arg(&tmp)
+                .arg("--all")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            if ok {
+                let size = std::fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
+                if size > 0 && size <= MAX_BUNDLE_BYTES {
+                    if std::fs::rename(&tmp, &dest).is_ok() {
+                        bundle_rel = Value::String(rel);
+                    }
+                } else {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            }
+        }
+        out.push(json!({
+            "index": idx,
+            "name": name,
+            "path": repo.to_string_lossy(),
+            "branch": branch,
+            "head": head,
+            "dirty": dirty,
+            "patch": patch_rel,
+            "bundle": bundle_rel,
+        }));
     }
+    out
 }
 
-fn opt_string(prev: &Map<String, Value>, key: &str) -> String {
-    match prev.get(key) {
-        Some(Value::String(s)) => s.clone(),
-        Some(v) if is_truthy(v) => py_str(v),
-        _ => String::new(),
-    }
-}
-
-fn first_truthy(prev: &Map<String, Value>, keys: &[&str]) -> String {
-    for key in keys {
-        if let Some(v) = prev.get(*key)
-            && is_truthy(v)
-        {
-            return py_str(v);
+fn materialize_repos(a: &Args, pred: &Map<String, Value>, out_dir: &Path) -> Vec<String> {
+    let mut notes = Vec::new();
+    let Some(repos) = pred.get("repos").and_then(Value::as_array) else {
+        return notes;
+    };
+    for repo in repos {
+        let Some(obj) = repo.as_object() else {
+            continue;
+        };
+        let name = obj.get("name").and_then(Value::as_str).unwrap_or("repo");
+        let dest = out_dir.join("predecessor").join(name);
+        let rel_join = |rel: &str| Path::new(&a.dir).join(rel);
+        let bundle = obj
+            .get("bundle")
+            .and_then(Value::as_str)
+            .map(rel_join)
+            .filter(|p| p.is_file());
+        let patch = obj
+            .get("patch")
+            .and_then(Value::as_str)
+            .map(rel_join)
+            .filter(|p| p.is_file());
+        let mut ok = false;
+        if let Some(bundle) = &bundle {
+            let _ = std::fs::remove_dir_all(&dest);
+            if Command::new("git")
+                .args(["clone", "-q"])
+                .arg(bundle)
+                .arg(&dest)
+                .status()
+                .is_ok_and(|s| s.success())
+            {
+                ok = true;
+                if let Some(patch) = &patch {
+                    let applied = Command::new("git")
+                        .arg("-C")
+                        .arg(&dest)
+                        .args(["apply", "--binary"])
+                        .arg(patch)
+                        .status()
+                        .is_ok_and(|s| s.success());
+                    if !applied {
+                        notes.push(format!(
+                            "Predecessor repo `{name}` cloned from bundle, but its working-tree patch did not apply cleanly (saved at `{}`).",
+                            patch.to_string_lossy()
+                        ));
+                    }
+                }
+            }
+        }
+        if !ok {
+            let _ = make_dirs(&dest);
+            if let Some(patch) = &patch
+                && std::fs::copy(patch, dest.join("predecessor.patch")).is_err()
+            {
+                notes.push(format!(
+                    "Could not copy the patch of predecessor repo `{name}`."
+                ));
+            }
+            if let Some(bundle) = &bundle {
+                let _ = std::fs::copy(bundle, dest.join("predecessor.bundle"));
+            }
+        }
+        if ok {
+            notes.push(format!(
+                "Predecessor repo `{name}` materialised read-only-ish at `{}` (branch `{}`, commit `{}`).",
+                dest.to_string_lossy(),
+                obj.get("branch").and_then(Value::as_str).unwrap_or("?"),
+                obj.get("head").and_then(Value::as_str).unwrap_or("?")
+            ));
         }
     }
-    "None".into()
+    notes
 }
 
-fn make_dirs(dir: &Path) -> Result<(), String> {
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-        .map_err(|e| e.to_string())
+// --- shared ledger -----------------------------------------------------------------------------
+
+fn issue_dir(a: &Args, issue: &str) -> PathBuf {
+    Path::new(&a.dir)
+        .join("ledger")
+        .join(&a.workspace)
+        .join(issue)
 }
 
-fn handoff(a: &Args, prev: &Map<String, Value>, out_dir: &str) -> Result<Vec<String>, String> {
-    make_dirs(Path::new(out_dir))?;
-    let prev_sessions: Vec<String> = prev
+fn load_records(a: &Args, issue: &str) -> Vec<(PathBuf, Map<String, Value>)> {
+    let dir = issue_dir(a, issue);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut rows = Vec::new();
+    for e in entries.flatten() {
+        let path = e.path();
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || !name.ends_with(".json") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&text) else {
+            continue;
+        };
+        rows.push((path, obj));
+    }
+    rows.sort_by(|a, b| {
+        let ea =
+            a.1.get("started_epoch")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+        let eb =
+            b.1.get("started_epoch")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0);
+        eb.partial_cmp(&ea).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    rows
+}
+
+fn record_path(a: &Args, issue: &str) -> PathBuf {
+    issue_dir(a, issue).join(format!("{}.json", a.task))
+}
+
+fn base_record(a: &Args, env: &BTreeMap<String, String>, now: f64) -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert("agent_id".into(), json!(a.agent));
+    m.insert("agent_name".into(), json!(a.agent_name));
+    m.insert("cli".into(), json!(a.cli));
+    m.insert("task_id".into(), json!(a.task));
+    m.insert("task_root".into(), json!(a.task_root));
+    m.insert("workdir".into(), json!(a.workdir));
+    m.insert("home".into(), json!(a.home));
+    m.insert("machine".into(), json!(a.machine));
+    m.insert("started_at".into(), json!(clock::utc_z(now)));
+    m.insert("started_epoch".into(), json!(now));
+    m.insert("sessions".into(), json!(session_hints(a, env)));
+    let mut homes = Map::new();
+    for key in [
+        "CLAUDE_CONFIG_DIR",
+        "CODEX_HOME",
+        "XDG_DATA_HOME",
+        "PI_CODING_AGENT_DIR",
+        "PI_CODING_AGENT_SESSION_DIR",
+        "OMP_SESSION_DIR",
+    ] {
+        if let Some(v) = env.get(key).filter(|s| !s.is_empty()) {
+            homes.insert(key.into(), json!(v));
+        }
+    }
+    m.insert("homes".into(), Value::Object(homes));
+    m
+}
+
+fn prune(a: &Args, issue: &str, env: &BTreeMap<String, String>) {
+    let max_runs = env_u64(env, "FLEET_HANDOFF_MAX_RUNS", MAX_RUNS_DEFAULT as u64) as usize;
+    let retention = env_u64(
+        env,
+        "FLEET_HANDOFF_RETENTION_SECONDS",
+        RETENTION_DEFAULT_SECS,
+    ) as f64;
+    let now = clock::now();
+    let rows = load_records(a, issue);
+    let mut removed = 0usize;
+    for (idx, (path, obj)) in rows.iter().enumerate() {
+        let expired = obj
+            .get("started_epoch")
+            .and_then(Value::as_f64)
+            .is_some_and(|t| retention > 0.0 && now - t > retention);
+        let over = idx >= max_runs.max(1);
+        if !(expired || over) {
+            continue;
+        }
+        let _ = std::fs::remove_file(path);
+        removed += 1;
+        if let Some(issue) = Some(issue)
+            && let Some(task) = obj.get("task_id").and_then(Value::as_str)
+            && ID_RE.is_match(task)
+        {
+            for rel in ["bundle", "transcript"] {
+                if let Some(p) = obj.get(rel).and_then(Value::as_str) {
+                    let b = Path::new(&a.dir).join(p);
+                    let _ = std::fs::remove_file(&b);
+                }
+            }
+            let repo_dir =
+                Path::new(&a.dir).join(format!("repos/{}/{}/{}", a.workspace, issue, task));
+            let _ = std::fs::remove_dir_all(repo_dir);
+        }
+    }
+    let _ = removed;
+}
+
+// --- task end (push) ---------------------------------------------------------------------------
+
+fn export_artifacts(
+    a: &Args,
+    env: &BTreeMap<String, String>,
+    issue: &str,
+    record: &mut Map<String, Value>,
+) {
+    let saenv = session_env(a, env);
+    let cwd = Path::new(&a.workdir);
+    let Ok(Some((session, source_path))) = omni::newest_session(&a.cli, &saenv, cwd) else {
+        return;
+    };
+    let bundle_rel = format!("bundles/{}/{}/{}.omnisession", a.workspace, issue, a.task);
+    let bundle_abs = Path::new(&a.dir).join(&bundle_rel);
+    if !bundle_abs.exists() {
+        let tmp = bundle_abs.with_file_name(format!(
+            ".{}.{}.omnisession.tmp",
+            a.task,
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp);
+        if omni::export(&session, &saenv, cwd, &tmp).is_ok()
+            && std::fs::rename(&tmp, &bundle_abs).is_ok()
+        {
+            record.insert("bundle".into(), json!(bundle_rel));
+            record.insert("session_ref".into(), json!(session));
+        } else {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+    let transcript_rel = format!("transcripts/{}/{}/{}.md", a.workspace, issue, a.task);
+    let transcript_abs = Path::new(&a.dir).join(&transcript_rel);
+    if !transcript_abs.exists() {
+        let tmp =
+            transcript_abs.with_file_name(format!(".{}.{}.md.tmp", a.task, std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        let mut made = omni::markdown(&session, &saenv, cwd, &tmp).is_ok()
+            && std::fs::rename(&tmp, &transcript_abs).is_ok();
+        if !made {
+            let _ = std::fs::remove_file(&tmp);
+            // Without the omni binary still keep a redacted transcript so another machine can
+            // continue indirectly from the shared store.
+            if let Some(path) = source_path.as_deref().filter(|p| Path::new(p).is_file()) {
+                let body = match parse_session(path) {
+                    Ok((messages, _)) => messages
+                        .iter()
+                        .map(|(role, text)| {
+                            if role == "tool" {
+                                format!("- _{}\n", redact(text))
+                            } else {
+                                format!("**{role}:**\n\n{}\n\n", redact(text))
+                            }
+                        })
+                        .collect::<String>(),
+                    Err(_) => std::fs::read_to_string(path)
+                        .map(|t| redact(&t))
+                        .unwrap_or_default(),
+                };
+                if !body.trim().is_empty() {
+                    made = write_atomic(&transcript_abs, body.as_bytes()).is_ok();
+                }
+            }
+        }
+        if made {
+            record.insert("transcript".into(), json!(transcript_rel));
+            if let Ok(meta) = std::fs::metadata(&transcript_abs) {
+                record.insert("context_tokens".into(), json!(meta.len() / 4));
+            }
+        }
+    }
+}
+
+fn run_push(a: &Args) {
+    if !matches!(a.mode.as_str(), "push") {
+        return;
+    }
+    let env: BTreeMap<String, String> = std::env::vars().collect();
+    let Some(issue) = issue_of(&a.task_root, &a.workdir) else {
+        return;
+    };
+    if !ID_RE.is_match(&a.workspace) || !ID_RE.is_match(&a.agent) || !ID_RE.is_match(&a.task) {
+        return;
+    }
+    let path = record_path(a, &issue);
+    let now = clock::now();
+    let mut record = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_else(|| base_record(a, &env, now));
+    record.insert("exited_at".into(), json!(clock::utc_z(now)));
+    record.insert("exit_code".into(), json!(a.exit_code.unwrap_or(0)));
+    record.insert("exited_epoch".into(), json!(now));
+    // Predecessor session may still be here; export it before the next task can overwrite state.
+    export_artifacts(a, &env, &issue, &mut record);
+    let repos = snapshot_repos(a, &issue);
+    if !repos.is_empty() {
+        record.insert("repos".into(), Value::Array(repos));
+    }
+    let _ = write_json(&path, &Value::Object(record));
+    prune(a, &issue, &env);
+}
+
+// --- task start (decide direct vs indirect) ----------------------------------------------------
+
+fn effective_threshold(env: &BTreeMap<String, String>) -> u64 {
+    let configured = env_u64(env, "HANDOFF_DIRECT_MAX_TOKENS", 0);
+    let configured = if configured > 0 {
+        configured
+    } else {
+        env_u64(
+            env,
+            "FLEET_HANDOFF_DIRECT_MAX_TOKENS",
+            DIRECT_DEFAULT_TOKENS,
+        )
+    };
+    let context = env_u64(env, "HANDOFF_TARGET_CONTEXT_TOKENS", 0);
+    if context > 0 {
+        configured.min(context.saturating_mul(40) / 100)
+    } else {
+        configured
+    }
+}
+
+fn append_pointer(a: &Args, handoff_md: &Path) {
+    let pointer = format!(
+        "\n\n{MARKER}\n## Handoff from a previous agent\n\nAnother agent ({}, {}) worked on this issue before you. Read `{}` before starting.\n",
+        a.agent_name,
+        a.cli,
+        handoff_md.to_string_lossy()
+    );
+    for name in ["CLAUDE.md", "AGENTS.md"] {
+        let path = Path::new(&a.workdir).join(name);
+        if !path.is_file() {
+            continue;
+        }
+        if let Ok(text) = std::fs::read_to_string(&path)
+            && !text.contains(MARKER)
+            && let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(&path)
+        {
+            let _ = f.write_all(pointer.as_bytes());
+        }
+    }
+}
+
+fn digest(
+    messages: &[(String, String)],
+    files: &[String],
+    transcript: &str,
+    max_chars: usize,
+) -> String {
+    if messages.is_empty() {
+        if transcript.is_empty() {
+            return String::new();
+        }
+        let chars: Vec<char> = transcript.chars().collect();
+        if chars.len() <= max_chars {
+            return transcript.to_string();
+        }
+        let head = max_chars / 3;
+        let tail = max_chars - head;
+        let mut out: String = chars[..head].iter().collect();
+        out.push_str("\n\n… middle omitted — read transcript.md for details …\n\n");
+        out.extend(chars[chars.len() - tail..].iter());
+        return out;
+    }
+    let mut body = String::new();
+    if !files.is_empty() {
+        body.push_str("## Files edited or written\n");
+        for f in files {
+            body.push_str(&format!("- {}\n", redact(f)));
+        }
+        body.push('\n');
+    }
+    let start = messages.len().saturating_sub(MAX_MESSAGES);
+    for (role, text) in &messages[start..] {
+        let mut text = redact(text);
+        if text.chars().count() > MAX_CHARS {
+            text = format!("{} …", text.chars().take(MAX_CHARS).collect::<String>());
+        }
+        if role == "tool" {
+            body.push_str(&format!("- _{text}_\n"));
+        } else {
+            body.push_str(&format!("**{role}:**\n\n{text}\n\n"));
+        }
+    }
+    let chars: Vec<char> = body.chars().collect();
+    if chars.len() <= max_chars {
+        return body;
+    }
+    let head = max_chars / 3;
+    let tail = max_chars - head;
+    let mut out: String = chars[..head].iter().collect();
+    out.push_str("\n… middle omitted — read transcript.md for details …\n");
+    out.extend(chars[chars.len() - tail..].iter());
+    out
+}
+
+fn write_indirect(
+    a: &Args,
+    pred: &Map<String, Value>,
+    env: &BTreeMap<String, String>,
+    out_dir: &Path,
+) {
+    let _ = make_dirs(out_dir);
+    let prev_workdir = opt_string(&Some(pred.clone()), "workdir");
+    let prev_machine = opt_string(&Some(pred.clone()), "machine");
+    let prev_workdir_ok = !prev_workdir.is_empty() && Path::new(&prev_workdir).is_dir();
+    let same_machine = prev_machine == a.machine;
+    let same_dir =
+        prev_workdir_ok && realpath(Path::new(&prev_workdir)) == realpath(Path::new(&a.workdir));
+
+    // Predecessor transcript from shared store, or local session fallback.
+    let prev_transcript = pred
+        .get("transcript")
+        .and_then(Value::as_str)
+        .map(|rel| Path::new(&a.dir).join(rel))
+        .filter(|p| p.is_file());
+    let mut transcript_text = prev_transcript
+        .as_ref()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .unwrap_or_default();
+    let prev_sessions: Vec<String> = pred
         .get("sessions")
         .and_then(Value::as_array)
         .map(|arr| {
@@ -532,18 +1128,36 @@ fn handoff(a: &Args, prev: &Map<String, Value>, out_dir: &str) -> Result<Vec<Str
                 .collect()
         })
         .unwrap_or_default();
-    let session = newest_session(&prev_sessions);
-    let (messages, files) = match &session {
-        Some(s) => parse_session(s)?,
-        None => (Vec::new(), Vec::new()),
-    };
-    let prev_workdir = opt_string(prev, "workdir");
-    let workdir_ok = !prev_workdir.is_empty() && Path::new(&prev_workdir).is_dir();
-    let same_dir = if workdir_ok {
-        realpath(Path::new(&prev_workdir)) == realpath(Path::new(&a.workdir))
-    } else {
-        false
-    };
+    let local_session = newest_local_session(&prev_sessions);
+    let parsed = local_session.as_deref().and_then(|s| parse_session(s).ok());
+    let (messages, files) = parsed.clone().unwrap_or_default();
+    if transcript_text.is_empty()
+        && let Some(session_path) = local_session.as_deref()
+    {
+        if let Ok(parsed) = parse_session(session_path) {
+            let mut t = String::new();
+            for (role, text) in parsed.0 {
+                if role == "tool" {
+                    t.push_str(&format!("- _{}_{}\n", redact(&text), ""));
+                } else {
+                    t.push_str(&format!("**{}:**\n\n{}\n\n", role, redact(&text)));
+                }
+            }
+            transcript_text = t;
+        } else if let Ok(raw) = std::fs::read_to_string(session_path) {
+            transcript_text = redact(&raw);
+        }
+    }
+    let transcript_path = out_dir.join("transcript.md");
+    let _ = std::fs::write(&transcript_path, transcript_text.as_bytes());
+    let _ = std::fs::set_permissions(&transcript_path, std::fs::Permissions::from_mode(0o600));
+
+    // Repo snapshot for cross-machine continuation.
+    let mut repo_notes = Vec::new();
+    if !same_machine {
+        repo_notes = materialize_repos(a, pred, out_dir);
+    }
+
     let mut md: Vec<String> = vec![
         "# Handoff from the previous agent on this issue".into(),
         String::new(),
@@ -552,12 +1166,14 @@ fn handoff(a: &Args, prev: &Map<String, Value>, out_dir: &str) -> Result<Vec<Str
             clock::utc_minute(clock::now())
         ),
         format!(
-            "The previous run of this issue on this machine was agent **{}** (`{}`, CLI `{}`, task `{}`, started {}). Its conversation is not resumed in this session; the essentials are below. Issue comments remain the authoritative history.",
-            first_truthy(prev, &["agent_name", "agent_id"]),
-            val_string(prev, "agent_id"),
-            val_string(prev, "cli"),
-            val_string(prev, "task_id"),
-            val_string(prev, "started_at"),
+            "The previous run of this issue was agent **{}** (`{}`, CLI `{}`, task `{}`, machine `{}`, started {}). Its conversation is not resumed in this session; the essentials are below and the full redacted transcript is at `{}`. Issue comments remain the authoritative history.",
+            val_string(&Some(pred.clone()), "agent_name"),
+            val_string(&Some(pred.clone()), "agent_id"),
+            val_string(&Some(pred.clone()), "cli"),
+            val_string(&Some(pred.clone()), "task_id"),
+            val_string(&Some(pred.clone()), "machine"),
+            val_string(&Some(pred.clone()), "started_at"),
+            transcript_path.to_string_lossy(),
         ),
         String::new(),
         "## Workdir".into(),
@@ -565,23 +1181,54 @@ fn handoff(a: &Args, prev: &Map<String, Value>, out_dir: &str) -> Result<Vec<Str
     ];
     if same_dir {
         md.push(format!("Same workdir as now: `{prev_workdir}`."));
-    } else if workdir_ok {
+    } else if same_machine && prev_workdir_ok {
         md.push(format!(
             "Mounted **read-only** at `{prev_workdir}`: copy or cherry-pick what you need from it."
         ));
+    } else if prev_workdir_ok {
+        md.push(format!(
+            "The previous workdir `{prev_workdir}` is on machine `{prev_machine}`; a snapshot of its repositories is below `{}`.",
+            out_dir.join("predecessor").to_string_lossy()
+        ));
     } else {
         md.push(format!(
-            "`{prev_workdir}` no longer exists on this machine (cleaned up)."
+            "`{prev_workdir}` is not on this machine (previous machine `{prev_machine}`; snapshot may be under `handoff/predecessor`)."
         ));
     }
-    if workdir_ok {
-        let repos = git_lines(&prev_workdir);
-        if !repos.is_empty() {
-            md.push(String::new());
-            md.push("Repositories (commits are in the shared repo cache; `multica repo checkout <url> --ref <branch>`):".into());
-            md.push(String::new());
-            md.extend(repos);
+    if !repo_notes.is_empty() {
+        md.push(String::new());
+        for n in &repo_notes {
+            md.push(format!("- {n}"));
         }
+    }
+    let repos = if same_machine && prev_workdir_ok {
+        git_lines(&prev_workdir)
+    } else {
+        pred.get("repos")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|r| r.as_object())
+                    .map(|r| {
+                        format!(
+                            "- `{}` (`{}` on {}): branch `{}`, head `{}`, {} uncommitted change(s)",
+                            r.get("name").and_then(Value::as_str).unwrap_or("repo"),
+                            r.get("path").and_then(Value::as_str).unwrap_or(""),
+                            prev_machine,
+                            r.get("branch").and_then(Value::as_str).unwrap_or("?"),
+                            r.get("head").and_then(Value::as_str).unwrap_or("?"),
+                            r.get("dirty").and_then(Value::as_u64).unwrap_or(0),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    if !repos.is_empty() {
+        md.push(String::new());
+        md.push("Repositories:".into());
+        md.push(String::new());
+        md.extend(repos);
     }
     if !files.is_empty() {
         md.push(String::new());
@@ -593,171 +1240,234 @@ fn handoff(a: &Args, prev: &Map<String, Value>, out_dir: &str) -> Result<Vec<Str
         }
     }
     md.push(String::new());
-    md.push("## Conversation (last messages, secrets redacted)".into());
+    md.push("## Conversation (digest; secrets redacted)".into());
     md.push(String::new());
-    match &session {
-        None => md.push(format!(
-            "No session transcript found for CLI `{}` (OpenCode keeps sessions in SQLite).",
-            val_string(prev, "cli")
-        )),
-        Some(session_path) => {
-            let start = messages.len().saturating_sub(MAX_MESSAGES);
-            for (role, text) in &messages[start..] {
-                let mut text = redact(text);
-                if text.chars().count() > MAX_CHARS {
-                    text = format!("{} …", text.chars().take(MAX_CHARS).collect::<String>());
-                }
-                if role == "tool" {
-                    md.push(format!("- _{text}_"));
-                    md.push(String::new());
-                } else {
-                    md.push(format!("**{role}:**"));
-                    md.push(String::new());
-                    md.push(text);
-                    md.push(String::new());
-                }
-            }
-            if a.mode == "transcript" {
-                let ext = Path::new(session_path)
-                    .extension()
-                    .map(|e| format!(".{}", e.to_string_lossy()))
-                    .unwrap_or_default();
-                let dst = Path::new(out_dir).join(format!("transcript{ext}"));
-                std::fs::copy(session_path, &dst).map_err(|e| e.to_string())?;
-                std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o600))
-                    .map_err(|e| e.to_string())?;
-                md.push(String::new());
-                md.push(format!(
-                    "Full raw transcript (not redacted): `{}`.",
-                    dst.to_string_lossy()
-                ));
-            }
-        }
-    }
-    let handoff_md = Path::new(out_dir).join("HANDOFF.md");
-    std::fs::write(&handoff_md, format!("{}\n", md.join("\n").trim_end()))
-        .map_err(|e| e.to_string())?;
-    let pointer = format!(
-        "\n\n{MARKER}\n## Handoff from a previous agent\n\nAnother agent ({}, {}) worked on this issue before you on this machine. Read `{}` before starting.\n",
-        first_truthy(prev, &["agent_name", "agent_id"]),
-        val_string(prev, "cli"),
-        handoff_md.to_string_lossy()
-    );
-    for name in ["CLAUDE.md", "AGENTS.md"] {
-        let path = Path::new(&a.workdir).join(name);
-        if !path.is_file() {
-            continue;
-        }
-        let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-        if !text.contains(MARKER) {
-            let mut f = std::fs::OpenOptions::new()
-                .append(true)
-                .open(&path)
-                .map_err(|e| e.to_string())?;
-            f.write_all(pointer.as_bytes()).map_err(|e| e.to_string())?;
-        }
-    }
-    if workdir_ok && !same_dir {
-        Ok(vec![format!("ro {prev_workdir}")])
+    let body = digest(&messages, &files, &transcript_text, DIGEST_CHARS);
+    if body.is_empty() {
+        md.push(format!(
+            "No session transcript found for CLI `{}`.",
+            val_string(&Some(pred.clone()), "cli")
+        ));
     } else {
-        Ok(Vec::new())
+        md.push(body);
+    }
+    let handoff_md = out_dir.join("HANDOFF.md");
+    let _ = std::fs::write(&handoff_md, format!("{}\n", md.join("\n").trim_end()));
+    append_pointer(a, &handoff_md);
+    let _ = env;
+
+    // Directives consumed by agent-sandbox.
+    if same_machine && prev_workdir_ok && !same_dir {
+        println!("ro {prev_workdir}");
+    }
+    // Cross-machine/agent resume arguments from the daemon may point at a session that is not
+    // here: drop them so the target starts fresh with the digest.
+    if !same_machine
+        || pred.get("agent_id").and_then(Value::as_str) != Some(a.agent.as_str())
+        || pred.get("cli").and_then(Value::as_str) != Some(a.cli.as_str())
+    {
+        println!("fresh {}", a.cli);
+        if let Some(session) = local_session {
+            println!("old-session {session}");
+        }
+        for s in prev_sessions {
+            println!("old-session {s}");
+        }
     }
 }
 
-fn run(a: &Args) -> Result<(), String> {
-    if !matches!(a.mode.as_str(), "summary" | "transcript")
-        || !ID_RE.is_match(&a.workspace)
+fn run_start(a: &Args) {
+    if !matches!(
+        a.mode.as_str(),
+        "summary" | "transcript" | "auto" | "indirect"
+    ) || !ID_RE.is_match(&a.workspace)
         || !ID_RE.is_match(&a.agent)
+        || !ID_RE.is_match(&a.task)
     {
-        return Ok(());
+        return;
     }
     let Some(issue) = issue_of(&a.task_root, &a.workdir) else {
-        return Ok(());
+        return;
     };
-    let ledger_dir = Path::new(&a.dir).join(&a.workspace);
-    make_dirs(&ledger_dir)?;
-    let ledger = ledger_dir.join(format!("{issue}.json"));
-    let env: BTreeMap<String, String> = std::env::vars_os()
-        .map(|(k, v)| {
-            (
-                k.to_string_lossy().into_owned(),
-                v.to_string_lossy().into_owned(),
-            )
-        })
-        .collect();
-    let entry = json!({
-        "agent_id": a.agent,
-        "agent_name": a.agent_name,
-        "cli": a.cli,
-        "task_id": a.task,
-        "task_root": a.task_root,
-        "workdir": a.workdir,
-        "sessions": session_hints(a, &env),
-        "started_at": clock::utc_z(clock::now()),
-    });
-    let prev = {
-        let lock_path = format!("{}.lock", ledger.to_string_lossy());
-        let lock_file = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&lock_path)
-            .map_err(|e| e.to_string())?;
-        use std::os::unix::io::AsRawFd;
-        unsafe {
-            libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX);
-        }
-        let mut runs: Vec<Value> = std::fs::read_to_string(&ledger)
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default();
-        let prev = runs
-            .iter()
-            .rev()
-            .find(|r| {
-                r.as_object().is_some_and(|o| {
-                    o.get("task_id").and_then(Value::as_str) != Some(a.task.as_str())
-                })
-            })
-            .and_then(Value::as_object)
-            .cloned();
-        runs.retain(|r| {
-            r.as_object()
-                .is_some_and(|o| o.get("task_id").and_then(Value::as_str) != Some(a.task.as_str()))
-        });
-        runs.push(entry);
-        if runs.len() > MAX_RUNS {
-            let start = runs.len() - MAX_RUNS;
-            runs.drain(..start);
-        }
-        let tmp = format!("{}.tmp", ledger.to_string_lossy());
-        let text = serde_json::to_string_pretty(&Value::Array(runs)).map_err(|e| e.to_string())?;
-        std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, &ledger).map_err(|e| e.to_string())?;
-        drop(lock_file);
-        prev
+    let env: BTreeMap<String, String> = std::env::vars().collect();
+    let records = load_records(a, &issue);
+    let pred = records
+        .iter()
+        .find(|(_, r)| r.get("task_id").and_then(Value::as_str) != Some(a.task.as_str()))
+        .map(|(_, r)| r.clone());
+    let now = clock::now();
+    let mut record = base_record(a, &env, now);
+    record.insert("started_epoch".into(), json!(now));
+    let _ = write_json(&record_path(a, &issue), &Value::Object(record));
+    let Some(pred) = pred else {
+        return;
     };
-    let Some(prev) = prev else {
-        return Ok(());
-    };
-    if prev.get("agent_id").and_then(Value::as_str) == Some(a.agent.as_str())
-        && prev.get("cli").and_then(Value::as_str) == Some(a.cli.as_str())
-    {
-        return Ok(());
+    let same_machine = opt_string(&Some(pred.clone()), "machine") == a.machine;
+    let same_agent = pred.get("agent_id").and_then(Value::as_str) == Some(a.agent.as_str());
+    let same_cli = pred.get("cli").and_then(Value::as_str) == Some(a.cli.as_str());
+    if same_machine && same_agent && same_cli {
+        return; // native resume or the same-CLI cold-resume guard handles it
     }
     let out_dir = Path::new(&a.task_root).join("handoff");
-    let lines = handoff(a, &prev, &out_dir.to_string_lossy())?;
-    for line in lines {
-        println!("{line}");
+
+    if a.mode == "auto" {
+        let bundle_rel = pred.get("bundle").and_then(Value::as_str);
+        let tokens = pred
+            .get("context_tokens")
+            .and_then(Value::as_u64)
+            .or_else(|| {
+                pred.get("transcript")
+                    .and_then(Value::as_str)
+                    .and_then(|rel| std::fs::metadata(Path::new(&a.dir).join(rel)).ok())
+                    .map(|m| m.len() / 4)
+            });
+        let threshold = effective_threshold(&env);
+        if let (Some(bundle_rel), Some(tokens)) = (bundle_rel, tokens)
+            && tokens <= threshold
+            && !a.home.is_empty()
+        {
+            let bundle = Path::new(&a.dir).join(bundle_rel);
+            let imported = omni::import_bundle(&bundle, &BTreeMap::new(), Path::new(&a.workdir));
+            if let Ok(imported) = imported
+                && let Ok(created) =
+                    omni::materialize(&imported, &a.cli, Path::new(&a.home), Path::new(&a.workdir))
+            {
+                let value = if matches!(a.cli.as_str(), "pi" | "omp") {
+                    created
+                } else {
+                    created
+                        .split_once(':')
+                        .map(|(_, id)| id.to_string())
+                        .unwrap_or(created)
+                };
+                let prev_workdir = opt_string(&Some(pred.clone()), "workdir");
+                if same_machine
+                    && !prev_workdir.is_empty()
+                    && Path::new(&prev_workdir).is_dir()
+                    && realpath(Path::new(&prev_workdir)) != realpath(Path::new(&a.workdir))
+                {
+                    println!("ro {prev_workdir}");
+                }
+                println!("resume {} {value}", a.cli);
+                return;
+            }
+        }
     }
-    Ok(())
+    write_indirect(a, &pred, &env, &out_dir);
 }
 
 pub fn main_handoff(args: Vec<String>) {
     let a = parse_args(&args);
-    if let Err(e) = run(&a) {
-        eprintln!("handoff: {e}");
+    if a.mode == "push" {
+        run_push(&a);
+    } else {
+        run_start(&a);
+    }
+}
+
+// --- Codex/OpenCode stdio proxies --------------------------------------------------------------
+
+fn rewrite_rpc(cli: &str, resume: &str, line: &str) -> Option<String> {
+    let Ok(mut v) = serde_json::from_str::<Value>(line) else {
+        return None;
+    };
+    let method = v.get("method").and_then(Value::as_str).unwrap_or("");
+    let (from, to, key) = match cli {
+        "codex" => ("thread/start", "thread/resume", "threadId"),
+        "opencode" => ("session/new", "session/load", "sessionId"),
+        _ => return None,
+    };
+    if method != from && method != to {
+        return None;
+    }
+    let target_method = to;
+    if method == to && resume.is_empty() {
+        return None;
+    }
+    v["method"] = json!(target_method);
+    if !v.get("params").is_some_and(Value::is_object) {
+        v["params"] = json!({});
+    }
+    if let Some(params) = v["params"].as_object_mut() {
+        params.insert(key.into(), json!(resume));
+    }
+    Some(v.to_string())
+}
+
+/// `fleet-agent cli-proxy --cli <cli> [--resume <id>] -- <real-cli> [args...]`.
+/// Rewrites the first turn of Codex/OpenCode JSON-RPC to resume the materialised native session.
+pub fn main_proxy(args: Vec<String>) -> ! {
+    let mut cli = String::new();
+    let mut resume = String::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--cli" if i + 1 < args.len() => {
+                cli = args[i + 1].clone();
+                i += 2;
+            }
+            "--resume" if i + 1 < args.len() => {
+                resume = args[i + 1].clone();
+                i += 2;
+            }
+            "--" => {
+                i += 1;
+                break;
+            }
+            _ => i += 1,
+        }
+    }
+    let Some(program) = args.get(i).cloned() else {
+        eprintln!("fleet-agent cli-proxy: missing -- <program>");
+        std::process::exit(2);
+    };
+    let child_args = args[i + 1..].to_vec();
+    let Ok(mut child) = Command::new(&program)
+        .args(&child_args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+    else {
+        std::process::exit(1);
+    };
+    let mut child_in = child.stdin.take().expect("stdin");
+    let child_out = child.stdout.take().expect("stdout");
+    let out_thread = std::thread::spawn(move || {
+        let reader = BufReader::new(child_out);
+        let mut out = std::io::stdout();
+        for line in reader.lines().map_while(Result::ok) {
+            let _ = writeln!(out, "{line}");
+            let _ = out.flush();
+        }
+    });
+    let stdin = std::io::stdin();
+    for line in stdin.lock().lines().map_while(Result::ok) {
+        let rewritten = rewrite_rpc(&cli, &resume, &line).unwrap_or(line);
+        if writeln!(child_in, "{rewritten}").is_err() {
+            break;
+        }
+        let _ = child_in.flush();
+    }
+    drop(child_in);
+    let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(1);
+    let _ = out_thread.join();
+    std::process::exit(code);
+}
+
+pub fn main_history(args: Vec<String>) -> ! {
+    match omni::history(&args) {
+        Ok(out) => {
+            print!("{out}");
+            if !out.ends_with('\n') {
+                println!();
+            }
+            std::process::exit(0);
+        }
+        Err(e) => {
+            eprintln!("fleet-history: {e}");
+            std::process::exit(1);
+        }
     }
 }
 
@@ -797,8 +1507,78 @@ mod tests {
 
     #[test]
     fn claude_slugs_and_ids() {
-        assert_eq!(claude_slug("/data/ws/a_b"), "-data-ws-a-b");
+        assert_eq!(slug("/data/ws/a_b"), "-data-ws-a-b");
         assert!(ID_RE.is_match("issue1"));
         assert!(!ID_RE.is_match("bad/issue"));
+    }
+
+    #[test]
+    fn shared_ledger_is_per_task_and_cross_machine() {
+        let t = tempfile::tempdir().unwrap();
+        let ws = t.path().join("ws1/task1/workdir");
+        std::fs::create_dir_all(ws.join(".multica")).unwrap();
+        std::fs::write(
+            ws.join(".multica/daemon_task_context.json"),
+            r#"{"issue_id":"issue1"}"#,
+        )
+        .unwrap();
+        let root = t.path().join("ws1/task1");
+        let dir = t.path().join("handoff");
+        let mut a = Args {
+            mode: "summary".into(),
+            dir: dir.to_string_lossy().into(),
+            workspace: "ws1".into(),
+            agent: "agent1".into(),
+            agent_name: "agent1".into(),
+            cli: "claude".into(),
+            task: "task1".into(),
+            task_root: root.to_string_lossy().into(),
+            workdir: ws.to_string_lossy().into(),
+            home: "/nonexistent".into(),
+            machine: "machine-a".into(),
+            ..Default::default()
+        };
+        run_start(&a);
+        let rec = issue_dir(&a, "issue1").join("task1.json");
+        assert!(rec.is_file(), "start record not written");
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&rec).unwrap()).unwrap();
+        assert_eq!(v["machine"], "machine-a");
+        assert_eq!(v["cli"], "claude");
+
+        // A second machine's task sees the predecessor record and writes a remote handoff.
+        let ws2 = t.path().join("ws1/task2/workdir");
+        std::fs::create_dir_all(ws2.join(".multica")).unwrap();
+        std::fs::write(
+            ws2.join(".multica/daemon_task_context.json"),
+            r#"{"issue_id":"issue1"}"#,
+        )
+        .unwrap();
+        let root2 = t.path().join("ws1/task2");
+        a.mode = "indirect".into();
+        a.task = "task2".into();
+        a.task_root = root2.to_string_lossy().into();
+        a.workdir = ws2.to_string_lossy().into();
+        a.machine = "machine-b".into();
+        run_start(&a);
+        let md = root2.join("handoff/HANDOFF.md");
+        assert!(md.is_file(), "remote predecessor must write HANDOFF.md");
+        let text = std::fs::read_to_string(md).unwrap();
+        assert!(text.contains("machine-a"), "{text}");
+        assert!(text.contains("transcript.md"), "{text}");
+        assert!(root2.join("handoff/transcript.md").is_file());
+    }
+
+    #[test]
+    fn rewrite_rpc_targets_resume() {
+        let line = r#"{"jsonrpc":"2.0","id":1,"method":"thread/start","params":{}}"#;
+        let out = rewrite_rpc("codex", "abc", line).unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["method"], "thread/resume");
+        assert_eq!(v["params"]["threadId"], "abc");
+        let line = r#"{"jsonrpc":"2.0","id":2,"method":"session/new","params":{}}"#;
+        let out = rewrite_rpc("opencode", "ses_1", line).unwrap();
+        let v: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["method"], "session/load");
+        assert_eq!(v["params"]["sessionId"], "ses_1");
     }
 }

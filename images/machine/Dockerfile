@@ -161,6 +161,18 @@ RUN \
   install -m 0755 "${tea_f%.xz}" /usr/local/bin/tea; \
   rm -rf /tmp/build/*; \
   gh --version; tea --version
+# --- OmniSession (session bundle/import engine for handoff across CLIs) ---------------------------
+# renovate: datasource=github-releases depName=bvolpato/omnisession
+ARG OMNI_VERSION=v0.10.8
+ARG OMNI_SHA256=c7a7c274956175d2a299183607760569afd9fd5a3abd284d883bc7963b01d28b
+RUN set -eux; \
+  curl -fsSL -o /tmp/omni.tar.gz "https://github.com/bvolpato/omnisession/releases/download/${OMNI_VERSION}/omni-linux-x86_64.tar.gz"; \
+  echo "${OMNI_SHA256}  /tmp/omni.tar.gz" | sha256sum -c -; \
+  tar -xzf /tmp/omni.tar.gz -C /tmp; \
+  if [ -f /tmp/omni ]; then install -m 0755 /tmp/omni /usr/local/bin/omni; \
+  else f=$(find /tmp -maxdepth 2 -type f -name omni | head -1); install -m 0755 "$f" /usr/local/bin/omni; fi; \
+  rm -rf /tmp/omni*; omni --version
+
 WORKDIR /
 
 # --- Browser automation: Playwright test runner, MCP servers, pnpm ---------------------------------
@@ -246,7 +258,8 @@ RUN userdel -r ubuntu 2>/dev/null || true; \
 
 COPY rootfs/ /
 RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/runtime-doctor /usr/local/bin/agent-sandbox \
-    /usr/local/bin/multica-cold-resume /usr/local/bin/agent-env-profile /usr/local/lib/multica-agent-runtime/*.sh \
+    /usr/local/bin/multica-cold-resume /usr/local/bin/agent-env-profile /usr/local/bin/fleet-history \
+    /usr/local/lib/multica-agent-runtime/*.sh \
     /usr/local/lib/multica-agent-runtime/sandbox-bin/* /usr/local/lib/multica-agent-runtime/guard-bin/* \
     /usr/local/lib/multica-agent-runtime/profile-bin/*; \
   chmod -R a+rX /etc/agent-skel /etc/nix /etc/profile.d /usr/share/doc/multica-agent-runtime; \

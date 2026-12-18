@@ -39,6 +39,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             fleet_agent::handoff::main_handoff(std::env::args().skip(2).collect());
             return Ok(());
         }
+        Some("history") => {
+            fleet_agent::handoff::main_history(std::env::args().skip(2).collect());
+        }
+        Some("cli-proxy") => {
+            fleet_agent::handoff::main_proxy(std::env::args().skip(2).collect());
+        }
         Some("profiles-summary") => {
             let dir = std::env::args()
                 .nth(2)

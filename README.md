@@ -108,9 +108,11 @@ Isolation and storage:
   = true`, e.g. kata-deploy). Machines are privileged containers and are only safe inside that VM.
   Different class names are possible per profile; `FLEET_MACHINE_KATA_RUNTIME_CLASSES` lists the ones
   treated as Kata.
-- A storage class for `home`/`data` (`ReadWriteOnce`, supports volume expansion) and a **block-mode**
-  class for `docker` (`volumeMode: Block`). Defaults: cluster default / none — set
-  `storage.storageClassName` and `storage.dockerStorageClassName`.
+- A storage class for `home`/`data` (`ReadWriteOnce`, supports volume expansion), a **block-mode**
+  class for `docker` (`volumeMode: Block`), and an RWX (`ReadWriteMany`) storage class for the
+  shared per-account session-handoff volume (`storage.handoffStorageClassName`; empty = cluster
+  default). Defaults: cluster default / none — set `storage.storageClassName`,
+  `storage.dockerStorageClassName` and `storage.handoffStorageClassName`.
 - ~1 CPU / 4 GiB per idle machine (requests) plus up to 8 CPU / 16 GiB (limits) by default; 155 GiB of
   volumes per machine (5 + 100 + 50 GiB, configurable).
 - An ingress controller only if you enable `portal.ingress`.

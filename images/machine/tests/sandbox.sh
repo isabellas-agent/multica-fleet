@@ -95,7 +95,8 @@ echo '{"type":"message","message":{"role":"assistant","content":[{"type":"text",
   && grep -q fleet-handoff CLAUDE.md && [ "$(cat "$1/marker")" = own ] && ! touch "$1/marker" 2>/dev/null \
   && [ ! -e /data/agent-homes/agent1 ] && [ ! -e /data/handoff ]' _ "$root/workdir") \
   || fail "handoff to agent2 (summary, read-only predecessor workdir, no other home, no ledger)"
-jq -e 'length == 2 and .[1].agent_id == "agent2"' /data/handoff/ws1/issue1.json >/dev/null || fail "handoff ledger"
+jq -e '.agent_id == "agent2" and .cli == "bash" and .machine != ""' /data/handoff/ledger/ws1/issue1/task2.json >/dev/null || fail "handoff ledger"
+jq -e '.agent_id == "agent1" and .exit_code == 0' /data/handoff/ledger/ws1/issue1/task1.json >/dev/null || fail "task end record"
 
 step "refusals and probes"
 (cd "$HOME" && env "${task_env[@]}" agent-sandbox true 2>/dev/null) && fail "task outside /data was not refused"

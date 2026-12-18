@@ -7,7 +7,7 @@ use k8s_openapi::api::core::v1::Secret;
 use kube::Api;
 use portal::oidc::Oidc;
 use portal::providers::Provider;
-use portal::{Portal, providers, router};
+use portal::{Portal, providers, router, trigger};
 use tracing::info;
 
 fn fail(msg: impl std::fmt::Display) -> ! {
@@ -79,6 +79,7 @@ async fn main() {
         tracing::warn!("{w}");
     }
     let listen = config.portal_listen.clone();
+    trigger::spawn(kube.clone(), http.clone(), config.clone());
     let app = router(Portal {
         config,
         providers,

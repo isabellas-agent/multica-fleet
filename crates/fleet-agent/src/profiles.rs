@@ -458,6 +458,29 @@ pub fn agent_skillsets(agent_id: &str, directory: &str) -> Result<Vec<String>, S
         .collect())
 }
 
+/// Dedicated per-agent direct-handoff threshold (tokens) from the agents map.
+pub fn agent_handoff_direct_max_tokens(
+    agent_id: &str,
+    directory: &str,
+) -> Result<Option<u64>, String> {
+    if agent_id.is_empty() || !AGENT_ID.is_match(agent_id) {
+        return Ok(None);
+    }
+    let path = std::path::Path::new(directory).join("agents.map");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    let data: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    Ok(data
+        .as_object()
+        .and_then(|o| o.get(agent_id))
+        .and_then(|e| e.get("handoffDirectMaxTokens"))
+        .and_then(Value::as_u64)
+        .filter(|n| *n > 0))
+}
+
 pub fn agent_chain(agent_id: &str, directory: &str) -> Result<Vec<String>, String> {
     if agent_id.is_empty() || !AGENT_ID.is_match(agent_id) {
         return Ok(Vec::new());

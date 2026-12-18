@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use api::{ACCOUNT_LABEL, Account, Config, SYSTEM_NAMESPACE, account_namespace};
 use k8s_openapi::ByteString;
 use k8s_openapi::api::core::v1::{
-    Namespace, ResourceQuota, ResourceQuotaSpec, Secret, ServiceAccount,
+    Namespace, PersistentVolumeClaim, PersistentVolumeClaimSpec, ResourceQuota, ResourceQuotaSpec,
+    Secret, ServiceAccount, VolumeResourceRequirements,
 };
 use k8s_openapi::api::networking::v1::{
     NetworkPolicy, NetworkPolicyEgressRule, NetworkPolicyIngressRule, NetworkPolicyPeer,
@@ -34,6 +35,40 @@ pub struct AccountObjects {
     pub quota: ResourceQuota,
     /// `None` while the source Secret is missing.
     pub key_secret: Option<Secret>,
+    /// Shared ReadWriteMany session-handoff volume for all machines of this account.
+    pub handoff_pvc: PersistentVolumeClaim,
+}
+
+/// One ReadWriteMany PVC in `fleet-<account>` holding the issue run ledger, portable session
+/// bundles, repo snapshots and transcripts shared by all machines of that account.
+pub fn handoff_pvc(account: &Account, cfg: &Config) -> PersistentVolumeClaim {
+    let acc = account.metadata.name.clone().unwrap_or_default();
+    let mut labels = labels(&acc);
+    labels.extend(cfg.handoff_pvc_labels.clone());
+    let annotations =
+        (!cfg.handoff_pvc_annotations.is_empty()).then(|| cfg.handoff_pvc_annotations.clone());
+    PersistentVolumeClaim {
+        metadata: ObjectMeta {
+            name: Some(api::HANDOFF_PVC.into()),
+            namespace: Some(account_namespace(&acc)),
+            labels: Some(labels),
+            annotations,
+            ..Default::default()
+        },
+        spec: Some(PersistentVolumeClaimSpec {
+            access_modes: Some(vec!["ReadWriteMany".into()]),
+            storage_class_name: cfg.handoff_storage_class.clone(),
+            resources: Some(VolumeResourceRequirements {
+                requests: Some(BTreeMap::from([(
+                    "storage".into(),
+                    Quantity(cfg.handoff_size.clone()),
+                )])),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
 }
 
 fn labels(account: &str) -> BTreeMap<String, String> {
@@ -148,6 +183,7 @@ pub fn desired(account: &Account, token: Option<&[u8]>, cfg: &Config) -> Account
         network_policies: network_policies(account),
         quota,
         key_secret,
+        handoff_pvc: handoff_pvc(account, cfg),
     }
 }
 
@@ -468,6 +504,32 @@ spec:
         );
         let h = hard(desired(&account(Some(5)), None, &cfg()));
         assert_eq!(h["pods"].0, "5");
+    }
+
+    #[test]
+    fn handoff_pvc_is_rwx_per_account() {
+        let c = Config::from_vars([
+            ("FLEET_MULTICA_SERVER_URL", "http://m"),
+            ("FLEET_HANDOFF_STORAGE_CLASS", "cephfs"),
+            ("FLEET_HANDOFF_SIZE", "25Gi"),
+            ("FLEET_HANDOFF_PVC_LABELS", "backup=daily"),
+        ])
+        .unwrap();
+        let o = desired(&account(None), None, &c);
+        let pvc = &o.handoff_pvc;
+        assert_eq!(pvc.metadata.name.as_deref(), Some(api::HANDOFF_PVC));
+        assert_eq!(pvc.metadata.namespace.as_deref(), Some("fleet-alice"));
+        assert_eq!(pvc.metadata.labels.as_ref().unwrap()["backup"], "daily");
+        let spec = pvc.spec.as_ref().unwrap();
+        assert_eq!(
+            spec.access_modes.as_deref(),
+            Some(&["ReadWriteMany".to_string()][..])
+        );
+        assert_eq!(spec.storage_class_name.as_deref(), Some("cephfs"));
+        assert_eq!(
+            spec.resources.as_ref().unwrap().requests.as_ref().unwrap()["storage"].0,
+            "25Gi"
+        );
     }
 
     #[test]

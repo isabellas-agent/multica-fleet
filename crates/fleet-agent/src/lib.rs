@@ -31,6 +31,7 @@ pub mod files;
 pub mod handoff;
 pub mod login_files;
 pub mod maintenance;
+pub mod omni;
 pub mod profiles;
 pub mod stats;
 pub mod sync;

@@ -1240,6 +1240,12 @@ pub fn apply(env: &mut EnvMap, cli: &str, mut args: Vec<String>) -> Result<Vec<S
     let task_id = env.get("MULTICA_TASK_ID").cloned().unwrap_or_default();
     let agent_id = env.get("MULTICA_AGENT_ID").cloned().unwrap_or_default();
     let workspace_id = env.get("MULTICA_WORKSPACE_ID").cloned().unwrap_or_default();
+    // Dedicated agent field (Agents page), not a generic env-profile variable.
+    if let Some(tokens) =
+        profiles::agent_handoff_direct_max_tokens(&agent_id, &profiles::declarative_dir(env))?
+    {
+        env.insert("HANDOFF_DIRECT_MAX_TOKENS".into(), tokens.to_string());
+    }
     let ts = (crate::clock::now() * 1000.0).round() / 1000.0;
     let mut base = Map::new();
     base.insert(
@@ -1505,6 +1511,32 @@ mod tests {
         let text = std::fs::read_to_string(&events).unwrap();
         assert!(text.contains("\"kind\":\"override\""));
         assert!(text.contains("\"kind\":\"missing\""));
+    }
+
+    #[test]
+    fn applies_dedicated_agent_handoff_threshold() {
+        let dir = tempfile::tempdir().unwrap();
+        let profiles = dir.path().join("profiles");
+        std::fs::create_dir_all(&profiles).unwrap();
+        std::fs::write(
+            profiles.join("agents.map"),
+            r#"{"ag-1":{"handoffDirectMaxTokens":90000},"ag-2":{"handoffDirectMaxTokens":0}}"#,
+        )
+        .unwrap();
+        let mut e = env(&[
+            ("AGENT_PROFILES_DIR", profiles.to_str().unwrap()),
+            ("MULTICA_AGENT_ID", "ag-1"),
+            ("MULTICA_TASK_ID", "t"),
+        ]);
+        apply(&mut e, "claude", vec!["-p".into()]).unwrap();
+        assert_eq!(e["HANDOFF_DIRECT_MAX_TOKENS"], "90000");
+        let mut e = env(&[
+            ("AGENT_PROFILES_DIR", profiles.to_str().unwrap()),
+            ("MULTICA_AGENT_ID", "ag-2"),
+            ("MULTICA_TASK_ID", "t"),
+        ]);
+        apply(&mut e, "claude", vec!["-p".into()]).unwrap();
+        assert!(!e.contains_key("HANDOFF_DIRECT_MAX_TOKENS"));
     }
 
     #[test]

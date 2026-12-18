@@ -230,6 +230,18 @@ pub fn desired(
             "MULTICA_GC_IDLE_CHAT_CHECKOUT_TTL",
             gc(&retention.idle_chat, cfg.retention_task_dirs_idle_chat),
         ),
+        // Session handoff across agents and machines: shared per-account RWX volume (HOME-44).
+        env("FLEET_MACHINE_NAME", &name),
+        env("AGENT_SANDBOX_HANDOFF_DIR", api::HANDOFF_MOUNT_PATH),
+        env(
+            "FLEET_HANDOFF_DIRECT_MAX_TOKENS",
+            cfg.handoff_direct_max_tokens.to_string(),
+        ),
+        env("FLEET_HANDOFF_MAX_RUNS", cfg.handoff_max_runs.to_string()),
+        env(
+            "FLEET_HANDOFF_RETENTION_SECONDS",
+            cfg.handoff_retention.as_secs().to_string(),
+        ),
     ];
     if let Some(app) = &cfg.multica_app_url {
         envs.push(env("MULTICA_APP_URL", app));
@@ -279,6 +291,7 @@ pub fn desired(
     let mut mounts = vec![
         mount("home", "/home/agent"),
         mount("data", "/data"),
+        mount("handoff", api::HANDOFF_MOUNT_PATH),
         mount("shm", "/dev/shm"),
         mount("tmp", "/tmp"),
         VolumeMount {
@@ -418,6 +431,15 @@ pub fn desired(
             ..Default::default()
         });
     }
+    // Account-wide ReadWriteMany handoff store (created by the Account reconcile).
+    volumes.push(Volume {
+        name: "handoff".into(),
+        persistent_volume_claim: Some(PersistentVolumeClaimVolumeSource {
+            claim_name: api::HANDOFF_PVC.into(),
+            read_only: None,
+        }),
+        ..Default::default()
+    });
 
     let container = Container {
         name: "machine".into(),
@@ -624,6 +646,10 @@ spec:
             .containers[0]
     }
 
+    fn mounts(o: &MachineObjects) -> &[k8s_openapi::api::core::v1::VolumeMount] {
+        container(o).volume_mounts.as_deref().unwrap_or_default()
+    }
+
     fn env_of<'a>(o: &'a MachineObjects, name: &str) -> Option<&'a str> {
         container(o)
             .env
@@ -671,6 +697,15 @@ spec:
         );
         assert_eq!(env_of(&o, "MULTICA_DAEMON_MAX_CONCURRENT_TASKS"), Some("4"));
         assert_eq!(env_of(&o, "MULTICA_GC_COMPLETED_TASK_TTL"), Some("336h"));
+        assert_eq!(
+            env_of(&o, "AGENT_SANDBOX_HANDOFF_DIR"),
+            Some(api::HANDOFF_MOUNT_PATH)
+        );
+        assert_eq!(env_of(&o, "FLEET_MACHINE_NAME"), Some("web"));
+        assert_eq!(
+            env_of(&o, "FLEET_HANDOFF_DIRECT_MAX_TOKENS"),
+            Some("150000")
+        );
 
         let claims = &o.pvcs;
         let names: Vec<_> = claims
@@ -693,6 +728,16 @@ spec:
         assert_eq!(
             data.persistent_volume_claim.as_ref().unwrap().claim_name,
             "web-data"
+        );
+        let handoff = vols.iter().find(|v| v.name == "handoff").unwrap();
+        assert_eq!(
+            handoff.persistent_volume_claim.as_ref().unwrap().claim_name,
+            api::HANDOFF_PVC
+        );
+        assert!(
+            mounts(&o)
+                .iter()
+                .any(|m| m.name == "handoff" && m.mount_path == api::HANDOFF_MOUNT_PATH)
         );
         let docker = claims[2].spec.as_ref().unwrap();
         assert_eq!(docker.volume_mode.as_deref(), Some("Block"));

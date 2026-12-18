@@ -3,7 +3,7 @@
 {% block page %}agents{% endblock %}
 {% block nav %}{% include "_nav.html" %}{% endblock %}
 
-{% macro agent_form(ag, editing, runtimes, machines, profiles, subscriptions, shared_providers, ws, csrf, action, form_id) %}
+{% macro agent_form(ag, editing, runtimes, machines, profiles, fallback_options, subscriptions, shared_providers, ws, csrf, action, form_id) %}
 <form method="post" action="{{ action }}" class="modal-card"{% if !ag.machine.is_empty() %} data-agent-machine="{{ ag.machine }}"{% endif %}>
   <header class="modal-head">
     <h2>{% if editing %}Edit agent <span class="hint">{{ ag.name }}</span>{% else %}New agent{% endif %}</h2>
@@ -36,6 +36,9 @@
       <label class="full">Model <small>the models the chosen CLI offers</small>
         <span class="model-picker" data-models="/agents/models?ws={{ ws }}" data-runtime="{{ ag.runtime_id }}" data-current="{{ ag.model }}" data-thinking-current="{{ ag.thinking_level }}"><select name="model"><option value="">Default of the CLI</option>{% if !ag.model.is_empty() %}<option value="{{ ag.model }}" selected>{{ ag.model }}</option>{% endif %}</select><small class="hint loading"><span class="spinner" aria-hidden="true"></span> Loading the CLI's models…</small></span>
       </label>
+      <label class="full">Direct handoff threshold <small>tokens; empty = installation default. Sessions above it continue with a digest instead of a native session. Passed as HANDOFF_DIRECT_MAX_TOKENS to this agent's tasks.</small>
+        <input name="handoff_direct_max_tokens" type="number" min="1" step="1" inputmode="numeric" value="{{ ag.handoff_direct_max_tokens }}" placeholder="installation default">
+      </label>
       {% if !editing %}<label class="full">Instructions <textarea name="instructions" rows="3"></textarea></label>{% endif %}
     </div>
     <fieldset>
@@ -50,6 +53,19 @@
       {% endfor %}
       </div>
       <p class="alert alert-error" data-collisions hidden></p>
+    </fieldset>
+    <fieldset>
+      <legend>Handoff fallback chain <small class="hint">when this agent's plan limit is reached, its open issues move to the first available checked agent in this order</small></legend>
+      {% if fallback_options.is_empty() %}<p class="hint">No other agents yet.</p>{% endif %}
+      <div class="choice-list">
+      {% for (fid, flabel) in fallback_options %}{% if *fid != ag.id %}
+        <label class="choice">
+          <input type="checkbox" name="fallback:{{ fid }}"{% if ag.is_fallback(fid.as_str()) %} checked{% endif %}>
+          <span class="choice-body"><strong>{{ flabel }}</strong></span>
+        </label>
+      {% endif %}{% endfor %}
+      </div>
+      <input type="hidden" name="fallback_order" value="{% for (fid, _) in fallback_options %}{{ fid }},{% endfor %}">
     </fieldset>
   </div>
   <footer class="modal-foot">
@@ -109,7 +125,7 @@
           <button type="submit" class="secondary danger">Delete</button>
         </form>
       </div>
-      <dialog id="agent-edit-{{ ag.id }}" class="modal">{% call agent_form(ag, true, runtimes.as_slice(), self.runtime_machines(), profiles.as_slice(), subscriptions.as_slice(), self.shared_providers.as_slice(), ws.as_str(), user.csrf.as_str(), format!("/agents/{}", ag.id), ag.id.as_str()) %}{% endcall %}</dialog>
+      <dialog id="agent-edit-{{ ag.id }}" class="modal">{% call agent_form(ag, true, runtimes.as_slice(), self.runtime_machines(), profiles.as_slice(), self.fallback_options.as_slice(), subscriptions.as_slice(), self.shared_providers.as_slice(), ws.as_str(), user.csrf.as_str(), format!("/agents/{}", ag.id), ag.id.as_str()) %}{% endcall %}</dialog>
       <dialog id="agent-activity-{{ ag.id }}" class="modal modal-wide" data-live="/agents/{{ ag.id }}/stream?ws={{ ws }}">
         <div class="modal-card">
           <header class="modal-head"><h2>{{ ag.name }} <span class="hint">live view</span></h2><button type="button" class="icon-button" data-close-dialog aria-label="Close">×</button></header>
@@ -125,6 +141,6 @@
 </section>
 
 {% if !runtimes.is_empty() %}
-<dialog id="agent-new" class="modal">{% call agent_form(new_agent(), false, runtimes.as_slice(), self.runtime_machines(), profiles.as_slice(), subscriptions.as_slice(), self.shared_providers.as_slice(), ws.as_str(), user.csrf.as_str(), "/agents".to_string(), "new") %}{% endcall %}</dialog>
+<dialog id="agent-new" class="modal">{% call agent_form(new_agent(), false, runtimes.as_slice(), self.runtime_machines(), profiles.as_slice(), self.fallback_options.as_slice(), subscriptions.as_slice(), self.shared_providers.as_slice(), ws.as_str(), user.csrf.as_str(), "/agents".to_string(), "new") %}{% endcall %}</dialog>
 {% endif %}
 {% endblock %}

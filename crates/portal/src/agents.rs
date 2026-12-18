@@ -106,6 +106,142 @@ fn assignment_entry(
     entry
 }
 
+/// Direct-handoff threshold of one agent (empty = installation default).
+pub fn handoff_threshold_of(stored: &BTreeMap<String, Value>, agent: &str) -> String {
+    stored
+        .get(crate::secrets::AGENTS_ENTRY)
+        .and_then(|m| m.get(agent))
+        .and_then(|e| e.get("handoffDirectMaxTokens"))
+        .and_then(Value::as_u64)
+        .filter(|n| *n > 0)
+        .map(|n| n.to_string())
+        .unwrap_or_default()
+}
+
+/// Validates and stores the dedicated threshold field; empty removes it.
+pub fn set_handoff_threshold(
+    stored: &mut BTreeMap<String, Value>,
+    agent: &str,
+    raw: &str,
+) -> Result<(), String> {
+    let raw = raw.trim();
+    let value = if raw.is_empty() {
+        None
+    } else {
+        let n: u64 = raw
+            .parse()
+            .ok()
+            .filter(|n| (1..=10_000_000).contains(n))
+            .ok_or(
+                "Handoff threshold must be a whole number of tokens between 1 and 10,000,000.",
+            )?;
+        Some(n)
+    };
+    let map = stored
+        .entry(crate::secrets::AGENTS_ENTRY.to_string())
+        .or_insert_with(|| json!({}));
+    if !map.is_object() {
+        *map = json!({});
+    }
+    let obj = map.as_object_mut().expect("object");
+    match value {
+        Some(n) => {
+            let entry = obj.entry(agent.to_string()).or_insert_with(|| json!({}));
+            if !entry.is_object() {
+                *entry = json!({});
+            }
+            entry
+                .as_object_mut()
+                .expect("object")
+                .insert("handoffDirectMaxTokens".into(), json!(n));
+        }
+        None => {
+            if let Some(entry) = obj.get_mut(agent).and_then(Value::as_object_mut) {
+                entry.remove("handoffDirectMaxTokens");
+                if entry.is_empty() {
+                    obj.remove(agent);
+                }
+            }
+        }
+    }
+    if obj.is_empty() {
+        stored.remove(crate::secrets::AGENTS_ENTRY);
+    }
+    Ok(())
+}
+
+/// Multica agent ids allowed in the dedicated fallback chain.
+fn fallback_agent_id_ok(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Ordered fallback agents configured for one agent.
+pub fn fallback_agents_of(stored: &BTreeMap<String, Value>, agent: &str) -> Vec<String> {
+    stored
+        .get(crate::secrets::AGENTS_ENTRY)
+        .and_then(|m| m.get(agent))
+        .and_then(|e| e.get("fallbackAgents"))
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .filter(|id| fallback_agent_id_ok(id))
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Stores the dedicated fallback chain (empty removes it).
+pub fn set_fallback_agents(
+    stored: &mut BTreeMap<String, Value>,
+    agent: &str,
+    ids: &[String],
+) -> Result<(), String> {
+    let mut out: Vec<String> = Vec::new();
+    for id in ids {
+        let id = id.trim();
+        if !fallback_agent_id_ok(id) {
+            return Err(format!("Invalid fallback agent id {id:?}."));
+        }
+        if id != agent && !out.iter().any(|x| x == id) {
+            out.push(id.to_string());
+        }
+    }
+    let map = stored
+        .entry(crate::secrets::AGENTS_ENTRY.to_string())
+        .or_insert_with(|| json!({}));
+    if !map.is_object() {
+        *map = json!({});
+    }
+    let obj = map.as_object_mut().expect("object");
+    if out.is_empty() {
+        if let Some(entry) = obj.get_mut(agent).and_then(Value::as_object_mut) {
+            entry.remove("fallbackAgents");
+            if entry.is_empty() {
+                obj.remove(agent);
+            }
+        }
+    } else {
+        let entry = obj.entry(agent.to_string()).or_insert_with(|| json!({}));
+        if !entry.is_object() {
+            *entry = json!({});
+        }
+        entry
+            .as_object_mut()
+            .expect("object")
+            .insert("fallbackAgents".into(), json!(out));
+    }
+    if obj.is_empty() {
+        stored.remove(crate::secrets::AGENTS_ENTRY);
+    }
+    Ok(())
+}
+
 /// Sets an agent's entry in the agents map (an agent with none of subscription, shared provider
 /// or profiles is removed from it).
 pub fn set_assignment(
@@ -122,13 +258,29 @@ pub fn set_assignment(
         *map = json!({});
     }
     let obj = map.as_object_mut().expect("object");
-    // skill sets are kept: they have their own setter
+    // skill sets and the dedicated handoff threshold have their own setters
     let skillsets = obj.get(agent).map(|e| e["skillsets"].clone());
-    let entry = assignment_entry(subscription, shared, profiles, skillsets);
+    let threshold = obj
+        .get(agent)
+        .and_then(|e| e.get("handoffDirectMaxTokens"))
+        .cloned();
+    let fallback = obj
+        .get(agent)
+        .and_then(|e| e.get("fallbackAgents"))
+        .cloned();
+    let mut entry = assignment_entry(subscription, shared, profiles, skillsets);
+    if let Some(t) = threshold {
+        entry["handoffDirectMaxTokens"] = t;
+    }
+    if let Some(f) = fallback {
+        entry["fallbackAgents"] = f;
+    }
     if subscription.is_empty()
         && shared.is_empty()
         && profiles.is_empty()
         && entry.get("skillsets").is_none()
+        && entry.get("handoffDirectMaxTokens").is_none()
+        && entry.get("fallbackAgents").is_none()
     {
         obj.remove(agent);
     } else {
@@ -149,15 +301,35 @@ pub fn set_skillsets(stored: &mut BTreeMap<String, Value>, agent: &str, sets: &[
         *map = json!({});
     }
     let obj = map.as_object_mut().expect("object");
-    if sets.is_empty() && subscription.is_empty() && shared.is_empty() && profiles.is_empty() {
+    let threshold = obj
+        .get(agent)
+        .and_then(|e| e.get("handoffDirectMaxTokens"))
+        .cloned();
+    let fallback = obj
+        .get(agent)
+        .and_then(|e| e.get("fallbackAgents"))
+        .cloned();
+    if sets.is_empty()
+        && subscription.is_empty()
+        && shared.is_empty()
+        && profiles.is_empty()
+        && threshold.is_none()
+        && fallback.is_none()
+    {
         obj.remove(agent);
     } else {
-        let entry = assignment_entry(
+        let mut entry = assignment_entry(
             &subscription,
             &shared,
             &profiles,
             (!sets.is_empty()).then(|| json!(sets)),
         );
+        if let Some(t) = threshold {
+            entry["handoffDirectMaxTokens"] = t;
+        }
+        if let Some(f) = fallback {
+            entry["fallbackAgents"] = f;
+        }
         obj.insert(agent.to_string(), entry);
     }
     if obj.is_empty() {
@@ -339,6 +511,10 @@ pub struct AgentRow {
     pub model: String,
     /// Runtime-native reasoning/effort token (empty: runtime default).
     pub thinking_level: String,
+    /// Dedicated per-agent direct-handoff threshold in tokens (empty: installation default).
+    pub handoff_direct_max_tokens: String,
+    /// Ordered handoff fallback agents (Multica agent ids) stored on this agent's map entry.
+    pub fallback_agents: Vec<String>,
     /// Its subscription (empty: the machine's own login of the CLI).
     pub subscription: String,
     /// The subscription no longer exists.
@@ -369,6 +545,9 @@ impl AgentsPage {
 impl AgentRow {
     pub fn uses(&self, profile: &str) -> bool {
         self.profiles.iter().any(|p| p == profile)
+    }
+    pub fn is_fallback(&self, id: &str) -> bool {
+        self.fallback_agents.iter().any(|f| f == id)
     }
 }
 
@@ -466,6 +645,8 @@ impl AgentsPage {
             provider: String::new(),
             model: String::new(),
             thinking_level: String::new(),
+            handoff_direct_max_tokens: String::new(),
+            fallback_agents: Vec::new(),
             subscription: String::new(),
             subscription_missing: false,
             shared: String::new(),
@@ -488,6 +669,8 @@ struct AgentsPage {
     runtimes: Vec<RuntimeRow>,
     agents: Vec<AgentRow>,
     profiles: Vec<ProfileOption>,
+    /// `(agent id, display label)` of every other agent, ordered for the fallback checkbox list.
+    fallback_options: Vec<(String, String)>,
     subscriptions: Vec<SubscriptionOption>,
     shared_providers: Vec<crate::shared_providers::SharedProviderView>,
     error: Option<String>,
@@ -736,6 +919,8 @@ async fn list(
                 .unwrap_or_default(),
             provider: rt.map(|r| r.provider.clone()).unwrap_or_default(),
             machine: machines.get(&ag.runtime_id).cloned().unwrap_or_default(),
+            handoff_direct_max_tokens: handoff_threshold_of(&stored, &ag.id),
+            fallback_agents: fallback_agents_of(&stored, &ag.id),
             id: ag.id,
             name: ag.name,
             runtime_id: ag.runtime_id,
@@ -744,8 +929,19 @@ async fn list(
         });
     }
     agents.sort_by_key(|a| a.name.to_lowercase());
+    let mut fallback_options: Vec<(String, String)> = agents
+        .iter()
+        .map(|a| {
+            (
+                a.id.clone(),
+                format!("{} — {} on {}", a.name, a.provider, a.machine),
+            )
+        })
+        .collect();
+    fallback_options.sort_by_key(|a| a.1.to_lowercase());
     Ok(page(AgentsPage {
         csrf: Some(user.csrf.clone()),
+        fallback_options,
         profiles: profile_options(&stored, user.csrf.as_bytes()),
         subscriptions: subscription_options(&stored, user.csrf.as_bytes(), &statuses),
         shared_providers,
@@ -844,6 +1040,12 @@ struct AgentForm {
     model: String,
     #[serde(default)]
     thinking_level: String,
+    /// Dedicated agent field, not an env-profile variable.
+    #[serde(default)]
+    handoff_direct_max_tokens: String,
+    /// Comma list of the fallback option ids in the form's displayed order.
+    #[serde(default)]
+    fallback_order: String,
     #[serde(default)]
     instructions: String,
     /// Checkboxes `profile:<name>`.
@@ -852,6 +1054,30 @@ struct AgentForm {
 }
 
 impl AgentForm {
+    /// Checked fallback agents in the form's listed order.
+    fn picked_fallbacks(&self) -> Result<Vec<String>, String> {
+        let mut out = Vec::new();
+        for id in self.fallback_order.split(',').map(str::trim) {
+            if id.is_empty() || !fallback_agent_id_ok(id) {
+                continue;
+            }
+            if self.extra.contains_key(&format!("fallback:{id}")) && !out.iter().any(|x| x == id) {
+                out.push(id.to_string());
+            }
+        }
+        for key in self.extra.keys() {
+            if let Some(id) = key.strip_prefix("fallback:")
+                && !out.iter().any(|x| x == id)
+            {
+                if !fallback_agent_id_ok(id) {
+                    return Err("Invalid fallback agent id.".into());
+                }
+                out.push(id.to_string());
+            }
+        }
+        Ok(out)
+    }
+
     /// Picked profiles, in the order of the stored profiles (the form lists them that way).
     fn picked(&self, stored: &BTreeMap<String, Value>) -> Vec<String> {
         stored
@@ -1049,6 +1275,24 @@ async fn create(
     let guard = crate::secrets::lock_profiles_write().await;
     let mut stored = crate::secrets::load_profiles(&st, &acc).await?;
     let provider = provider_of(&c, &server, &f.ws, &f.runtime_id).await?;
+    if let Err(e) =
+        set_handoff_threshold(&mut stored, "__validated__", &f.handoff_direct_max_tokens)
+    {
+        // validate without leaving a placeholder entry
+        return Ok(back(&f.ws, Some(&e)));
+    }
+    if let Some(obj) = stored
+        .get_mut(crate::secrets::AGENTS_ENTRY)
+        .and_then(Value::as_object_mut)
+    {
+        obj.remove("__validated__");
+        if obj.is_empty() {
+            stored.remove(crate::secrets::AGENTS_ENTRY);
+        }
+    }
+    let fallbacks = f
+        .picked_fallbacks()
+        .map_err(|e| AppError(StatusCode::BAD_REQUEST, e))?;
     let picked = f.picked(&stored);
     let (subscription, shared) = split_choice(&f.subscription);
     let shared_provider = shared_resource(&shared_all, &shared);
@@ -1088,6 +1332,10 @@ async fn create(
                 return Ok(back(&f.ws, Some(&multica_err(&server, e).1)));
             }
             set_assignment(&mut stored, &ag.id, &subscription, &shared, &picked);
+            set_handoff_threshold(&mut stored, &ag.id, &f.handoff_direct_max_tokens)
+                .map_err(|e| AppError(StatusCode::BAD_REQUEST, e))?;
+            set_fallback_agents(&mut stored, &ag.id, &fallbacks)
+                .map_err(|e| AppError(StatusCode::BAD_REQUEST, e))?;
             crate::secrets::save_profiles(&st, &acc, &stored).await?;
             drop(guard);
             st.0.audit
@@ -1138,9 +1386,26 @@ async fn update(
     let mut stored = crate::secrets::load_profiles(&st, &acc).await?;
     let provider = provider_of(&c, &server, &f.ws, &current.runtime_id).await?;
     let machine = fleet.get(&current.runtime_id).cloned().unwrap_or_default();
+    let fallbacks = f
+        .picked_fallbacks()
+        .map_err(|e| AppError(StatusCode::BAD_REQUEST, e))?;
     let profiles = f.picked(&stored);
     let (subscription, shared) = split_choice(&f.subscription);
     let shared_provider = shared_resource(&shared_all, &shared);
+    if let Err(e) =
+        set_handoff_threshold(&mut stored, "__validated__", &f.handoff_direct_max_tokens)
+    {
+        return Ok(back(&f.ws, Some(&e)));
+    }
+    if let Some(obj) = stored
+        .get_mut(crate::secrets::AGENTS_ENTRY)
+        .and_then(Value::as_object_mut)
+    {
+        obj.remove("__validated__");
+        if obj.is_empty() {
+            stored.remove(crate::secrets::AGENTS_ENTRY);
+        }
+    }
     let picked = match checked_chain(
         &stored,
         ChainInput {
@@ -1167,6 +1432,10 @@ async fn update(
         return Ok(back(&f.ws, Some(&multica_err(&server, e).1)));
     }
     set_assignment(&mut stored, &id, &subscription, &shared, &profiles);
+    set_handoff_threshold(&mut stored, &id, &f.handoff_direct_max_tokens)
+        .map_err(|e| AppError(StatusCode::BAD_REQUEST, e))?;
+    set_fallback_agents(&mut stored, &id, &fallbacks)
+        .map_err(|e| AppError(StatusCode::BAD_REQUEST, e))?;
     crate::secrets::save_profiles(&st, &acc, &stored).await?;
     drop(guard);
     // an AGENT_ENV_PROFILE of the old scheme would win over the map on the machine
@@ -2125,5 +2394,50 @@ models:
             (s[1].label.as_str(), s[1].body.as_str()),
             ("Bash", "cargo test")
         );
+    }
+    #[test]
+    fn handoff_threshold_is_dedicated_in_agents_map() {
+        let mut st = BTreeMap::new();
+        assert_eq!(handoff_threshold_of(&st, "ag-1"), "");
+        set_handoff_threshold(&mut st, "ag-1", "90000").unwrap();
+        assert_eq!(handoff_threshold_of(&st, "ag-1"), "90000");
+        // assignment updates keep the dedicated field
+        set_assignment(&mut st, "ag-1", "max", "", &["docs".into()]);
+        assert_eq!(handoff_threshold_of(&st, "ag-1"), "90000");
+        set_skillsets(&mut st, "ag-1", &["ops".into()]);
+        assert_eq!(handoff_threshold_of(&st, "ag-1"), "90000");
+        assert!(set_handoff_threshold(&mut st, "ag-1", "0").is_err());
+        assert!(set_handoff_threshold(&mut st, "ag-1", "abc").is_err());
+        // empty removes only the threshold; other fields remain
+        set_handoff_threshold(&mut st, "ag-1", "").unwrap();
+        assert_eq!(handoff_threshold_of(&st, "ag-1"), "");
+        assert!(
+            st[&crate::secrets::AGENTS_ENTRY.to_string()]["ag-1"]
+                .get("handoffDirectMaxTokens")
+                .is_none()
+        );
+        set_handoff_threshold(&mut st, "ag-2", "120000").unwrap();
+        assert_eq!(handoff_threshold_of(&st, "ag-2"), "120000");
+        set_handoff_threshold(&mut st, "ag-2", "").unwrap();
+        assert!(
+            st[&crate::secrets::AGENTS_ENTRY.to_string()]
+                .get("ag-2")
+                .is_none()
+        );
+        // Dedicated fallback chain storage survives other assignment writes.
+        set_fallback_agents(&mut st, "ag-1", &["ag-2".into(), "ag-3".into()]).unwrap();
+        assert_eq!(fallback_agents_of(&st, "ag-1"), ["ag-2", "ag-3"]);
+        set_assignment(&mut st, "ag-1", "max", "", &["docs".into()]);
+        assert_eq!(fallback_agents_of(&st, "ag-1"), ["ag-2", "ag-3"]);
+        set_skillsets(&mut st, "ag-1", &["ops".into()]);
+        assert_eq!(fallback_agents_of(&st, "ag-1"), ["ag-2", "ag-3"]);
+        set_fallback_agents(&mut st, "ag-1", &[]).unwrap();
+        assert!(fallback_agents_of(&st, "ag-1").is_empty());
+        assert!(set_fallback_agents(&mut st, "ag-1", &["bad/id".into()]).is_err());
+        let mut only = BTreeMap::new();
+        set_handoff_threshold(&mut only, "ag-3", "120000").unwrap();
+        assert!(only.contains_key(crate::secrets::AGENTS_ENTRY));
+        set_handoff_threshold(&mut only, "ag-3", "").unwrap();
+        assert!(!only.contains_key(crate::secrets::AGENTS_ENTRY));
     }
 }

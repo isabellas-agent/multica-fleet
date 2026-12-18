@@ -407,6 +407,30 @@ struct ApiError {
     error: String,
 }
 
+/// One Multica issue (subset used by the handoff fallback trigger).
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Issue {
+    pub id: String,
+    #[serde(default)]
+    pub identifier: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub status_category: String,
+    #[serde(default)]
+    pub assignee_type: Option<String>,
+    #[serde(default)]
+    pub assignee_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct IssueList {
+    #[serde(default)]
+    issues: Vec<Issue>,
+}
+
 /// Client for one Multica server and one personal access key.
 #[derive(Clone)]
 pub struct Client {
@@ -507,6 +531,34 @@ impl Client {
 
     pub async fn agents(&self, workspace: &str) -> Result<Vec<Agent>> {
         Self::json(self.req(Method::GET, "/api/agents", Some(workspace))).await
+    }
+
+    /// Issues of a workspace (`GET /api/issues?limit=200`).
+    pub async fn issues(&self, workspace: &str) -> Result<Vec<Issue>> {
+        let page: IssueList =
+            Self::json(self.req(Method::GET, "/api/issues?limit=200", Some(workspace))).await?;
+        Ok(page.issues)
+    }
+
+    /// Reassigns an issue to an agent (`PUT /api/issues/{id}`).
+    pub async fn assign_issue(
+        &self,
+        workspace: &str,
+        issue_id: &str,
+        agent_id: &str,
+    ) -> Result<Issue> {
+        Self::json(
+            self.req(
+                Method::PUT,
+                &format!("/api/issues/{issue_id}"),
+                Some(workspace),
+            )
+            .json(&serde_json::json!({
+                "assignee_type": "agent",
+                "assignee_id": agent_id,
+            })),
+        )
+        .await
     }
 
     /// Latest runs of an agent, newest first (`GET /api/agents/{id}/tasks?limit=`).

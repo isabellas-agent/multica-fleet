@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use api::{Account, Condition, Machine, SYSTEM_NAMESPACE, account_namespace};
 use futures::StreamExt;
-use k8s_openapi::api::core::v1::{Namespace, ResourceQuota, Secret, ServiceAccount};
+use k8s_openapi::api::core::v1::{
+    Namespace, PersistentVolumeClaim, ResourceQuota, Secret, ServiceAccount,
+};
 use k8s_openapi::api::networking::v1::NetworkPolicy;
 use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams};
 use kube::runtime::controller::{Action, Controller};
@@ -301,6 +303,13 @@ async fn apply(account: &Account, ctx: &Ctx) -> Result<Action, Error> {
     }
     Api::<ResourceQuota>::namespaced(client.clone(), &ns)
         .patch(&objs.quota.name_any(), &ssa(), &Patch::Apply(&objs.quota))
+        .await?;
+    let pvc_api = Api::<PersistentVolumeClaim>::namespaced(client.clone(), &ns);
+    let existing = pvc_api.get_opt(api::HANDOFF_PVC).await?;
+    let wanted =
+        crate::machine_controller::keep_larger(objs.handoff_pvc.clone(), existing.as_ref());
+    pvc_api
+        .patch(&wanted.name_any(), &ssa(), &Patch::Apply(&wanted))
         .await?;
     let key_api = Api::<Secret>::namespaced(client.clone(), &ns);
     if let Some(secret) = &objs.key_secret {
