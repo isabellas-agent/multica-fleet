@@ -429,6 +429,8 @@ pub struct Issue {
 struct IssueList {
     #[serde(default)]
     issues: Vec<Issue>,
+    #[serde(default)]
+    total: u64,
 }
 
 /// Client for one Multica server and one personal access key.
@@ -533,11 +535,25 @@ impl Client {
         Self::json(self.req(Method::GET, "/api/agents", Some(workspace))).await
     }
 
-    /// Issues of a workspace (`GET /api/issues?limit=200`).
+    /// All issues of a workspace, paging through `GET /api/issues?limit=100&offset=...`.
     pub async fn issues(&self, workspace: &str) -> Result<Vec<Issue>> {
-        let page: IssueList =
-            Self::json(self.req(Method::GET, "/api/issues?limit=200", Some(workspace))).await?;
-        Ok(page.issues)
+        let mut out = Vec::new();
+        let mut offset = 0u64;
+        loop {
+            let page: IssueList = Self::json(self.req(
+                Method::GET,
+                &format!("/api/issues?limit=100&offset={offset}"),
+                Some(workspace),
+            ))
+            .await?;
+            let count = page.issues.len() as u64;
+            out.extend(page.issues);
+            offset += count;
+            if count == 0 || count < 100 || (page.total > 0 && offset >= page.total) {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     /// Reassigns an issue to an agent (`PUT /api/issues/{id}`).

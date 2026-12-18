@@ -338,22 +338,35 @@ done
 # It runs here, as the runner, because the session lives in the agent's own home; only the summary,
 # transcript and a snapshot/predecessor workdir reach the sandbox, never another agent's home.
 handoff_mode=${AGENT_SANDBOX_HANDOFF:-auto}
+handoff_timeout=${AGENT_SANDBOX_HANDOFF_TIMEOUT:-60}
+handoff_push_timeout=${AGENT_SANDBOX_HANDOFF_PUSH_TIMEOUT:-300}
 sessions=()
 cli_args=("$@")
 proxy_cli=
 proxy_resume=
+proxy_reject=0
 if [ "$task_mode" = 1 ] && [ "$handoff_mode" != off ] && [ -n "$ws_id" ]; then
+  mkdir -p "$root/handoff"
+  handoff_log=$root/handoff/handoff.log
   prev_arg=
   for a in "$@"; do
-    case "$prev_arg" in --session | --session-dir) sessions+=("--session=$a") ;; esac
-    case "$a" in --session=* | --session-dir=*) sessions+=("--session=${a#*=}") ;; esac
+    case "$prev_arg" in
+      --session) sessions+=("--session=$a") ;;
+      --session-dir) sessions+=("--session-dir=$a") ;;
+    esac
+    case "$a" in
+      --session=* | --session-dir=*) sessions+=("$a") ;;
+    esac
     prev_arg=$a
   done
-  handoff_out=$(timeout 30 /usr/local/bin/fleet-agent handoff --mode="$handoff_mode" \
+  if ! handoff_out=$(timeout "$handoff_timeout" /usr/local/bin/fleet-agent handoff --mode="$handoff_mode" \
     --dir="${AGENT_SANDBOX_HANDOFF_DIR:-/data/handoff}" --workspace="$ws_id" --agent="$agent" \
     --agent-name="${MULTICA_AGENT_NAME:-}" --cli="$cli" --task="$MULTICA_TASK_ID" --task-root="$root" \
     --workdir="$CWD" --home="$home" --machine="${FLEET_MACHINE_NAME:-${HOSTNAME:-unknown}}" \
-    "${sessions[@]}" 2>/dev/null || true)
+    "${sessions[@]}" 2>>"$handoff_log"); then
+    printf '%s handoff start failed or timed out\n' "$(date -u +%FT%TZ)" >> "$handoff_log" || true
+    handoff_out=
+  fi
   while IFS= read -r line; do
     case "$line" in
       "ro "*)
@@ -384,8 +397,8 @@ if [ "$task_mode" = 1 ] && [ "$handoff_mode" != off ] && [ -n "$ws_id" ]; then
             a=${cli_args[i]}
             if [ "$skip" = 1 ]; then skip=0; continue; fi
             case "$a" in
-              --session) skip=1 ;;
-              --session=*) ;;
+              --session | --session-dir) skip=1 ;;
+              --session=* | --session-dir=*) ;;
               *) new+=("$a") ;;
             esac
           done
@@ -393,7 +406,15 @@ if [ "$task_mode" = 1 ] && [ "$handoff_mode" != off ] && [ -n "$ws_id" ]; then
         else
           proxy_cli=$cli
           proxy_resume=$dval
+          proxy_reject=0
         fi
+        ;;
+      "reject-resume "*)
+        rcli=${line#reject-resume }
+        [ "$cli" = "$rcli" ] || continue
+        proxy_cli=$cli
+        proxy_resume=
+        proxy_reject=1
         ;;
       "fresh "*)
         fcli=${line#fresh }
@@ -419,8 +440,9 @@ if [ "$task_mode" = 1 ] && [ "$handoff_mode" != off ] && [ -n "$ws_id" ]; then
           a=${cli_args[i]}
           if [ "$skip" = 1 ]; then skip=0; continue; fi
           case "$a" in
-            --session) if [ "${cli_args[i + 1]:-}" = "$oldp" ]; then skip=1; else new+=("$a"); fi ;;
-            --session="$oldp") ;;
+            --session | --session-dir)
+              if [ "${cli_args[i + 1]:-}" = "$oldp" ]; then skip=1; else new+=("$a"); fi ;;
+            --session="$oldp" | --session-dir="$oldp") ;;
             *) new+=("$a") ;;
           esac
         done
@@ -447,7 +469,11 @@ args+=(--chdir "$CWD")
 cmd=("$real" "${cli_args[@]}")
 if [ -n "$proxy_cli" ]; then
   proxy_args=(/usr/local/bin/fleet-agent cli-proxy --cli "$proxy_cli")
-  [ -z "$proxy_resume" ] || proxy_args+=(--resume "$proxy_resume")
+  if [ "$proxy_reject" = 1 ]; then
+    proxy_args+=(--reject-resume)
+  else
+    [ -z "$proxy_resume" ] || proxy_args+=(--resume "$proxy_resume")
+  fi
   proxy_args+=(-- "$real")
   cmd=("${proxy_args[@]}" "${cli_args[@]}")
 fi
@@ -459,17 +485,22 @@ fi
 # read from /proc/1/environ inside the sandbox. Run as a child (not exec) so the task-exit hook can
 # push the session, transcript, repo snapshot and run record to the shared handoff store; forward
 # signals so the sandboxed CLI keeps its normal lifecycle.
-env -i "${envv[@]}" bwrap "${args[@]}" -- "${cmd[@]}" &
+# Explicit <&0: bash redirects a background job's stdin to /dev/null without it, which would send
+# EOF to stdin-driven CLIs (Codex app-server, OpenCode ACP). Keep the daemon's input pipe.
+env -i "${envv[@]}" bwrap "${args[@]}" -- "${cmd[@]}" <&0 &
 child=$!
 rc=0
 trap 'kill -TERM "$child" 2>/dev/null || true' TERM INT
 wait "$child" || rc=$?
 trap - TERM INT
 if [ "$task_mode" = 1 ] && [ "$handoff_mode" != off ] && [ -n "$ws_id" ]; then
-  timeout 30 /usr/local/bin/fleet-agent handoff --mode=push \
+  mkdir -p "$root/handoff"
+  if ! timeout "$handoff_push_timeout" /usr/local/bin/fleet-agent handoff --mode=push \
     --dir="${AGENT_SANDBOX_HANDOFF_DIR:-/data/handoff}" --workspace="$ws_id" --agent="$agent" \
     --agent-name="${MULTICA_AGENT_NAME:-}" --cli="$cli" --task="$MULTICA_TASK_ID" --task-root="$root" \
     --workdir="$CWD" --home="$home" --machine="${FLEET_MACHINE_NAME:-${HOSTNAME:-unknown}}" \
-    --exit-code="$rc" "${sessions[@]}" >/dev/null 2>&1 || true
+    --exit-code="$rc" "${sessions[@]}" >>"$root/handoff/handoff.log" 2>&1; then
+    printf '%s handoff push failed or timed out\n' "$(date -u +%FT%TZ)" >> "$root/handoff/handoff.log" || true
+  fi
 fi
 exit "$rc"

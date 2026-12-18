@@ -76,7 +76,7 @@ async fn check_account(
     // Which subscriptions are currently at their plan limit (Claude / OpenCode Go).
     let mut exhausted: HashSet<String> = HashSet::new();
     for sub in subscriptions_of(&stored) {
-        let groups = crate::limits::of_subscription(http, config, &sub, false).await;
+        let groups = crate::limits::of_subscription_no_probe(http, config, &sub, false).await;
         let rate_limited = groups.iter().any(|(_, g)| {
             g.windows
                 .iter()

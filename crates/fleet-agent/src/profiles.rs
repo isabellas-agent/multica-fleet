@@ -46,7 +46,7 @@ static VAR_NAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z_][A-Za-z0-9_]{0,127}$").unwrap());
 static RESERVED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"^(MULTICA_.*|AGENT_ENV_PROFILE.*|AGENT_PROFILES_DIR|ENV_PROFILE_NEXT_.*|AGENT_SANDBOX_.*|COLD_RESUME_.*|WEBUI_AUTH.*|HOME|PATH|PWD|OLDPWD|SHLVL|_|LD_PRELOAD|LD_AUDIT)$",
+        r"^(MULTICA_.*|AGENT_ENV_PROFILE.*|AGENT_PROFILES_DIR|ENV_PROFILE_NEXT_.*|AGENT_SANDBOX_.*|COLD_RESUME_.*|HANDOFF_.*|WEBUI_AUTH.*|HOME|PATH|PWD|OLDPWD|SHLVL|_|LD_PRELOAD|LD_AUDIT)$",
     )
     .unwrap()
 });

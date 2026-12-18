@@ -34,6 +34,7 @@ operation:
 | `retention.auditLog` | audit JSONL retention |
 | machine profile env | `fleet-agent`: `FLEET_AGENT_USAGE_CACHE_SECONDS` (plan limits per credential, 300), `FLEET_AGENT_CLAUDE_LIMITS_URL` / `FLEET_AGENT_OPENCODE_GO_URL` (`off` disables), `FLEET_AGENT_CLAUDE_PROBE_URL` (Messages API fallback, `off` by default), `FLEET_AGENT_PROFILE_SYNC_SECONDS` (5); workspace scan: `WEBUI_PROTECT_WORKSPACES`, `WEBUI_ACTIVITY_GRACE`, `WEBUI_BLIND_GRACE`, `WEBUI_TRASH`, … |
 | `portal.fallbackCheck` | `FLEET_PORTAL_FALLBACK_CHECK` (default `60s`, `0` disables): how often the portal asks subscription plan limits and reassigns open issues through each agent's handoff fallback chain |
+| machine handoff env | `AGENT_SANDBOX_HANDOFF=auto\|indirect\|off`; `AGENT_SANDBOX_HANDOFF_TIMEOUT` (60 s, task start), `AGENT_SANDBOX_HANDOFF_PUSH_TIMEOUT` (300 s, task end), `AGENT_SANDBOX_HANDOFF_DIR` (`/mnt/fleet-handoff`), `HANDOFF_DIRECT_MAX_TOKENS` (per-agent field), `FLEET_HANDOFF_DIRECT_MAX_TOKENS` (installation default 150000). Handoff errors go to `<handoff>/errors.jsonl`. |
 | `portal.auditLog.enabled` | audit log on a PVC; off = log output only |
 | `portal.auditLog.maxFileSize`, `portal.auditLog.maxTotalSize` | audit JSONL segment rotation size (`64Mi`) and directory cap (`512Mi`, `0` = no cap); keep the cap below the PVC size |
 | `machineProfiles` (`kubectl apply`) | what machines run; the portal never writes them |

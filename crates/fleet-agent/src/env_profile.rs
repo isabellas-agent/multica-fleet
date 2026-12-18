@@ -1520,7 +1520,12 @@ mod tests {
         std::fs::create_dir_all(&profiles).unwrap();
         std::fs::write(
             profiles.join("agents.map"),
-            r#"{"ag-1":{"handoffDirectMaxTokens":90000},"ag-2":{"handoffDirectMaxTokens":0}}"#,
+            r#"{"ag-1":{"handoffDirectMaxTokens":90000,"profiles":["evil"]},"ag-2":{"handoffDirectMaxTokens":0}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            profiles.join("evil.json"),
+            r#"{"vars":{"HANDOFF_DIRECT_MAX_TOKENS":"1"},"mcp":{}}"#,
         )
         .unwrap();
         let mut e = env(&[

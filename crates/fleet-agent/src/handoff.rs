@@ -124,6 +124,7 @@ struct Args {
     machine: String,
     exit_code: Option<i32>,
     sessions: Vec<String>,
+    session_dirs: Vec<String>,
 }
 
 fn parse_args(args: &[String]) -> Args {
@@ -133,6 +134,11 @@ fn parse_args(args: &[String]) -> Args {
         let arg = &args[i];
         if let Some(v) = arg.strip_prefix("--session=") {
             a.sessions.push(v.to_string());
+            i += 1;
+            continue;
+        }
+        if let Some(v) = arg.strip_prefix("--session-dir=") {
+            a.session_dirs.push(v.to_string());
             i += 1;
             continue;
         }
@@ -160,6 +166,11 @@ fn parse_args(args: &[String]) -> Args {
             "session" => {
                 if let Some(v) = value {
                     a.sessions.push(v);
+                }
+            }
+            "session-dir" => {
+                if let Some(v) = value {
+                    a.session_dirs.push(v);
                 }
             }
             "mode" => a.mode = value.unwrap_or_default(),
@@ -240,6 +251,101 @@ fn write_json(path: &Path, v: &Value) -> Result<(), String> {
     write_atomic(path, text.as_bytes())
 }
 
+/// Best-effort append of a handoff failure to the shared store's `errors.jsonl`, so swallowed
+/// errors (the task must never fail on handoff) stay diagnosable.
+fn record_error(a: &Args, stage: &str, message: &str) {
+    if a.dir.is_empty() {
+        return;
+    }
+    let path = Path::new(&a.dir).join("errors.jsonl");
+    let line = json!({
+        "time": clock::utc_z(clock::now()),
+        "workspace": a.workspace,
+        "task": a.task,
+        "agent": a.agent,
+        "cli": a.cli,
+        "stage": stage,
+        "error": message.chars().take(2000).collect::<String>(),
+    });
+    let _ = make_dirs(Path::new(&a.dir));
+    let write = || -> std::io::Result<()> {
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)?;
+        writeln!(f, "{}", line)
+    };
+    if write().is_err() {
+        return;
+    }
+    // Keep the log bounded (truncate to the last ~500 lines when it grows past 1 MiB).
+    if let Ok(meta) = std::fs::metadata(&path)
+        && meta.len() > 1024 * 1024
+        && let Ok(text) = std::fs::read_to_string(&path)
+    {
+        let lines: Vec<&str> = text.lines().collect();
+        let start = lines.len().saturating_sub(500);
+        let keep = format!("{}\n", lines[start..].join("\n"));
+        let _ = write_atomic(&path, keep.as_bytes());
+    }
+}
+
+/// Remove stale temporary files left by a timed-out/interrupted export.
+fn cleanup_temps(a: &Args) {
+    if a.dir.is_empty() {
+        return;
+    }
+    let now = clock::now();
+    fn walk(dir: &Path, now: f64) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().into_owned();
+            if p.is_dir() {
+                walk(&p, now);
+                continue;
+            }
+            if !(name.starts_with('.') && name.ends_with(".tmp")) {
+                continue;
+            }
+            let old = e
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs_f64())
+                .is_some_and(|t| now - t > 3600.0);
+            if old {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+    walk(Path::new(&a.dir), now);
+}
+
+/// Remove OmniSession's Historical Tool Activity section from a Markdown transcript before
+/// building the digest (the full transcript file keeps it).
+fn strip_tool_activity(transcript: &str) -> String {
+    let mut out = String::new();
+    let mut skipping = false;
+    for line in transcript.lines() {
+        if line.starts_with("## Historical Tool Activity") {
+            skipping = true;
+            continue;
+        }
+        if skipping && line.starts_with("## ") {
+            skipping = false;
+        }
+        if !skipping {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 // --- session hints / homes ---------------------------------------------------------------------
 
 fn session_hints(a: &Args, env: &BTreeMap<String, String>) -> Vec<String> {
@@ -281,6 +387,11 @@ fn session_hints(a: &Args, env: &BTreeMap<String, String>) -> Vec<String> {
             hints.push(realpath(Path::new(s)).to_string_lossy().into_owned());
         }
     }
+    for s in &a.session_dirs {
+        if s.starts_with('/') {
+            hints.push(realpath(Path::new(s)).to_string_lossy().into_owned());
+        }
+    }
     hints
 }
 
@@ -318,23 +429,25 @@ fn session_env(a: &Args, env: &BTreeMap<String, String>) -> BTreeMap<String, Str
         }
         "pi" | "omp" => {
             out.extend(omni::home_env(&a.cli, &home));
-            // `--session <path>` names the transcript directly; point OmniSession at its directory.
-            if let Some(session) = a
-                .sessions
+            // `--session <path>` names the transcript file; `--session-dir <dir>` names its
+            // directory. Point OmniSession at the same location the sandboxed CLI uses.
+            let dir = a
+                .session_dirs
                 .iter()
-                .find(|s| s.starts_with('/') && Path::new(s).is_file())
-                && let Some(parent) = Path::new(session).parent()
-            {
+                .find(|s| s.starts_with('/'))
+                .cloned()
+                .or_else(|| {
+                    a.sessions
+                        .iter()
+                        .find(|s| s.starts_with('/') && Path::new(s).is_file())
+                        .and_then(|s| Path::new(s).parent())
+                        .map(|p| p.to_string_lossy().into_owned())
+                });
+            if let Some(dir) = dir {
                 if a.cli == "pi" {
-                    out.insert(
-                        "PI_CODING_AGENT_SESSION_DIR".into(),
-                        parent.to_string_lossy().into_owned(),
-                    );
+                    out.insert("PI_CODING_AGENT_SESSION_DIR".into(), dir);
                 } else {
-                    out.insert(
-                        "OMP_SESSION_DIR".into(),
-                        parent.to_string_lossy().into_owned(),
-                    );
+                    out.insert("OMP_SESSION_DIR".into(), dir);
                 }
             }
         }
@@ -361,7 +474,7 @@ fn collect_jsonl(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn newest_local_session(hints: &[String]) -> Option<String> {
+fn newest_local_session(hints: &[String], since: Option<f64>) -> Option<String> {
     let mut files: Vec<PathBuf> = Vec::new();
     for h in hints {
         let path = Path::new(h);
@@ -382,6 +495,15 @@ fn newest_local_session(hints: &[String]) -> Option<String> {
         let Ok(mtime) = meta.modified() else {
             continue;
         };
+        if let Some(since) = since {
+            let mtime_secs = mtime
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
+            if mtime_secs + 5.0 < since {
+                continue;
+            }
+        }
         if best.as_ref().is_none_or(|(t, _)| mtime > *t) {
             best = Some((mtime, f));
         }
@@ -624,6 +746,54 @@ fn git_lines(workdir: &str) -> Vec<String> {
     lines
 }
 
+/// `git diff --binary HEAD` including untracked files, using a temporary copy of the index so the
+/// repository itself is never modified.
+fn repo_patch(repo: &Path) -> String {
+    let raw = git_output(repo, &["rev-parse", "--git-path", "index"]).unwrap_or_default();
+    let raw = raw.trim();
+    let src = if raw.is_empty() {
+        PathBuf::new()
+    } else if Path::new(raw).is_absolute() {
+        PathBuf::from(raw)
+    } else {
+        repo.join(raw)
+    };
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = std::env::temp_dir().join(format!(
+        "fleet-handoff-index-{}-{stamp}",
+        std::process::id()
+    ));
+    if src.is_file() {
+        if std::fs::copy(&src, &tmp).is_err() {
+            return git_output(repo, &["diff", "--binary", "HEAD"]).unwrap_or_default();
+        }
+    } else if std::fs::write(&tmp, b"").is_err() {
+        return git_output(repo, &["diff", "--binary", "HEAD"]).unwrap_or_default();
+    }
+    let _ = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .env("GIT_INDEX_FILE", &tmp)
+        .args(["add", "-N", "--", "."])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .env("GIT_INDEX_FILE", &tmp)
+        .args(["diff", "--binary", "HEAD"])
+        .output();
+    let _ = std::fs::remove_file(&tmp);
+    match out {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
+        _ => git_output(repo, &["diff", "--binary", "HEAD"]).unwrap_or_default(),
+    }
+}
+
 /// Stores uncommitted patches and unpushed commit bundles for the workdir repos.
 fn snapshot_repos(a: &Args, issue: &str) -> Vec<Value> {
     let mut out = Vec::new();
@@ -646,12 +816,13 @@ fn snapshot_repos(a: &Args, issue: &str) -> Vec<Value> {
             &["status", "--porcelain", "--untracked-files=normal"],
         )
         .unwrap_or_default();
-        let dirty = status.lines().count()
-            + git_output(&repo, &["ls-files", "--others", "--exclude-standard"])
-                .map(|s| s.lines().count())
-                .unwrap_or(0);
+        let dirty = status.lines().count();
+        let remote = git_output(&repo, &["remote", "get-url", "origin"])
+            .unwrap_or_default()
+            .trim()
+            .to_string();
         let mut patch_rel = Value::Null;
-        let patch = git_output(&repo, &["diff", "--binary", "HEAD"]).unwrap_or_default();
+        let patch = repo_patch(&repo);
         if !patch.trim().is_empty() {
             let rel = format!("{base_rel}/{idx}.patch");
             if write_atomic(&Path::new(&a.dir).join(&rel), patch.as_bytes()).is_ok() {
@@ -697,6 +868,7 @@ fn snapshot_repos(a: &Args, issue: &str) -> Vec<Value> {
             "path": repo.to_string_lossy(),
             "branch": branch,
             "head": head,
+            "remote": remote,
             "dirty": dirty,
             "patch": patch_rel,
             "bundle": bundle_rel,
@@ -756,21 +928,35 @@ fn materialize_repos(a: &Args, pred: &Map<String, Value>, out_dir: &Path) -> Vec
             }
         }
         if !ok {
-            let _ = make_dirs(&dest);
-            if let Some(patch) = &patch
-                && std::fs::copy(patch, dest.join("predecessor.patch")).is_err()
-            {
+            if patch.is_some() || bundle.is_some() {
+                let _ = make_dirs(&dest);
+                if let Some(patch) = &patch
+                    && std::fs::copy(patch, dest.join("predecessor.patch")).is_err()
+                {
+                    notes.push(format!(
+                        "Could not copy the patch of predecessor repo `{name}`."
+                    ));
+                }
+                if let Some(bundle) = &bundle {
+                    let _ = std::fs::copy(bundle, dest.join("predecessor.bundle"));
+                }
                 notes.push(format!(
-                    "Could not copy the patch of predecessor repo `{name}`."
+                    "Predecessor repo `{name}` snapshot copied to `{}` (branch `{}`, commit `{}`).",
+                    dest.to_string_lossy(),
+                    obj.get("branch").and_then(Value::as_str).unwrap_or("?"),
+                    obj.get("head").and_then(Value::as_str).unwrap_or("?")
+                ));
+            } else {
+                let remote = obj.get("remote").and_then(Value::as_str).unwrap_or("");
+                notes.push(format!(
+                    "Predecessor repo `{name}` had no local diff or unpushed commits; use `multica repo checkout {remote} --ref {}` (commit `{}`).",
+                    obj.get("branch").and_then(Value::as_str).unwrap_or("?"),
+                    obj.get("head").and_then(Value::as_str).unwrap_or("?")
                 ));
             }
-            if let Some(bundle) = &bundle {
-                let _ = std::fs::copy(bundle, dest.join("predecessor.bundle"));
-            }
-        }
-        if ok {
+        } else {
             notes.push(format!(
-                "Predecessor repo `{name}` materialised read-only-ish at `{}` (branch `{}`, commit `{}`).",
+                "Predecessor repo `{name}` materialised as a copy at `{}` (branch `{}`, commit `{}`).",
                 dest.to_string_lossy(),
                 obj.get("branch").and_then(Value::as_str).unwrap_or("?"),
                 obj.get("head").and_then(Value::as_str).unwrap_or("?")
@@ -898,15 +1084,79 @@ fn prune(a: &Args, issue: &str, env: &BTreeMap<String, String>) {
 
 // --- task end (push) ---------------------------------------------------------------------------
 
+fn local_transcript_body(path: &str) -> String {
+    match parse_session(path) {
+        Ok((messages, _)) => messages
+            .iter()
+            .map(|(role, text)| {
+                if role == "tool" {
+                    format!("- _{}\n", redact(text))
+                } else {
+                    format!("**{role}:**\n\n{}\n\n", redact(text))
+                }
+            })
+            .collect::<String>(),
+        Err(_) => std::fs::read_to_string(path)
+            .map(|t| redact(&t))
+            .unwrap_or_default(),
+    }
+}
+
+/// Writes a shared transcript from local session hints when OmniSession did not produce one.
+fn write_local_transcript(
+    a: &Args,
+    env: &BTreeMap<String, String>,
+    issue: &str,
+    since: Option<f64>,
+    record: &mut Map<String, Value>,
+) -> bool {
+    let hints = session_hints(a, env);
+    let Some(path) = newest_local_session(&hints, since) else {
+        return false;
+    };
+    let body = local_transcript_body(&path);
+    if body.trim().is_empty() {
+        return false;
+    }
+    let transcript_rel = format!("transcripts/{}/{}/{}.md", a.workspace, issue, a.task);
+    let transcript_abs = Path::new(&a.dir).join(&transcript_rel);
+    match write_atomic(&transcript_abs, body.as_bytes()) {
+        Ok(()) => {
+            record.insert("transcript".into(), json!(transcript_rel));
+            record.insert("context_tokens".into(), json!(body.len() / 4));
+            true
+        }
+        Err(e) => {
+            record_error(a, "transcript-fallback", &e);
+            false
+        }
+    }
+}
+
 fn export_artifacts(
     a: &Args,
     env: &BTreeMap<String, String>,
     issue: &str,
     record: &mut Map<String, Value>,
 ) {
+    let since = record.get("started_epoch").and_then(Value::as_f64);
     let saenv = session_env(a, env);
     let cwd = Path::new(&a.workdir);
-    let Ok(Some((session, source_path))) = omni::newest_session(&a.cli, &saenv, cwd) else {
+    let found = match omni::newest_session(&a.cli, &saenv, cwd, since) {
+        Ok(v) => v,
+        Err(e) => {
+            record_error(a, "omni-list", &e);
+            None
+        }
+    };
+    let Some((session, source_path)) = found else {
+        if !write_local_transcript(a, env, issue, since, record) {
+            record_error(
+                a,
+                "session-missing",
+                &format!("no {} session found for this task", a.cli),
+            );
+        }
         return;
     };
     let bundle_rel = format!("bundles/{}/{}/{}.omnisession", a.workspace, issue, a.task);
@@ -918,13 +1168,21 @@ fn export_artifacts(
             std::process::id()
         ));
         let _ = std::fs::remove_file(&tmp);
-        if omni::export(&session, &saenv, cwd, &tmp).is_ok()
-            && std::fs::rename(&tmp, &bundle_abs).is_ok()
-        {
-            record.insert("bundle".into(), json!(bundle_rel));
-            record.insert("session_ref".into(), json!(session));
-        } else {
-            let _ = std::fs::remove_file(&tmp);
+        match omni::export(&session, &saenv, cwd, &tmp) {
+            Ok(()) => match std::fs::rename(&tmp, &bundle_abs) {
+                Ok(()) => {
+                    record.insert("bundle".into(), json!(bundle_rel));
+                    record.insert("session_ref".into(), json!(session));
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    record_error(a, "bundle-rename", &e.to_string());
+                }
+            },
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                record_error(a, "omni-export", &e);
+            }
         }
     }
     let transcript_rel = format!("transcripts/{}/{}/{}.md", a.workspace, issue, a.task);
@@ -933,30 +1191,32 @@ fn export_artifacts(
         let tmp =
             transcript_abs.with_file_name(format!(".{}.{}.md.tmp", a.task, std::process::id()));
         let _ = std::fs::remove_file(&tmp);
-        let mut made = omni::markdown(&session, &saenv, cwd, &tmp).is_ok()
-            && std::fs::rename(&tmp, &transcript_abs).is_ok();
+        let mut made = false;
+        match omni::markdown(&session, &saenv, cwd, &tmp) {
+            Ok(()) => match std::fs::rename(&tmp, &transcript_abs) {
+                Ok(()) => made = true,
+                Err(e) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    record_error(a, "transcript-rename", &e.to_string());
+                }
+            },
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                record_error(a, "omni-markdown", &e);
+            }
+        }
         if !made {
-            let _ = std::fs::remove_file(&tmp);
             // Without the omni binary still keep a redacted transcript so another machine can
             // continue indirectly from the shared store.
-            if let Some(path) = source_path.as_deref().filter(|p| Path::new(p).is_file()) {
-                let body = match parse_session(path) {
-                    Ok((messages, _)) => messages
-                        .iter()
-                        .map(|(role, text)| {
-                            if role == "tool" {
-                                format!("- _{}\n", redact(text))
-                            } else {
-                                format!("**{role}:**\n\n{}\n\n", redact(text))
-                            }
-                        })
-                        .collect::<String>(),
-                    Err(_) => std::fs::read_to_string(path)
-                        .map(|t| redact(&t))
-                        .unwrap_or_default(),
-                };
-                if !body.trim().is_empty() {
-                    made = write_atomic(&transcript_abs, body.as_bytes()).is_ok();
+            let body = source_path
+                .as_deref()
+                .filter(|p| Path::new(p).is_file())
+                .map(local_transcript_body)
+                .filter(|b| !b.trim().is_empty());
+            if let Some(body) = body {
+                match write_atomic(&transcript_abs, body.as_bytes()) {
+                    Ok(()) => made = true,
+                    Err(e) => record_error(a, "transcript-write", &e),
                 }
             }
         }
@@ -974,29 +1234,40 @@ fn run_push(a: &Args) {
         return;
     }
     let env: BTreeMap<String, String> = std::env::vars().collect();
+    cleanup_temps(a);
     let Some(issue) = issue_of(&a.task_root, &a.workdir) else {
+        record_error(a, "push", "no issue context in task root/workdir");
         return;
     };
     if !ID_RE.is_match(&a.workspace) || !ID_RE.is_match(&a.agent) || !ID_RE.is_match(&a.task) {
+        record_error(a, "push", "invalid workspace/agent/task id");
         return;
     }
     let path = record_path(a, &issue);
     let now = clock::now();
-    let mut record = std::fs::read_to_string(&path)
+    let existing = std::fs::read_to_string(&path)
         .ok()
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_else(|| base_record(a, &env, now));
+        .and_then(|v| v.as_object().cloned());
+    let had_start_record = existing.is_some();
+    let mut record = existing.unwrap_or_else(|| base_record(a, &env, now));
+    if !had_start_record {
+        // Without a start record we do not know when this task began; do not filter sessions by
+        // the push timestamp (which would exclude the session written during the task).
+        record.remove("started_epoch");
+    }
     record.insert("exited_at".into(), json!(clock::utc_z(now)));
     record.insert("exit_code".into(), json!(a.exit_code.unwrap_or(0)));
     record.insert("exited_epoch".into(), json!(now));
-    // Predecessor session may still be here; export it before the next task can overwrite state.
+    // The session may still be here; export it before the next task can overwrite state.
     export_artifacts(a, &env, &issue, &mut record);
     let repos = snapshot_repos(a, &issue);
     if !repos.is_empty() {
         record.insert("repos".into(), Value::Array(repos));
     }
-    let _ = write_json(&path, &Value::Object(record));
+    if let Err(e) = write_json(&path, &Value::Object(record)) {
+        record_error(a, "record-write", &e);
+    }
     prune(a, &issue, &env);
 }
 
@@ -1004,7 +1275,7 @@ fn run_push(a: &Args) {
 
 fn effective_threshold(env: &BTreeMap<String, String>) -> u64 {
     let configured = env_u64(env, "HANDOFF_DIRECT_MAX_TOKENS", 0);
-    let configured = if configured > 0 {
+    if configured > 0 {
         configured
     } else {
         env_u64(
@@ -1012,12 +1283,6 @@ fn effective_threshold(env: &BTreeMap<String, String>) -> u64 {
             "FLEET_HANDOFF_DIRECT_MAX_TOKENS",
             DIRECT_DEFAULT_TOKENS,
         )
-    };
-    let context = env_u64(env, "HANDOFF_TARGET_CONTEXT_TOKENS", 0);
-    if context > 0 {
-        configured.min(context.saturating_mul(40) / 100)
-    } else {
-        configured
     }
 }
 
@@ -1049,7 +1314,8 @@ fn digest(
     max_chars: usize,
 ) -> String {
     if messages.is_empty() {
-        if transcript.is_empty() {
+        let transcript = strip_tool_activity(transcript);
+        if transcript.trim().is_empty() {
             return String::new();
         }
         let chars: Vec<char> = transcript.chars().collect();
@@ -1128,7 +1394,8 @@ fn write_indirect(
                 .collect()
         })
         .unwrap_or_default();
-    let local_session = newest_local_session(&prev_sessions);
+    let prev_started = pred.get("started_epoch").and_then(Value::as_f64);
+    let local_session = newest_local_session(&prev_sessions, prev_started);
     let parsed = local_session.as_deref().and_then(|s| parse_session(s).ok());
     let (messages, files) = parsed.clone().unwrap_or_default();
     if transcript_text.is_empty()
@@ -1149,12 +1416,14 @@ fn write_indirect(
         }
     }
     let transcript_path = out_dir.join("transcript.md");
-    let _ = std::fs::write(&transcript_path, transcript_text.as_bytes());
+    if let Err(e) = std::fs::write(&transcript_path, transcript_text.as_bytes()) {
+        record_error(a, "handoff-transcript-write", &e.to_string());
+    }
     let _ = std::fs::set_permissions(&transcript_path, std::fs::Permissions::from_mode(0o600));
 
     // Repo snapshot for cross-machine continuation.
     let mut repo_notes = Vec::new();
-    if !same_machine {
+    if !same_machine || !prev_workdir_ok {
         repo_notes = materialize_repos(a, pred, out_dir);
     }
 
@@ -1252,7 +1521,9 @@ fn write_indirect(
         md.push(body);
     }
     let handoff_md = out_dir.join("HANDOFF.md");
-    let _ = std::fs::write(&handoff_md, format!("{}\n", md.join("\n").trim_end()));
+    if let Err(e) = std::fs::write(&handoff_md, format!("{}\n", md.join("\n").trim_end())) {
+        record_error(a, "handoff-md-write", &e.to_string());
+    }
     append_pointer(a, &handoff_md);
     let _ = env;
 
@@ -1274,6 +1545,66 @@ fn write_indirect(
             println!("old-session {s}");
         }
     }
+    if matches!(a.cli.as_str(), "codex" | "opencode") {
+        println!("reject-resume {}", a.cli);
+    }
+}
+
+fn write_direct_note(
+    a: &Args,
+    pred: &Map<String, Value>,
+    out_dir: &Path,
+    prev_workdir: &str,
+    prev_workdir_ok: bool,
+    same_dir: bool,
+    repo_notes: &[String],
+) {
+    let _ = make_dirs(out_dir);
+    let prev_machine = opt_string(&Some(pred.clone()), "machine");
+    let same_machine = prev_machine == a.machine;
+    let mut md: Vec<String> = vec![
+        "# Direct session handoff".into(),
+        String::new(),
+        format!(
+            "This task started from the native session of the previous run ({}, {}, CLI `{}`, machine `{}`, task `{}`). The conversation itself was imported, but its workdir and files are not automatically in this task's directory.",
+            val_string(&Some(pred.clone()), "agent_name"),
+            val_string(&Some(pred.clone()), "agent_id"),
+            val_string(&Some(pred.clone()), "cli"),
+            prev_machine,
+            val_string(&Some(pred.clone()), "task_id"),
+        ),
+        String::new(),
+        "## Workdir".into(),
+        String::new(),
+    ];
+    if same_dir {
+        md.push(format!("Same workdir as now: `{prev_workdir}`."));
+    } else if same_machine && prev_workdir_ok {
+        md.push(format!(
+            "Previous workdir is mounted **read-only** at `{prev_workdir}`."
+        ));
+    } else if prev_workdir_ok {
+        md.push(format!(
+            "Previous workdir `{prev_workdir}` was on machine `{prev_machine}`; a copy of its repositories is under `{}`.",
+            out_dir.join("predecessor").to_string_lossy()
+        ));
+    } else {
+        md.push(format!(
+            "Previous workdir `{prev_workdir}` (machine `{prev_machine}`) no longer exists; see the repository snapshot below `{}`.",
+            out_dir.join("predecessor").to_string_lossy()
+        ));
+    }
+    if !repo_notes.is_empty() {
+        md.push(String::new());
+        for n in repo_notes {
+            md.push(format!("- {n}"));
+        }
+    }
+    let handoff_md = out_dir.join("HANDOFF.md");
+    if let Err(e) = std::fs::write(&handoff_md, format!("{}\n", md.join("\n").trim_end())) {
+        record_error(a, "direct-note-write", &e.to_string());
+    }
+    append_pointer(a, &handoff_md);
 }
 
 fn run_start(a: &Args) {
@@ -1286,6 +1617,7 @@ fn run_start(a: &Args) {
     {
         return;
     }
+    cleanup_temps(a);
     let Some(issue) = issue_of(&a.task_root, &a.workdir) else {
         return;
     };
@@ -1298,17 +1630,44 @@ fn run_start(a: &Args) {
     let now = clock::now();
     let mut record = base_record(a, &env, now);
     record.insert("started_epoch".into(), json!(now));
-    let _ = write_json(&record_path(a, &issue), &Value::Object(record));
+    if let Err(e) = write_json(&record_path(a, &issue), &Value::Object(record)) {
+        record_error(a, "record-start-write", &e);
+    }
     let Some(pred) = pred else {
         return;
     };
     let same_machine = opt_string(&Some(pred.clone()), "machine") == a.machine;
     let same_agent = pred.get("agent_id").and_then(Value::as_str) == Some(a.agent.as_str());
     let same_cli = pred.get("cli").and_then(Value::as_str) == Some(a.cli.as_str());
+    let prev_sessions: Vec<String> = pred
+        .get("sessions")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let prev_started = pred.get("started_epoch").and_then(Value::as_f64);
     if same_machine && same_agent && same_cli {
-        return; // native resume or the same-CLI cold-resume guard handles it
+        // Keep the native resume / cold-resume path only if the session still exists here.
+        let mut hints = prev_sessions.clone();
+        hints.extend(a.sessions.iter().cloned());
+        hints.extend(a.session_dirs.iter().cloned());
+        if newest_local_session(&hints, prev_started).is_some() {
+            return;
+        }
+        record_error(
+            a,
+            "same-agent-session-missing",
+            "native session is missing; using handoff instead",
+        );
     }
     let out_dir = Path::new(&a.task_root).join("handoff");
+    let prev_workdir = opt_string(&Some(pred.clone()), "workdir");
+    let prev_workdir_ok = !prev_workdir.is_empty() && Path::new(&prev_workdir).is_dir();
+    let same_dir =
+        prev_workdir_ok && realpath(Path::new(&prev_workdir)) == realpath(Path::new(&a.workdir));
 
     if a.mode == "auto" {
         let bundle_rel = pred.get("bundle").and_then(Value::as_str);
@@ -1327,29 +1686,45 @@ fn run_start(a: &Args) {
             && !a.home.is_empty()
         {
             let bundle = Path::new(&a.dir).join(bundle_rel);
-            let imported = omni::import_bundle(&bundle, &BTreeMap::new(), Path::new(&a.workdir));
-            if let Ok(imported) = imported
-                && let Ok(created) =
-                    omni::materialize(&imported, &a.cli, Path::new(&a.home), Path::new(&a.workdir))
-            {
-                let value = if matches!(a.cli.as_str(), "pi" | "omp") {
-                    created
-                } else {
-                    created
-                        .split_once(':')
-                        .map(|(_, id)| id.to_string())
-                        .unwrap_or(created)
+            let imported =
+                match omni::import_bundle(&bundle, &BTreeMap::new(), Path::new(&a.workdir)) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        record_error(a, "omni-import", &e);
+                        write_indirect(a, &pred, &env, &out_dir);
+                        return;
+                    }
                 };
-                let prev_workdir = opt_string(&Some(pred.clone()), "workdir");
-                if same_machine
-                    && !prev_workdir.is_empty()
-                    && Path::new(&prev_workdir).is_dir()
-                    && realpath(Path::new(&prev_workdir)) != realpath(Path::new(&a.workdir))
-                {
-                    println!("ro {prev_workdir}");
+            match omni::materialize(&imported, &a.cli, Path::new(&a.home), Path::new(&a.workdir)) {
+                Err(e) => record_error(a, "omni-materialize", &e),
+                Ok(created) => {
+                    let value = if matches!(a.cli.as_str(), "pi" | "omp") {
+                        created
+                    } else {
+                        created
+                            .split_once(':')
+                            .map(|(_, id)| id.to_string())
+                            .unwrap_or(created)
+                    };
+                    let mut repo_notes = Vec::new();
+                    if !same_machine || !prev_workdir_ok {
+                        repo_notes = materialize_repos(a, &pred, &out_dir);
+                    }
+                    write_direct_note(
+                        a,
+                        &pred,
+                        &out_dir,
+                        &prev_workdir,
+                        prev_workdir_ok,
+                        same_dir,
+                        &repo_notes,
+                    );
+                    if same_machine && prev_workdir_ok && !same_dir {
+                        println!("ro {prev_workdir}");
+                    }
+                    println!("resume {} {value}", a.cli);
+                    return;
                 }
-                println!("resume {} {value}", a.cli);
-                return;
             }
         }
     }
@@ -1394,11 +1769,40 @@ fn rewrite_rpc(cli: &str, resume: &str, line: &str) -> Option<String> {
     Some(v.to_string())
 }
 
-/// `fleet-agent cli-proxy --cli <cli> [--resume <id>] -- <real-cli> [args...]`.
-/// Rewrites the first turn of Codex/OpenCode JSON-RPC to resume the materialised native session.
+/// JSON-RPC error for a stale resume in indirect mode: Codex treats a protocol error from
+/// `thread/resume` as recoverable and falls back to `thread/start`; OpenCode treats an error from
+/// `session/load` as a rejected resume and starts a fresh session. Field names follow the
+/// installed Multica daemon: Codex `thread/resume` params.threadId, OpenCode `session/load` params.sessionId.
+fn reject_rpc(cli: &str, line: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    let method = v.get("method").and_then(Value::as_str).unwrap_or("");
+    let target = match cli {
+        "codex" => "thread/resume",
+        "opencode" => "session/load",
+        _ => return None,
+    };
+    if method != target {
+        return None;
+    }
+    let id = v.get("id").cloned().unwrap_or(Value::Null);
+    let code = if cli == "codex" { -32000 } else { -32002 };
+    Some(
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {"code": code, "message": "no session found on this machine"},
+        })
+        .to_string(),
+    )
+}
+
+/// `fleet-agent cli-proxy --cli <cli> [--resume <id> | --reject-resume] -- <real-cli> [args...]`.
+/// Direct mode rewrites the initial Codex/OpenCode resume request to the materialised session;
+/// indirect mode answers a stale resume/load with a JSON-RPC error so the daemon starts fresh.
 pub fn main_proxy(args: Vec<String>) -> ! {
     let mut cli = String::new();
     let mut resume = String::new();
+    let mut reject_resume = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -1409,6 +1813,10 @@ pub fn main_proxy(args: Vec<String>) -> ! {
             "--resume" if i + 1 < args.len() => {
                 resume = args[i + 1].clone();
                 i += 2;
+            }
+            "--reject-resume" => {
+                reject_resume = true;
+                i += 1;
             }
             "--" => {
                 i += 1;
@@ -1442,9 +1850,22 @@ pub fn main_proxy(args: Vec<String>) -> ! {
         }
     });
     let stdin = std::io::stdin();
+    let mut rewrote = false;
     for line in stdin.lock().lines().map_while(Result::ok) {
-        let rewritten = rewrite_rpc(&cli, &resume, &line).unwrap_or(line);
-        if writeln!(child_in, "{rewritten}").is_err() {
+        let out_line = if reject_resume {
+            reject_rpc(&cli, &line).unwrap_or(line)
+        } else if !rewrote {
+            match rewrite_rpc(&cli, &resume, &line) {
+                Some(rewritten) => {
+                    rewrote = true;
+                    rewritten
+                }
+                None => line,
+            }
+        } else {
+            line
+        };
+        if writeln!(child_in, "{out_line}").is_err() {
             break;
         }
         let _ = child_in.flush();
@@ -1569,6 +1990,28 @@ mod tests {
     }
 
     #[test]
+    fn reject_stale_resume_is_scoped_to_resume_method() {
+        let stale =
+            r#"{"jsonrpc":"2.0","id":7,"method":"thread/resume","params":{"threadId":"old"}}"#;
+        let reply = reject_rpc("codex", stale).expect("reject");
+        let v: Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(v["id"], 7);
+        assert_eq!(v["error"]["code"], -32000);
+        let fresh = r#"{"jsonrpc":"2.0","id":8,"method":"thread/start","params":{}}"#;
+        assert!(reject_rpc("codex", fresh).is_none());
+        let stale =
+            r#"{"jsonrpc":"2.0","id":9,"method":"session/load","params":{"sessionId":"old"}}"#;
+        assert!(reject_rpc("opencode", stale).is_some());
+        assert!(
+            reject_rpc(
+                "opencode",
+                r#"{"jsonrpc":"2.0","id":10,"method":"session/new"}"#
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
     fn rewrite_rpc_targets_resume() {
         let line = r#"{"jsonrpc":"2.0","id":1,"method":"thread/start","params":{}}"#;
         let out = rewrite_rpc("codex", "abc", line).unwrap();
@@ -1580,5 +2023,52 @@ mod tests {
         let v: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["method"], "session/load");
         assert_eq!(v["params"]["sessionId"], "ses_1");
+    }
+    #[test]
+    fn parses_session_dir_separately() {
+        let a = parse_args(&[
+            "--mode=auto".into(),
+            "--session=/tmp/s.jsonl".into(),
+            "--session-dir".into(),
+            "/tmp/dir".into(),
+        ]);
+        assert_eq!(a.sessions, ["/tmp/s.jsonl"]);
+        assert_eq!(a.session_dirs, ["/tmp/dir"]);
+    }
+
+    #[test]
+    fn strips_historical_tool_activity_from_digest() {
+        let text = "## Session\nhello\n## Historical Tool Activity\n### Tool result\nsecret output\n## Boundaries\nend";
+        let out = strip_tool_activity(text);
+        assert!(out.contains("hello"));
+        assert!(out.contains("## Boundaries"));
+        assert!(!out.contains("secret output"));
+    }
+
+    #[test]
+    fn snapshot_patch_includes_untracked_files() {
+        let t = tempfile::tempdir().unwrap();
+        let repo = t.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+        };
+        assert!(git(&["init", "-q"]).success());
+        assert!(git(&["config", "user.email", "t@t"]).success());
+        assert!(git(&["config", "user.name", "t"]).success());
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        assert!(git(&["add", "a.txt"]).success());
+        assert!(git(&["commit", "-q", "-m", "init"]).success());
+        std::fs::write(repo.join("untracked.txt"), "new file\n").unwrap();
+        let patch = repo_patch(&repo);
+        assert!(patch.contains("untracked.txt"), "{patch}");
+        assert!(patch.contains("new file"), "{patch}");
     }
 }

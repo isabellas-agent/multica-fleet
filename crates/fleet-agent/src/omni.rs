@@ -113,10 +113,13 @@ fn find_newest_jsonl(root: &Path) -> Option<PathBuf> {
 }
 
 /// Newest session reference of one CLI in its home: `(provider:id, source_path)`.
+/// With `since` (Unix seconds), only a session created or updated no earlier than that task
+/// start (with 5 s clock tolerance) is accepted, so an unrelated older session is never exported.
 pub fn newest_session(
     cli: &str,
     env: &BTreeMap<String, String>,
     cwd: &Path,
+    since: Option<f64>,
 ) -> Result<Option<(String, Option<String>)>, String> {
     let out = command(
         &[
@@ -126,27 +129,43 @@ pub fn newest_session(
             cli,
             "--all-projects",
             "--limit",
-            "10",
+            "50",
         ],
         env,
         cwd,
     )?;
     let v: Value = serde_json::from_str(&out).map_err(|e| format!("omni list JSON: {e}"))?;
-    let Some(first) = v
-        .get("sessions")
-        .and_then(Value::as_array)
-        .and_then(|a| a.first())
-    else {
-        return Ok(None);
-    };
-    let Some(session) = first.get("session").and_then(Value::as_str) else {
-        return Ok(None);
-    };
-    let source = first
-        .get("source_path")
-        .and_then(Value::as_str)
-        .map(String::from);
-    Ok(Some((session.to_string(), source)))
+    let sessions = v.get("sessions").and_then(Value::as_array);
+    for row in sessions.into_iter().flatten() {
+        let Some(session) = row.get("session").and_then(Value::as_str) else {
+            continue;
+        };
+        let source = row
+            .get("source_path")
+            .and_then(Value::as_str)
+            .map(String::from);
+        if let Some(since) = since {
+            let updated = row
+                .get("updated_at")
+                .or_else(|| row.get("created_at"))
+                .and_then(Value::as_str)
+                .and_then(crate::clock::parse_rfc3339)
+                .or_else(|| {
+                    source.as_deref().and_then(|p| {
+                        std::fs::metadata(p)
+                            .ok()
+                            .and_then(|m| m.modified().ok())
+                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map(|d| d.as_secs_f64())
+                    })
+                });
+            if updated.is_none_or(|t| t + 5.0 < since) {
+                continue;
+            }
+        }
+        return Ok(Some((session.to_string(), source)));
+    }
+    Ok(None)
 }
 
 /// Export one session into a redacted portable bundle file. Never overwrites an existing file.
@@ -214,7 +233,14 @@ pub fn materialize(
 ) -> Result<String, String> {
     let env = home_env(target_cli, target_home);
     let out = command(
-        &["resume", imported, "--in", target_cli, "--materialize-only"],
+        &[
+            "resume",
+            imported,
+            "--in",
+            target_cli,
+            "--materialize-only",
+            "--allow-workspace-mismatch",
+        ],
         &env,
         cwd,
     )?;
@@ -341,7 +367,7 @@ case "$1" in
   *) cmd="$1"; shift;;
 esac
 case "$cmd" in
-  list) echo '{"sessions":[{"session":"claude:s1","source_path":"/x/s1.jsonl"}]}';;
+  list) echo '{"sessions":[{"session":"claude:s1","source_path":"/x/s1.jsonl","updated_at":"2026-12-18T00:00:00Z"}]}';;
   export) out=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done; echo bundle > "$out";;
   markdown) out=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done; echo '# transcript' > "$out";;
   import) echo '{"session":"imported:11111111-2222-3333-4444-555555555555"}';;
@@ -354,8 +380,18 @@ esac
         unsafe { std::env::set_var("OMNI_BIN", &bin) };
         let dir = t.path();
         let env = BTreeMap::new();
-        let newest = newest_session("claude", &env, dir).unwrap().unwrap();
+        let newest = newest_session("claude", &env, dir, None).unwrap().unwrap();
         assert_eq!(newest.0, "claude:s1");
+        assert!(
+            newest_session("claude", &env, dir, Some(1.0))
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            newest_session("claude", &env, dir, Some(2_000_000_000.0))
+                .unwrap()
+                .is_none()
+        );
         let bundle = dir.join("b.json");
         export("claude:s1", &env, dir, &bundle).unwrap();
         assert!(bundle.is_file());

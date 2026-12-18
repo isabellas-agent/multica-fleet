@@ -147,35 +147,44 @@ the new run would start cold: other workdir, own per-agent home. `agent-sandbox`
   temp+rename in the same directory. Records older than `FLEET_RETENTION_HANDOFF` or beyond
   `FLEET_HANDOFF_MAX_RUNS` per issue are pruned, together with their artifacts.
 - **Task end** (`--mode=push`): `agent-sandbox` runs bwrap as a child, forwards signals and then
-  calls `fleet-agent handoff --mode=push` best-effort. It exports the newest session through the
-  pinned `omni` binary to a redacted `.omnisession` bundle and `transcript.md`, estimates tokens
-  from the transcript, and snapshots each repository under `repos/...` (branch/head/dirty, a
-  binary patch for uncommitted changes, and a git bundle only for commits not on a remote).
-  Errors never fail the task.
+  calls `fleet-agent handoff --mode=push` best-effort (with `AGENT_SANDBOX_HANDOFF_TIMEOUT` /
+  `AGENT_SANDBOX_HANDOFF_PUSH_TIMEOUT`, defaults 60 s / 300 s). It exports the current task's
+  session (started after the recorded `started_epoch`) through the pinned `omni` binary to a
+  redacted `.omnisession` bundle and `transcript.md`, estimates tokens from the transcript, and
+  snapshots each repository under `repos/...` (branch/head/remote/dirty, a binary patch including
+  untracked files for changes, and a git bundle only for commits not on a remote). Stale temp
+  files are cleaned on later runs and swallowed errors go to `<handoff>/errors.jsonl`. Errors never
+  fail the task.
 - **Task start**: same machine + same agent + same CLI keeps native resume (the cold-resume guard
   handles it). Otherwise:
-  - **Direct** (`AGENT_SANDBOX_HANDOFF=auto` default, estimated context ≤ `T =
-    min(HANDOFF_DIRECT_MAX_TOKENS, 40% of target context)`, bundle present): `omni import` +
-    `omni resume <imported> --in <cli> --materialize-only` writes and verifies a native target
-    session in the target agent's home; `agent-sandbox` replaces `--resume` (Claude) or
-    `--session` (Pi/OMP) or wraps Codex/OpenCode in `fleet-agent cli-proxy` (stdio JSON-RPC/ACP
-    rewrite `thread/start`→`thread/resume`, `session/new`→`session/load`). Any failure falls back.
+  - **Direct** (`AGENT_SANDBOX_HANDOFF=auto` default, estimated context ≤
+    `HANDOFF_DIRECT_MAX_TOKENS` — agent field, then `FLEET_HANDOFF_DIRECT_MAX_TOKENS`, else
+    150000 — bundle present): `omni import` + `omni resume <imported> --in <cli>
+    --materialize-only --allow-workspace-mismatch` writes and verifies a native target session
+    in the target agent's home; `agent-sandbox` replaces `--resume` (Claude) or `--session`
+    (Pi/OMP) or wraps Codex/OpenCode in `fleet-agent cli-proxy` (stdio JSON-RPC/ACP rewrite
+    `thread/start`→`thread/resume`, `session/new`→`session/load`). It also materialises the
+    predecessor repo snapshot and writes a direct note when the old workdir is not available, so
+    old→new path mappings are visible. Any failure falls back.
   - **Indirect** (or `AGENT_SANDBOX_HANDOFF=indirect`): writes
-    `<task root>/handoff/HANDOFF.md` (digest ≤ ~80k chars, no tool output, secrets redacted),
-    `<task root>/handoff/transcript.md` (full redacted OmniSession Markdown), copies materialised
-    predecessor repos to `handoff/predecessor/` for cross-machine runs, appends the pointer to
-    the per-task `CLAUDE.md` / `AGENTS.md`, and prints `fresh`/`old-session` hints so stale resume
-    arguments are dropped. `fleet-agent history search|show` (rootfs wrapper `fleet-history`) gives
+    `<task root>/handoff/HANDOFF.md` (digest ≤ ~80k chars, no historical tool activity, secrets
+    redacted), `<task root>/handoff/transcript.md` (full redacted OmniSession Markdown), copies
+    materialised predecessor repos to `handoff/predecessor/` when the old workdir is on another
+    machine or gone, appends the pointer to the per-task `CLAUDE.md` / `AGENTS.md`, and prints
+    `fresh`/`old-session` hints so stale resume arguments are dropped. Same-agent Codex/OpenCode
+    runs use `reject-resume` through `cli-proxy` so a stale thread/session is rejected and the
+    daemon starts fresh. `fleet-agent history search|show` (rootfs wrapper `fleet-history`) gives
     any CLI bounded lookups into the transcript.
 - **Threshold**: the dedicated per-agent field on the Agents page (`handoffDirectMaxTokens` in the
   agent's `agents.map` entry, rendered as its own numeric input) is exported by
   `fleet-agent env-profile` as `HANDOFF_DIRECT_MAX_TOKENS`; the installation default is
   `FLEET_HANDOFF_DIRECT_MAX_TOKENS`. It is not a generic env-profile variable.
 - **Fallback trigger**: a portal background loop (`crates/portal/src/trigger.rs`,
-  `FLEET_PORTAL_FALLBACK_CHECK`, default 60 s) checks Claude/OpenCode Go limits with the existing
-  `plan-limits` checker; when an agent's subscription is at its limit, its open issues are
-  reassigned through the Multica API to the first available agent in the entry's `fallbackAgents`
-  chain, which then runs the normal handoff above. Codex limit polling remains an open point.
+  `FLEET_PORTAL_FALLBACK_CHECK`, default 60 s) checks Claude/OpenCode Go limits with the
+  `plan-limits` checker with the paid Claude Messages API probe forced off; when an agent's
+  subscription is at its limit, its open issues (all pages) are reassigned through the Multica API
+  to the first available agent in the entry's `fallbackAgents` chain, which then runs the normal
+  handoff above. Codex limit polling remains an open point.
 - `AGENT_SANDBOX_HANDOFF=off` disables records/handoff. Task results never fail on handoff errors;
   issue comments remain the authoritative history. Tool results, approvals, reasoning and MCP
   runtime state are not carried by OmniSession.

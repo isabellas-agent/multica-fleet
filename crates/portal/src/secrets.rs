@@ -71,6 +71,7 @@ pub fn reserved_var(k: &str) -> bool {
         "ENV_PROFILE_NEXT_",
         "AGENT_SANDBOX_",
         "COLD_RESUME_",
+        "HANDOFF_",
         "WEBUI_AUTH",
     ]
     .iter()

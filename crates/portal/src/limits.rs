@@ -96,6 +96,12 @@ fn checker() -> &'static Checker {
     C.get_or_init(Checker::new)
 }
 
+/// Separate cache for the background fallback trigger, with the paid Messages API probe disabled.
+fn trigger_checker() -> &'static Checker {
+    static C: OnceLock<Checker> = OnceLock::new();
+    C.get_or_init(Checker::new)
+}
+
 pub fn endpoints(cfg: &api::Config) -> Endpoints {
     Endpoints {
         claude_usage_url: cfg.portal_claude_limits_url.clone(),
@@ -115,13 +121,36 @@ pub async fn of_subscription(
     refresh: bool,
 ) -> Vec<(&'static str, LimitGroup)> {
     let ep = endpoints(cfg);
+    of_subscription_with(http, &ep, sub, refresh, checker()).await
+}
+
+/// Background-trigger variant: identical limits check with the Claude Messages API probe forced
+/// off, so the periodic loop never spends tokens when nobody is viewing the Usage page.
+pub async fn of_subscription_no_probe(
+    http: &reqwest::Client,
+    cfg: &api::Config,
+    sub: &Subscription,
+    refresh: bool,
+) -> Vec<(&'static str, LimitGroup)> {
+    let mut ep = endpoints(cfg);
+    ep.claude_probe_url = "off".into();
+    of_subscription_with(http, &ep, sub, refresh, trigger_checker()).await
+}
+
+async fn of_subscription_with(
+    http: &reqwest::Client,
+    ep: &Endpoints,
+    sub: &Subscription,
+    refresh: bool,
+    checker: &Checker,
+) -> Vec<(&'static str, LimitGroup)> {
     let max_age = if refresh { MIN_REFRESH } else { TTL };
     let mut out = vec![];
     for (kind, cred) in credentials(sub, plan_limits::now_secs()) {
         if !ep.enabled(kind) {
             continue;
         }
-        let checked = checker().check(http, &ep, kind, &cred, max_age).await;
+        let checked = checker.check(http, ep, kind, &cred, max_age).await;
         // a long-lived `claude setup-token` token has no profile scope and a Zen key is not a Go
         // login: a property of the credential, not an error to show (the usage page notes it) —
         // with the Messages API fallback on, the setup-token still gets its windows from there

@@ -50,7 +50,28 @@ fn state_dir(env: &EnvMap) -> PathBuf {
     PathBuf::from(base).join("multica-cold-resume")
 }
 
+/// Per-agent home used by `agent-sandbox`: `/data/agent-homes/<MULTICA_AGENT_ID>` unless
+/// `AGENT_SANDBOX_HOMES` overrides it.
+fn agent_home(env: &EnvMap) -> Option<PathBuf> {
+    let id = task_env_value(env, "MULTICA_AGENT_ID");
+    if !ID_RE.is_match(&id) {
+        return None;
+    }
+    let homes = env
+        .get("AGENT_SANDBOX_HOMES")
+        .filter(|s| !s.is_empty())
+        .cloned()
+        .unwrap_or_else(|| "/data/agent-homes".into());
+    Some(PathBuf::from(homes).join(id))
+}
+
+/// Claude sessions live in the per-agent home (`/data/agent-homes/<id>/.claude`), while the
+/// guard wrapper runs before `agent-sandbox` with the runner's `CLAUDE_CONFIG_DIR=/home/agent/.claude`.
+/// Resolve the same directory the sandbox will bind, falling back to the env for probes/tests.
 fn claude_dir(env: &EnvMap) -> PathBuf {
+    if let Some(home) = agent_home(env) {
+        return home.join(".claude");
+    }
     if let Some(dir) = env.get("CLAUDE_CONFIG_DIR").filter(|s| !s.is_empty()) {
         PathBuf::from(dir)
     } else {
@@ -168,26 +189,35 @@ fn realpath(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn task_id(env: &EnvMap) -> String {
-    let mut tid = env.get("MULTICA_TASK_ID").cloned().unwrap_or_default();
+/// Value from the environment or the active warm-pool task env overlay file.
+fn task_env_value(env: &EnvMap, key: &str) -> String {
+    let mut value = env.get(key).cloned().unwrap_or_default();
     let path = env
         .get("MULTICA_TASK_ENV_FILE")
         .cloned()
         .unwrap_or_default();
-    if tid.is_empty()
+    if value.is_empty()
         && !path.is_empty()
         && let Ok(text) = std::fs::read_to_string(&path)
         && let Ok(data) = serde_json::from_str::<Value>(&text)
         && let Some(obj) = data.as_object()
         && obj.get("active").is_some_and(is_truthy)
-        && let Some(env_obj) = obj.get("env").and_then(Value::as_object)
+        && let Some(v) = obj
+            .get("env")
+            .and_then(Value::as_object)
+            .and_then(|e| e.get(key))
     {
-        tid = match env_obj.get("MULTICA_TASK_ID") {
-            Some(Value::String(s)) => s.clone(),
-            Some(Value::Null) | None => String::new(),
-            Some(other) => py_str(other),
+        value = match v {
+            Value::String(s) => s.clone(),
+            Value::Null => String::new(),
+            other => py_str(other),
         };
     }
+    value
+}
+
+fn task_id(env: &EnvMap) -> String {
+    let tid = task_env_value(env, "MULTICA_TASK_ID");
     if ID_RE.is_match(&tid) {
         tid
     } else {
@@ -887,6 +917,21 @@ mod tests {
             last,
             &e
         ));
+    }
+
+    #[test]
+    fn resolves_per_agent_claude_home() {
+        let e = env(&[
+            ("MULTICA_AGENT_ID", "agent-1"),
+            ("AGENT_SANDBOX_HOMES", "/data/agent-homes"),
+            ("CLAUDE_CONFIG_DIR", "/home/agent/.claude"),
+        ]);
+        assert_eq!(
+            claude_dir(&e),
+            PathBuf::from("/data/agent-homes/agent-1/.claude")
+        );
+        let probe = env(&[("CLAUDE_CONFIG_DIR", "/tmp/probe/.claude")]);
+        assert_eq!(claude_dir(&probe), PathBuf::from("/tmp/probe/.claude"));
     }
 
     #[test]
