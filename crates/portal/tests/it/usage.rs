@@ -1,5 +1,5 @@
-//! Usage page: numbers come from the machine's `fleet-agent` (`GET /v1/usage`), which runs the
-//! collectors ported from the multica-agent-runtime web UI.
+//! Usage page: plan limits of the machine's own CLI logins come from its `fleet-agent`
+//! (`GET /v1/usage`); only the used percent of the limit windows and their resets are shown.
 
 use std::time::Duration;
 
@@ -74,39 +74,20 @@ async fn kube() -> MockServer {
 
 fn payload() -> serde_json::Value {
     json!({
-        "claude": {
-            "login": {"logged_in": true, "method": "subscription login", "subscription": "max"},
-            "sources": ["/home/agent/.claude"],
-            "block": {"start": 1797256800.0, "end": 1797274800.0,
-                      "input": 10, "output": 125, "cache_write": 100, "cache_read": 1000,
-                      "messages": 2, "total": 1350, "sessions": 1},
-            "windows": {
-                "today": {"input": 10, "output": 125, "cache_write": 100, "cache_read": 1000,
-                          "messages": 3, "total": 1350, "sessions": 1},
-                "7d": {"input": 10, "output": 125, "cache_write": 100, "cache_read": 1000,
-                       "messages": 3, "total": 1350, "sessions": 1},
-                "30d": {"input": 10, "output": 125, "cache_write": 100, "cache_read": 1000,
-                        "messages": 3, "total": 1350, "sessions": 1}
-            },
-            "daily": [{"day": 1797206400.0, "input": 10, "output": 125,
-                       "cache_write": 100, "cache_read": 1000,
-                       "messages": 3, "total": 1350, "sessions": 1}],
-            "models_7d": [{"model": "claude-opus-5-5", "input": 10, "output": 125,
-                           "cache_write": 100, "cache_read": 1000,
-                           "messages": 3, "total": 1350, "sessions": 1}]
-        },
         "claude_limits": [{
             "id": "abc", "sources": ["claude"], "subscription": "max",
             "checked_at": 1797268700.0, "stale": false,
             "windows": [
                 {"id": "five_hour", "label": "5 hours", "percent": 42.5, "status": "ok",
-                 "resets_at": 1797274800.0}
+                 "resets_at": 1797274800.0},
+                {"id": "seven_day_sonnet", "label": "Week · Sonnet", "percent": 4, "status": "ok"}
             ]
         }],
         "opencode_go": [{
             "id": "def", "sources": ["opencode"], "key_hint": "…abcd",
             "checked_at": 1797268600.0, "stale": false,
-            "windows": [{"id": "rolling", "label": "5 hours", "percent": 10, "status": "ok"}]
+            "windows": [{"id": "rolling", "label": "5 hours", "percent": 10, "status": "ok"},
+                        {"id": "monthly", "label": "Month", "percent": 61, "status": "ok"}]
         }]
     })
 }
@@ -145,24 +126,24 @@ async fn usage_page_renders_machine_collectors() {
     assert!(body.contains(r#"hx-get="/usage/data""#) && body.contains("spinner"));
     let (st, body) = get_page(app(&k.uri(), Some(&fleet.uri())), "/usage/data").await;
     assert_eq!(st, StatusCode::OK, "{body}");
-    // Claude Code section: login, plan limits, tiles, models, daily bars
+    // Claude Code section: the used percent of the plan windows, nothing about tokens
     assert!(body.contains("Claude Code"), "{body}");
-    assert!(
-        body.contains("logged in · subscription login · max plan"),
-        "{body}"
-    );
+    assert!(body.contains("claude · max plan"), "{body}");
     assert!(body.contains("5 hours") && body.contains("43%"), "{body}");
-    assert!(body.contains("Current 5-hour block"), "{body}");
-    assert!(body.contains("1.4k"), "{body}");
-    assert!(body.contains("claude-opus-5-5 1.4k"), "{body}");
-    assert!(
-        body.contains("<progress class=\"meter\" value=\"1350\" max=\"1350\">"),
-        "{body}"
-    );
+    assert!(!body.contains("Week · Sonnet"), "{body}");
+    for gone in [
+        "Current 5-hour block",
+        "Tokens per day",
+        "Transcripts",
+        "logged in",
+    ] {
+        assert!(!body.contains(gone), "{gone}: {body}");
+    }
     // OpenCode Go section
     assert!(body.contains("OpenCode Go"), "{body}");
     assert!(body.contains("key …abcd"), "{body}");
     assert!(body.contains("10%"), "{body}");
+    assert!(body.contains("Month") && body.contains("61%"), "{body}");
     // the paused machine is listed without calling it
     assert!(body.contains("Machine is paused"), "{body}");
     // no inline styles (the CSP forbids them)

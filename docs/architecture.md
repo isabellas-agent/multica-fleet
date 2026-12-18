@@ -21,9 +21,10 @@ rejected (per-task pods, a daemon "worker mode") are listed in the open points i
 |---|---|---|
 | **portal** (`crates/portal`) | Deployment in `fleet-system` | OIDC login, links a user to their Multica key, all UI (machines, profiles read-only, agent profiles, agents with activity, usage, audit, admin, terminal). Writes `Account`/`Machine` CRs and Secrets; never pods or profiles. |
 | **controller** (`crates/controller`) | Deployment in `fleet-system` | Reconciles `Account` (namespace, ServiceAccount, NetworkPolicies, quota, key Secret copy, kept-volume expiry) and `Machine` (PVCs, Service, egress policy, StatefulSet, token Secret, status, drain/update, deletion). Validates `MachineProfile`. |
-| **fleet-agent** (`crates/fleet-agent`) | inside every machine pod | Token-authenticated HTTP server: daemon `/health` proxy (`/v1/status`), drain, disk usage, CPU/memory/process/network history (`/v1/stats`), usage collectors (`/v1/usage`), subscription login files (`/v1/login-file(s)`), PTY terminal over WebSocket, file upload. |
+| **fleet-agent** (`crates/fleet-agent`) | inside every machine pod | Token-authenticated HTTP server: daemon `/health` proxy (`/v1/status`), drain, disk usage, CPU/memory/process/network history (`/v1/stats`), plan limits of the machine's CLI logins (`/v1/usage`), running agent CLIs (`/v1/tasks`), workspace data scan/delete (`/v1/workspaces`), subscription login files (`/v1/login-file(s)`), PTY terminal over WebSocket, file upload; syncs the mounted profiles into the runner home. |
 | **api** (`crates/api`) | library | CRD types, shared config (`FLEET_*`), pure helpers (agent tokens, URLs, quantities), CRD generation (`crdgen`). |
 | **multica-client** (`crates/multica-client`) | library | The handful of Multica REST calls the controller and portal make with a user's key. |
+| **plan-limits** (`crates/plan-limits`) | library | Claude and OpenCode Go plan-limit windows (usage endpoints, Messages API fallback, per-credential cache), shared by the portal and fleet-agent. |
 
 Everything is Rust. The portal is server-rendered (askama + htmx), no SPA and no inline
 JavaScript — the CSP is `default-src 'self'`.

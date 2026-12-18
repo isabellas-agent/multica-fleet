@@ -6,6 +6,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+plan-limits.workspace = true
 base64 = "0.22"
 k8s-openapi.workspace = true
 multica-client.workspace = true

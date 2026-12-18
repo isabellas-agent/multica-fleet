@@ -6,9 +6,8 @@
 <div class="page-header">
   <div>
     <h1>Usage</h1>
-    <p>How much of your plans is used: each <a href="/subscriptions">subscription</a> once, then each machine's own
-      CLI logins and token usage, collected on the machines from the CLIs' own logs and usage endpoints.
-      Plan limits are cached for 5 minutes.</p>
+    <p>How much of your plans' limits is used and when they reset: each <a href="/subscriptions">subscription</a>
+      once, then the CLI logins of your machines that are not a subscription. Plan limits are cached for 5 minutes.</p>
   </div>
   <div class="actions">
     <button type="button" class="secondary" hx-get="/usage/data?refresh=1" hx-target=".usage-data" hx-swap="innerHTML" hx-request='{"timeout": 60000}' hx-disabled-elt="this" title="Ask the providers again (at most every 30 seconds)">Refresh</button>

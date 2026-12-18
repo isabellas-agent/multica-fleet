@@ -1,24 +1,19 @@
-//! Usage statistics (`/usage`): how much of the Claude Code and OpenCode Go plans is used.
-//!
-//! The collectors are ported from `niki-on-github/multica-agent-runtime`'s web UI (MIT): the
-//! machine image carries `agents_info.py` (Claude Code usage from its session transcripts, Claude
-//! plan limits via Anthropic's OAuth usage endpoint, OpenCode Go windows via OpenCode's usage
-//! endpoint) and `usage_cli.py` prints them as JSON. `fleet-agent` runs that script
-//! (`GET /v1/usage`, cached) and this module fetches it for every machine of the account and
-//! renders it. No token is configured in the portal: the collectors read the CLIs' own logins on
-//! the machine, exactly as the web UI did.
+//! Usage (`/usage`): how much of each plan's limit windows is used and when they reset — Claude
+//! 5 hours and week, OpenCode Go 5 hours, week and month. Nothing else: token counts of the
+//! harnesses are not shown (HOME-51).
 //!
 //! Subscriptions (`crate::subscriptions`) come first: the plan limits of each configured
 //! subscription are shown once, asked by the portal itself with the subscription's credential
 //! (`crate::limits`), so they show without a running machine. Only when the portal cannot answer
-//! for a subscription, the first machine that reports it (`usage_cli.py` labels profile tokens
-//! `agent profile sub_<name>`) is used. The machine sections below show what is not a
-//! subscription: the machine's own CLI logins and the token usage from its transcripts.
+//! for a subscription, the first machine that reports it (`fleet-agent` labels profile tokens
+//! `agent profile sub_<name>`) is used. The machine sections below show only what is not a
+//! subscription: the CLI logins found on the machine (`fleet-agent` `GET /v1/usage`, which asks
+//! the providers with the same `plan-limits` crate). A machine without own logins is left out.
 //!
 //! The page itself renders at once; its content (`/usage/data`) is loaded with a spinner, since
 //! asking every machine can take seconds.
 //!
-//! Adding another provider is a collector in `agents_info.py` + `usage_cli.py` and a section here.
+//! Adding another provider is a collector in `plan-limits` + `fleet-agent` and a section here.
 
 use askama::Template;
 use axum::Router;
@@ -46,141 +41,7 @@ pub fn routes() -> Router<AppState> {
 
 // ------------------------------------------------------------------ wire shapes
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-pub struct Login {
-    #[serde(default)]
-    pub logged_in: bool,
-    #[serde(default)]
-    pub method: String,
-    #[serde(default)]
-    pub subscription: Option<String>,
-    #[serde(default)]
-    pub hint: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-pub struct Totals {
-    #[serde(default)]
-    pub input: u64,
-    #[serde(default)]
-    pub output: u64,
-    #[serde(default)]
-    pub cache_write: u64,
-    #[serde(default)]
-    pub cache_read: u64,
-    #[serde(default)]
-    pub messages: u64,
-    #[serde(default)]
-    pub total: u64,
-    #[serde(default)]
-    pub sessions: u64,
-}
-
-impl Totals {
-    pub fn breakdown(&self) -> String {
-        format!(
-            "in {} · out {} · cache write {} · cache read {}",
-            tokens(self.input),
-            tokens(self.output),
-            tokens(self.cache_write),
-            tokens(self.cache_read)
-        )
-    }
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-pub struct Block {
-    #[serde(default)]
-    pub start: f64,
-    #[serde(default)]
-    pub end: f64,
-    #[serde(flatten)]
-    pub totals: Totals,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-pub struct Windows {
-    #[serde(default)]
-    pub today: Totals,
-    #[serde(rename = "7d", default)]
-    pub seven_days: Totals,
-    #[serde(rename = "30d", default)]
-    pub thirty_days: Totals,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-pub struct Daily {
-    #[serde(default)]
-    pub day: f64,
-    #[serde(flatten)]
-    pub totals: Totals,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-pub struct ModelUsage {
-    #[serde(default)]
-    pub model: String,
-    #[serde(flatten)]
-    pub totals: Totals,
-}
-
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-pub struct Claude {
-    #[serde(default)]
-    pub error: Option<String>,
-    #[serde(default)]
-    pub login: Login,
-    #[serde(default)]
-    pub sources: Vec<String>,
-    #[serde(default)]
-    pub block: Option<Block>,
-    #[serde(default)]
-    pub windows: Windows,
-    #[serde(default)]
-    pub daily: Vec<Daily>,
-    #[serde(default)]
-    pub models_7d: Vec<ModelUsage>,
-    #[serde(default)]
-    pub last_activity: Option<f64>,
-}
-
-/// One limit window of a Claude login or an OpenCode Go key (`percent` 0–100).
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-pub struct Window {
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub label: String,
-    #[serde(default)]
-    pub percent: f64,
-    #[serde(default)]
-    pub status: String,
-    #[serde(default)]
-    pub resets_at: Option<f64>,
-}
-
-/// Limit windows of one Claude login (`claude_limits`) or one OpenCode Go key (`opencode_go`).
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-pub struct LimitGroup {
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub sources: Vec<String>,
-    #[serde(default)]
-    pub subscription: Option<String>,
-    #[serde(default)]
-    pub key_hint: String,
-    #[serde(default)]
-    pub checked_at: Option<f64>,
-    #[serde(default)]
-    pub error: Option<String>,
-    #[serde(default)]
-    pub stale: bool,
-    #[serde(default)]
-    pub windows: Vec<Window>,
-    #[serde(default)]
-    pub windows_checked_at: Option<f64>,
-}
+pub use plan_limits::{LimitGroup, Window};
 
 /// A collector that may have failed as a whole (`{"error": "..."}`) instead of returning a list.
 pub fn parse_list<T: serde::de::DeserializeOwned>(v: Option<&Value>) -> (Vec<T>, Option<String>) {
@@ -204,28 +65,6 @@ pub fn parse_list<T: serde::de::DeserializeOwned>(v: Option<&Value>) -> (Vec<T>,
 }
 
 // ------------------------------------------------------------------ formatting
-
-/// `12`, `1.2k`, `3.45M`, `1.20B` (like the web UI).
-pub fn tokens(n: u64) -> String {
-    let v = n as f64;
-    if v >= 1e9 {
-        format!("{:.2}B", v / 1e9)
-    } else if v >= 1e6 {
-        if v >= 1e7 {
-            format!("{:.1}M", v / 1e6)
-        } else {
-            format!("{:.2}M", v / 1e6)
-        }
-    } else if v >= 1e3 {
-        if v >= 1e4 {
-            format!("{:.0}k", v / 1e3)
-        } else {
-            format!("{:.1}k", v / 1e3)
-        }
-    } else {
-        format!("{n}")
-    }
-}
 
 /// `2d 4h`, `3h 20m`, `45m`, `30s`.
 pub fn duration(seconds: f64) -> String {
@@ -256,14 +95,6 @@ pub fn fmt_time(epoch: f64) -> String {
     }
 }
 
-/// `12-14` (UTC).
-pub fn day_label(epoch: f64) -> String {
-    match OffsetDateTime::from_unix_timestamp(epoch.round() as i64) {
-        Ok(d) => format!("{:02}-{:02}", d.month() as u8, d.day()),
-        Err(_) => String::new(),
-    }
-}
-
 // ------------------------------------------------------------------ views
 
 pub struct WindowView {
@@ -282,46 +113,47 @@ pub struct GroupView {
     pub windows: Vec<WindowView>,
 }
 
-pub struct TileView {
-    pub label: String,
-    pub value: String,
-    pub hint: String,
-    pub title: String,
-}
-
-pub struct DailyView {
-    pub label: String,
-    pub value: String,
-    pub hint: String,
-    pub total: u64,
-    pub max: u64,
-}
-
-pub struct ClaudeView {
-    pub logged_in: bool,
-    pub login_line: String,
-    pub sources: String,
-    pub limits: Vec<GroupView>,
-    pub limits_error: Option<String>,
-    pub tiles: Vec<TileView>,
-    pub models: Vec<String>,
-    pub daily: Vec<DailyView>,
-    pub error: Option<String>,
-}
-
 pub struct MachineUsage {
     pub machine: String,
     pub display_name: String,
     pub note: Option<String>,
     pub error: Option<String>,
-    pub claude: Option<ClaudeView>,
+    /// Claude logins of the machine (not subscriptions).
+    pub claude: Vec<GroupView>,
+    pub claude_error: Option<String>,
     pub go: Vec<GroupView>,
     pub go_error: Option<String>,
+}
+
+impl MachineUsage {
+    fn empty(machine: &str, display_name: &str) -> Self {
+        MachineUsage {
+            machine: machine.to_string(),
+            display_name: display_name.to_string(),
+            note: None,
+            error: None,
+            claude: vec![],
+            claude_error: None,
+            go: vec![],
+            go_error: None,
+        }
+    }
+
+    /// Anything to show: own logins, a failed collector, or why the machine cannot answer.
+    pub fn has_content(&self) -> bool {
+        self.note.is_some()
+            || self.error.is_some()
+            || self.claude_error.is_some()
+            || self.go_error.is_some()
+            || !self.claude.is_empty()
+            || !self.go.is_empty()
+    }
 }
 
 fn window_views(windows: &[Window], now: f64) -> Vec<WindowView> {
     windows
         .iter()
+        .filter(|w| plan_limits::SHOWN.contains(&w.id.as_str()))
         .map(|w| {
             let percent = w.percent.clamp(0.0, 100.0);
             let rate_limited = w.status == "rate-limited" || percent >= 100.0;
@@ -464,7 +296,7 @@ pub fn subscription_usage(
             let note = if !groups.is_empty() {
                 None
             } else if matches!(sub.harness.as_str(), "claude" | "opencode" | "pi" | "omp") {
-                Some("No plan limits to show for this credential (only Claude subscription logins and OpenCode Go keys have them; a `claude setup-token` token cannot read plan limits — the token usage of the machines below still counts).".to_string())
+                Some("No plan limits to show for this credential (only Claude subscription logins and OpenCode Go keys have them; a `claude setup-token` token cannot read plan limits).".to_string())
             } else {
                 Some(format!("No usage source for {} yet.", sub.harness_label()))
             };
@@ -479,154 +311,21 @@ pub fn subscription_usage(
         .collect()
 }
 
-/// Turns the machine's `/v1/usage` answer into the page's view.
+/// Turns the machine's `/v1/usage` answer into the page's view: its own logins only.
 pub fn machine_usage(machine: &str, display_name: &str, payload: &Value, now: f64) -> MachineUsage {
-    let claude: Claude =
-        serde_json::from_value(payload.get("claude").cloned().unwrap_or(Value::Null))
-            .unwrap_or_default();
     // subscriptions are shown once at the top, not per machine
     let own = |mut groups: Vec<LimitGroup>| {
         groups.retain(|g| subscription_sources(&g.sources).is_empty());
         groups
     };
-    let (limit_groups, limits_error) = parse_list::<LimitGroup>(payload.get("claude_limits"));
+    let (claude_groups, claude_error) = parse_list::<LimitGroup>(payload.get("claude_limits"));
     let (go_groups, go_error) = parse_list::<LimitGroup>(payload.get("opencode_go"));
-    let (limit_groups, go_groups) = (own(limit_groups), own(go_groups));
-
-    let limits = group_views(&limit_groups, "plan limits ·", now);
-
-    // the API's reset time beats the estimate from transcript timestamps (one login only)
-    let api_reset = if limit_groups.len() == 1 {
-        limit_groups[0]
-            .windows
-            .iter()
-            .find(|w| w.id == "five_hour")
-            .and_then(|w| w.resets_at)
-    } else {
-        None
-    };
-
-    let tile = |label: &str, totals: &Totals, hint: String| TileView {
-        label: label.to_string(),
-        value: tokens(totals.total),
-        hint,
-        title: totals.breakdown(),
-    };
-    let mut tiles = Vec::with_capacity(4);
-    match &claude.block {
-        Some(b) => {
-            let end = api_reset.filter(|t| *t > now).unwrap_or(b.end);
-            tiles.push(TileView {
-                label: "Current 5-hour block".into(),
-                value: tokens(b.totals.total),
-                hint: format!(
-                    "{} responses · resets in {}",
-                    b.totals.messages,
-                    duration(end - now)
-                ),
-                title: b.totals.breakdown(),
-            });
-        }
-        None => tiles.push(TileView {
-            label: "Current 5-hour block".into(),
-            value: "–".into(),
-            hint: "no activity in the last 5 h".into(),
-            title: String::new(),
-        }),
-    }
-    let w = &claude.windows;
-    tiles.push(tile(
-        "Today",
-        &w.today,
-        format!(
-            "{} responses · out {}",
-            w.today.messages,
-            tokens(w.today.output)
-        ),
-    ));
-    tiles.push(tile(
-        "Last 7 days",
-        &w.seven_days,
-        format!(
-            "{} session{} · out {}",
-            w.seven_days.sessions,
-            if w.seven_days.sessions == 1 { "" } else { "s" },
-            tokens(w.seven_days.output)
-        ),
-    ));
-    tiles.push(tile(
-        "Last 30 days",
-        &w.thirty_days,
-        format!(
-            "{} responses · out {}",
-            w.thirty_days.messages,
-            tokens(w.thirty_days.output)
-        ),
-    ));
-
-    let models: Vec<String> = claude
-        .models_7d
-        .iter()
-        .take(3)
-        .map(|m| format!("{} {}", m.model, tokens(m.totals.total)))
-        .collect();
-    let max = claude
-        .daily
-        .iter()
-        .map(|d| d.totals.total)
-        .max()
-        .unwrap_or(1)
-        .max(1);
-    let daily: Vec<DailyView> = claude
-        .daily
-        .iter()
-        .map(|d| DailyView {
-            label: day_label(d.day),
-            value: tokens(d.totals.total),
-            hint: format!("{} responses", d.totals.messages),
-            total: d.totals.total,
-            max,
-        })
-        .collect();
-
-    let login_line = if claude.login.logged_in {
-        format!(
-            "logged in · {}{}",
-            claude.login.method,
-            claude
-                .login
-                .subscription
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .map(|s| format!(" · {s} plan"))
-                .unwrap_or_default()
-        )
-    } else {
-        let mut s = "not logged in".to_string();
-        if let Some(h) = claude.login.hint.as_deref().filter(|h| !h.is_empty()) {
-            s.push_str(&format!(" ({h})"));
-        }
-        s
-    };
-
     MachineUsage {
-        machine: machine.to_string(),
-        display_name: display_name.to_string(),
-        note: None,
-        error: None,
-        claude: Some(ClaudeView {
-            logged_in: claude.login.logged_in,
-            login_line,
-            sources: claude.sources.join(", "),
-            limits,
-            limits_error,
-            tiles,
-            models,
-            daily,
-            error: claude.error,
-        }),
-        go: group_views(&go_groups, "via", now),
+        claude: group_views(&own(claude_groups), "", now),
+        claude_error,
+        go: group_views(&own(go_groups), "", now),
         go_error,
+        ..MachineUsage::empty(machine, display_name)
     }
 }
 
@@ -694,13 +393,8 @@ async fn data(
             if paused {
                 return (
                     MachineUsage {
-                        machine: name.clone(),
-                        display_name: display,
-                        note: Some("Machine is paused; start it to see usage.".into()),
-                        error: None,
-                        claude: None,
-                        go: vec![],
-                        go_error: None,
+                        note: Some("Machine is paused; start it to see its own logins.".into()),
+                        ..MachineUsage::empty(&name, &display)
                     },
                     None,
                 );
@@ -709,13 +403,8 @@ async fn data(
                 Ok(payload) => (machine_usage(&name, &display, &payload, now), Some(payload)),
                 Err(e) => (
                     MachineUsage {
-                        machine: name.clone(),
-                        display_name: display,
-                        note: None,
                         error: Some(e),
-                        claude: None,
-                        go: vec![],
-                        go_error: None,
+                        ..MachineUsage::empty(&name, &display)
                     },
                     None,
                 ),
@@ -738,10 +427,13 @@ async fn data(
     let own = own.into_iter().collect();
     let payloads: Vec<&Value> = payloads.iter().flatten().collect();
     let subscriptions = subscription_usage(&subs, &own, &payloads, now);
+    let machine_count = machines.len();
+    let machines: Vec<MachineUsage> = machines.into_iter().filter(|m| m.has_content()).collect();
     Ok(Html(
         UsageData {
             subscriptions,
             machines,
+            machine_count,
         }
         .render()?,
     )
@@ -759,7 +451,10 @@ struct UsagePage {
 #[template(path = "_usage.html")]
 struct UsageData {
     subscriptions: Vec<SubscriptionUsage>,
+    /// Machines with own logins (or a reason they cannot answer).
     machines: Vec<MachineUsage>,
+    /// All machines of the account.
+    machine_count: usize,
 }
 
 #[cfg(test)]
@@ -769,42 +464,22 @@ mod tests {
 
     fn payload() -> Value {
         json!({
-            "claude": {
-                "generated_at": 1797268800.0,
-                "login": {"logged_in": true, "method": "subscription login", "subscription": "max"},
-                "sources": ["/home/agent/.claude"],
-                "block": {"start": 1797256800.0, "end": 1797274800.0,
-                          "input": 10, "output": 125, "cache_write": 100, "cache_read": 1000,
-                          "messages": 2, "total": 1350, "sessions": 1},
-                "windows": {
-                    "today": {"input": 10, "output": 125, "cache_write": 100, "cache_read": 1000,
-                              "messages": 3, "total": 1350, "sessions": 1},
-                    "7d": {"input": 10, "output": 125, "cache_write": 100, "cache_read": 1000,
-                           "messages": 3, "total": 1350, "sessions": 1},
-                    "30d": {"input": 10, "output": 125, "cache_write": 100, "cache_read": 1000,
-                            "messages": 3, "total": 1350, "sessions": 1}
-                },
-                "daily": [{"day": 1797206400.0, "input": 10, "output": 125,
-                           "cache_write": 100, "cache_read": 1000,
-                           "messages": 3, "total": 1350, "sessions": 1}],
-                "models_7d": [{"model": "claude-opus-5-5", "input": 10, "output": 125,
-                               "cache_write": 100, "cache_read": 1000,
-                               "messages": 3, "total": 1350, "sessions": 1}]
-            },
             "claude_limits": [{
                 "id": "abc", "sources": ["claude"], "subscription": "max",
                 "checked_at": 1797268700.0, "stale": false,
                 "windows": [
                     {"id": "five_hour", "label": "5 hours", "percent": 42.5, "status": "ok",
                      "resets_at": 1797274800.0},
-                    {"id": "seven_day", "label": "Week", "percent": 100, "status": "rate-limited"}
+                    {"id": "seven_day", "label": "Week", "percent": 100, "status": "rate-limited"},
+                    {"id": "seven_day_opus", "label": "Week · Opus", "percent": 3, "status": "ok"}
                 ]
             }],
             "opencode_go": [{
                 "id": "def", "sources": ["opencode"], "key_hint": "…abcd",
-                "checked_at": 1797268600.0, "stale": true, "error": "unreachable: timeout",
+                "checked_at": 1797268600.0, "stale": true, "error": "provider not reachable",
                 "windows": [{"id": "rolling", "label": "5 hours", "percent": 10, "status": "ok",
-                             "resets_at": 1797274800.0}]
+                             "resets_at": 1797274800.0},
+                            {"id": "monthly", "label": "Month", "percent": 55, "status": "ok"}]
             }]
         })
     }
@@ -813,28 +488,29 @@ mod tests {
     fn maps_the_payload_to_the_page() {
         let now = 1797268800.0;
         let m = machine_usage("web", "alice · web", &payload(), now);
-        assert!(m.error.is_none());
-        let c = m.claude.unwrap();
-        assert!(c.logged_in);
-        assert_eq!(c.login_line, "logged in · subscription login · max plan");
-        assert_eq!(c.limits.len(), 1);
-        assert_eq!(c.limits[0].windows[0].percent_text, "43%");
-        assert_eq!(c.limits[0].windows[0].level, "");
-        assert!(c.limits[0].windows[0].hint.contains("resets in 1h 40m"));
-        assert_eq!(c.limits[0].windows[1].level, "full");
-        assert!(c.limits[0].windows[1].hint.starts_with("limit reached"));
-        assert_eq!(c.tiles.len(), 4);
-        assert_eq!(c.tiles[0].label, "Current 5-hour block");
-        assert_eq!(c.tiles[0].value, "1.4k");
-        assert_eq!(c.models, ["claude-opus-5-5 1.4k"]);
-        assert_eq!(c.daily.len(), 1);
-        assert_eq!(c.daily[0].label, "12-14");
-        // OpenCode Go keeps the last good windows and says it is stale
+        assert!(m.error.is_none() && m.has_content());
+        assert_eq!(m.claude.len(), 1);
+        let c = &m.claude[0];
+        assert_eq!(c.via, "claude · max plan");
+        assert_eq!(c.windows.len(), 2, "only 5 hours and week");
+        assert_eq!(c.windows[0].percent_text, "43%");
+        assert_eq!(c.windows[0].level, "");
+        assert!(c.windows[0].hint.contains("resets in 1h 40m"));
+        assert_eq!(c.windows[1].level, "full");
+        assert!(c.windows[1].hint.starts_with("limit reached"));
+        // OpenCode Go keeps the last good windows (with its monthly cap) and says it is stale
         assert_eq!(m.go.len(), 1);
         assert!(m.go[0].is_error);
         assert!(m.go[0].note.contains("showing data from"));
         assert!(m.go[0].via.contains("key …abcd"));
         assert_eq!(m.go[0].windows[0].percent_text, "10%");
+        assert_eq!(m.go[0].windows[1].label, "Month");
+        // an older machine image still sends token statistics: ignored
+        let mut old = payload();
+        old["claude"] = json!({"windows": {"today": {"total": 5}}});
+        assert_eq!(machine_usage("web", "web", &old, now).claude.len(), 1);
+        // no own logins: nothing to show
+        assert!(!machine_usage("web", "web", &json!({}), now).has_content());
     }
 
     #[test]
@@ -890,9 +566,8 @@ mod tests {
         assert!(u[0].note.as_deref().unwrap().contains("No plan limits"));
         // the machine section keeps only its own logins
         let m = machine_usage("web", "web", &a, now);
-        let c = m.claude.unwrap();
-        assert_eq!(c.limits.len(), 1);
-        assert_eq!(c.limits[0].windows[0].percent_text, "50%");
+        assert_eq!(m.claude.len(), 1);
+        assert_eq!(m.claude[0].windows[0].percent_text, "50%");
         assert_eq!(
             subscription_sources(&["agent profile gh, sub_a".into(), "claude".into()]),
             ["a"]
@@ -902,27 +577,18 @@ mod tests {
     #[test]
     fn failed_collectors_are_shown_not_hidden() {
         let p = json!({
-            "claude": {"error": "claude: OSError: disk"},
             "claude_limits": {"error": "claude_limits: boom"},
             "opencode_go": {"error": "opencode_go: boom"}
         });
         let m = machine_usage("web", "web", &p, 0.0);
-        let c = m.claude.unwrap();
-        assert!(c.error.as_deref().unwrap().contains("disk"));
-        assert_eq!(c.tiles.len(), 4);
-        assert!(c.limits_error.as_deref().unwrap().contains("boom"));
+        assert!(m.has_content());
+        assert!(m.claude_error.as_deref().unwrap().contains("boom"));
         assert!(m.go_error.as_deref().unwrap().contains("boom"));
-        assert!(m.go.is_empty());
+        assert!(m.go.is_empty() && m.claude.is_empty());
     }
 
     #[test]
-    fn token_and_duration_formatting() {
-        assert_eq!(tokens(12), "12");
-        assert_eq!(tokens(1234), "1.2k");
-        assert_eq!(tokens(12345), "12k");
-        assert_eq!(tokens(1_234_567), "1.23M");
-        assert_eq!(tokens(12_345_678), "12.3M");
-        assert_eq!(tokens(1_234_567_890), "1.23B");
+    fn duration_formatting() {
         assert_eq!(duration(0.0), "0s");
         assert_eq!(duration(59.0), "59s");
         assert_eq!(duration(60.0), "1m");
@@ -930,6 +596,5 @@ mod tests {
         assert_eq!(duration(2.0 * 86400.0 + 4.0 * 3600.0), "2d 4h");
         assert_eq!(duration(-5.0), "0s");
         assert_eq!(fmt_time(0.0), "1970-01-01 00:00 UTC");
-        assert_eq!(day_label(1797206400.0), "12-14");
     }
 }

@@ -29,7 +29,7 @@ operation:
 | `retention.volumes` | how long kept volumes survive a deleted machine (`0` = forever); overwritable per account (`Account.spec.retention.volumes`) |
 | `retention.taskDirs*` | daemon GC of task directories (`MULTICA_GC_*`), clamped by `taskDirsMax` |
 | `retention.auditLog` | audit JSONL retention |
-| machine profile env | `WEBUI_*` switches of the ported usage collectors (e.g. `WEBUI_CLAUDE_LIMITS=0`), `FLEET_AGENT_USAGE_SCRIPT` / `_TIMEOUT_SECONDS` / `_CACHE_SECONDS` of `fleet-agent` |
+| machine profile env | `fleet-agent`: `FLEET_AGENT_USAGE_CACHE_SECONDS` (plan limits per credential, 300), `FLEET_AGENT_CLAUDE_LIMITS_URL` / `FLEET_AGENT_OPENCODE_GO_URL` (`off` disables), `FLEET_AGENT_CLAUDE_PROBE_URL` (Messages API fallback, `off` by default), `FLEET_AGENT_PROFILE_SYNC_SECONDS` (5); workspace scan: `WEBUI_PROTECT_WORKSPACES`, `WEBUI_ACTIVITY_GRACE`, `WEBUI_BLIND_GRACE`, `WEBUI_TRASH`, … |
 | `portal.auditLog.enabled` | audit log on a PVC; off = log output only |
 | `portal.auditLog.maxFileSize`, `portal.auditLog.maxTotalSize` | audit JSONL segment rotation size (`64Mi`) and directory cap (`512Mi`, `0` = no cap); keep the cap below the PVC size |
 | `machineProfiles` (`kubectl apply`) | what machines run; the portal never writes them |
@@ -56,7 +56,7 @@ Pi and Oh My Pi model providers are `PiSharedProvider` resources in `fleet-syste
 
 The controller merges all providers matching an account's groups into two entries of the profiles
 Secret: `pi-providers` and `omp-providers` (the old single `pi-providers` is still read as fallback).
-`fleet-sync-profiles` writes them to `~/.pi/agent/models.json` and `~/.omp/agent/models.yml` (OMP reads
+`fleet-agent` (its profile sync, HOME-51) writes them to `~/.pi/agent/models.json` and `~/.omp/agent/models.yml` (OMP reads
 only `models.yml` after its first run; JSON is valid YAML), so the provider and its models appear in
 model discovery and tasks. `cost`, when given, is written with all four fields (`input`, `output`,
 `cacheRead`, `cacheWrite`, missing ones as `0`) because Pi 1.10 rejects the whole file otherwise.
