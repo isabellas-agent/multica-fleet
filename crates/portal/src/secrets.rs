@@ -10,8 +10,9 @@
 //! resources the account may use (`api::mcp`), and adds the allowed `SharedSkillset`s. Variables
 //! are plain environment variables: their values are shown and edited like any other setting. MCP
 //! servers and skill sets cannot be configured here, only picked (personal skill sets from the
-//! Skills page and shared ones from the cluster); the machine installs their skills into the
-//! task's workdir and keeps two profiles referencing the same set from adding its skills twice.
+//! Skills page are offered as `user-<name>`, shared ones by their plain name; the machine installs
+//! their skills into the task's workdir and keeps two profiles referencing the same set from
+//! adding its skills twice.
 
 use std::collections::BTreeMap;
 
@@ -440,10 +441,40 @@ impl ProfileView {
     }
 }
 
+/// Old profiles saved personal skill sets under their short name; show those as `user-<name>`
+/// when no shared set has that plain name (shared names keep working unchanged).
+fn canonical_skillset_ref(name: &str, available: &[String]) -> String {
+    if available.iter().any(|a| a == name) {
+        return name.to_string();
+    }
+    let prefixed = api::shared_skillset::user_name(name);
+    if available.iter().any(|a| a == &prefixed) {
+        return prefixed;
+    }
+    name.to_string()
+}
+
+fn personal_skillsets(st: &AppState, acc: &str) -> Vec<String> {
+    crate::skills::Store::new(&st.0.config.portal_skills_dir, acc)
+        .map(|s| {
+            s.list()
+                .into_iter()
+                .map(|x| api::shared_skillset::user_name(&x.name))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn view(name: &str, p: &Value, visible: &[McpView], available_skillsets: &[String]) -> ProfileView {
     let vars = vars_of(p);
     let mcp = mcp_of(p);
-    let skillsets = skillsets_of(p);
+    let mut skillsets: Vec<String> = Vec::new();
+    for stored in skillsets_of(p) {
+        let current = canonical_skillset_ref(&stored, available_skillsets);
+        if !skillsets.contains(&current) {
+            skillsets.push(current);
+        }
+    }
     let skillsets_gone = skillsets
         .iter()
         .filter(|k| !available_skillsets.contains(k))
@@ -514,10 +545,7 @@ async fn render(
     let mut mcp = visible_mcp(&all_mcp(st).await?, &user.groups);
     mcp.extend(user_views(&stored));
     let shared_all = crate::shared_skillsets::all(st).await?;
-    let mut skillsets: Vec<String> =
-        crate::skills::Store::new(&st.0.config.portal_skills_dir, &acc)
-            .map(|s| s.list().into_iter().map(|x| x.name).collect())
-            .unwrap_or_default();
+    let mut skillsets = personal_skillsets(st, &acc);
     skillsets.extend(crate::shared_skillsets::allowed_names(
         &shared_all,
         &user.groups,
@@ -603,10 +631,7 @@ async fn profile_save(
     let mut visible = visible_mcp(&all_mcp(&st).await?, &user.groups);
     visible.extend(user_views(&profiles));
     let shared_all = crate::shared_skillsets::all(&st).await?;
-    let mut available_skillsets: Vec<String> =
-        crate::skills::Store::new(&st.0.config.portal_skills_dir, &acc)
-            .map(|s| s.list().into_iter().map(|x| x.name).collect())
-            .unwrap_or_default();
+    let mut available_skillsets = personal_skillsets(&st, &acc);
     available_skillsets.extend(crate::shared_skillsets::allowed_names(
         &shared_all,
         &user.groups,
@@ -780,10 +805,20 @@ mod tests {
                 .unwrap(),
         );
         let visible = visible_mcp(&[server], &[]);
-        let v = view("gitea", &back["gitea"], &visible, &["ops".into()]);
+        let v = view("gitea", &back["gitea"], &visible, &["user-ops".into()]);
         assert_eq!(v.vars_text, "GH_TOKEN=t"); // values are shown
         assert_eq!(v.mcp_gone, ["gone"]);
         assert_eq!(v.mcp_needs, ["GITEA_TOKEN"]);
+        assert_eq!(v.skillsets, ["user-ops"], "legacy personal ref is prefixed");
+        assert_eq!(
+            canonical_skillset_ref("ops", &["ops".into(), "user-ops".into()]),
+            "ops",
+            "a shared set named ops keeps its plain name"
+        );
+        assert_eq!(
+            canonical_skillset_ref("ops", &["user-ops".into()]),
+            "user-ops"
+        );
     }
 
     #[test]

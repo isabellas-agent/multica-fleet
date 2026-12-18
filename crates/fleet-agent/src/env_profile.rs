@@ -275,6 +275,10 @@ fn resolve_command(command: &str, env: &EnvMap) -> String {
 
 // --- skills ----------------------------------------------------------------------------------
 
+/// Prefix personal skill sets are offered under in agent profiles (matches
+/// `api::shared_skillset::USER_PREFIX`), keeping them apart from shared sets.
+const USER_SKILLSET_PREFIX: &str = "user-";
+
 fn skills_source(env: &EnvMap) -> String {
     env.get("AGENT_SKILLS_DIR")
         .filter(|s| !s.is_empty())
@@ -331,8 +335,9 @@ fn write_skill(target: &Path, name: &str, stem: &str, text: &str) -> bool {
     true
 }
 
-/// Copies sets into `target`: a personal set (`<source>/<set>/<skill>.md`) wins when it has files;
-/// otherwise a shared set from `shared-skillsets` is installed.
+/// Copies sets into `target`: `user-<name>` is the account's personal set
+/// (`<source>/<name>/<skill>.md`); shared sets use their plain names. An old plain name still
+/// picks a personal set when it has files, otherwise a shared set from `shared-skillsets`.
 fn install_skill_sets(
     target: &Path,
     source: &str,
@@ -341,7 +346,8 @@ fn install_skill_sets(
 ) -> usize {
     let mut count = 0usize;
     for name in unique_sets {
-        let folder = Path::new(source).join(name);
+        let short = name.strip_prefix(USER_SKILLSET_PREFIX);
+        let folder = Path::new(source).join(short.unwrap_or(name));
         let mut files: Vec<String> = Vec::new();
         if let Ok(entries) = std::fs::read_dir(&folder) {
             for entry in entries.flatten() {
@@ -367,6 +373,10 @@ fn install_skill_sets(
                     Err(e) => warn(&format!("skill {name}/{stem} not installed: {e}")),
                 }
             }
+            continue;
+        }
+        if short.is_some() {
+            warn(&format!("skill set '{name}' not found in {source}"));
             continue;
         }
         let skills = shared
@@ -1566,7 +1576,8 @@ mod tests {
                 "description": "Shared",
                 "skills": {"review": "# Review\n", "bad/name": "ignored"}
             },
-            "local": {"skills": {"shadowed": "ignored"}}
+            "local": {"skills": {"shadowed": "ignored"}},
+            "user-missing": {"skills": {"nope": "ignored"}}
         })
         .as_object()
         .unwrap()
@@ -1575,10 +1586,12 @@ mod tests {
         let sets = vec![
             "team".to_string(),
             "local".to_string(),
+            "user-local".to_string(),
+            "user-missing".to_string(),
             "missing".to_string(),
         ];
         let count = install_skill_sets(&target, source.to_str().unwrap(), &shared, &sets);
-        assert_eq!(count, 2);
+        assert_eq!(count, 3);
         assert_eq!(
             std::fs::read_to_string(target.join("team-review/SKILL.md")).unwrap(),
             "# Review\n"
@@ -1587,7 +1600,12 @@ mod tests {
             std::fs::read_to_string(target.join("local-local-skill/SKILL.md")).unwrap(),
             "# Local\n"
         );
+        assert_eq!(
+            std::fs::read_to_string(target.join("user-local-local-skill/SKILL.md")).unwrap(),
+            "# Local\n"
+        );
         assert!(!target.join("local-shadowed/SKILL.md").exists());
+        assert!(!target.join("user-missing-nope/SKILL.md").exists());
         assert!(!target.join("team-bad/name/SKILL.md").exists());
     }
 

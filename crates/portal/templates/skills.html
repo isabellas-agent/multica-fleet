@@ -7,7 +7,7 @@
 <div class="page-header">
   <div>
     <h1>Skills</h1>
-    <p>Your skill sets are folders of markdown skills; the shared tab lists the admin-defined sets for your groups (read-only). Tick the sets an agent should get in its <a href="/agent-profiles">agent profiles</a>.</p>
+    <p>Your skill sets are folders of markdown skills; in agent profiles your own sets are offered as <code>user-&lt;name&gt;</code>. The shared tab lists the admin-defined sets for your groups (read-only). Tick the sets an agent should get in its <a href="/agent-profiles">agent profiles</a>.</p>
   </div>
 </div>
 {% if let Some(e) = error %}<div class="alert alert-error" role="alert"><p>{{ e }}</p></div>{% endif %}
@@ -90,13 +90,13 @@
       <summary role="treeitem">
         <svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
         <svg class="ico ico-folder" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3.5A1 1 0 0 1 2.5 2.5h3l1.5 1.5h6.5a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z"/></svg>
-        <span class="tree-label">{{ s.name }}</span>
+        <span class="tree-label">user-{{ s.name }}</span>
         <span class="tree-count">{{ s.skills.len() }}</span>
         <span class="tree-actions">
-          <button type="button" class="icon-btn" data-tree-add title="New skill in {{ s.name }}" aria-label="New skill in {{ s.name }}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></button>
-          <button type="button" class="icon-btn" data-tree-rename title="Rename {{ s.name }}" aria-label="Rename {{ s.name }}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 13.5v-2.8l7.7-7.7 2.8 2.8-7.7 7.7zM9 4.3l2.8 2.8"/></svg></button>
-          <a class="icon-btn" href="/skills/sets/{{ s.name }}/download" download title="Download {{ s.name }} as ZIP" aria-label="Download {{ s.name }} as ZIP"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v8M5 7.5l3 3 3-3M2.5 11v1.5a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V11"/></svg></a>
-          <button type="button" class="icon-btn danger" data-tree-delete title="Delete {{ s.name }}" aria-label="Delete {{ s.name }}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.5 8.5h6l.5-8.5M7 7v4M9 7v4"/></svg></button>
+          <button type="button" class="icon-btn" data-tree-add title="New skill in user-{{ s.name }}" aria-label="New skill in user-{{ s.name }}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></button>
+          <button type="button" class="icon-btn" data-tree-rename title="Rename user-{{ s.name }}" aria-label="Rename user-{{ s.name }}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 13.5v-2.8l7.7-7.7 2.8 2.8-7.7 7.7zM9 4.3l2.8 2.8"/></svg></button>
+          <a class="icon-btn" href="/skills/sets/{{ s.name }}/download" download title="Download user-{{ s.name }} as ZIP" aria-label="Download user-{{ s.name }} as ZIP"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v8M5 7.5l3 3 3-3M2.5 11v1.5a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V11"/></svg></a>
+          <button type="button" class="icon-btn danger" data-tree-delete title="Delete user-{{ s.name }}" aria-label="Delete user-{{ s.name }}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.5 8.5h6l.5-8.5M7 7v4M9 7v4"/></svg></button>
         </span>
       </summary>
       <ul class="tree-children" role="group">
@@ -110,7 +110,7 @@
     <template data-tree-form-tpl>
       <form method="post" class="tree-input-row">
         <input type="hidden" name="csrf" value="{{ user.csrf }}">
-        <input name="name" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_.\-]*" autocomplete="off" spellcheck="false" title="Letters, digits, _ . and - (must start with a letter or digit)">
+        <input name="name" required maxlength="59" pattern="[A-Za-z0-9][A-Za-z0-9_.\-]*" autocomplete="off" spellcheck="false" title="Letters, digits, _ . and - (must start with a letter or digit; at most 59 characters, shown as user-&lt;name&gt;)">
       </form>
     </template>
     <template data-tree-post-tpl>
@@ -126,7 +126,7 @@
     </div>
     <div class="skills-editor" data-skills-editor{% if open_skill.is_empty() %} hidden{% endif %}>
       <div class="skills-bar">
-        <strong data-skills-title>{{ open_set }} / {{ open_skill }}</strong>
+        <strong data-skills-title>user-{{ open_set }} / {{ open_skill }}</strong>
         <span class="hint" data-skills-status></span>
         <span class="skills-bar-actions">
           <button type="button" data-skills-save disabled>Save</button>
@@ -153,7 +153,7 @@
       <input type="hidden" name="csrf" value="{{ user.csrf }}">
       <label>Skill set <small>uploads go into this set</small>
         <select name="set" data-upload-set>
-          {% for s in sets %}<option value="{{ s.name }}"{% if s.name == open_set.as_str() %} selected{% endif %}>{{ s.name }}</option>{% endfor %}
+          {% for s in sets %}<option value="{{ s.name }}"{% if s.name == open_set.as_str() %} selected{% endif %}>user-{{ s.name }}</option>{% endfor %}
           <option value="">New set from ZIP</option>
         </select>
       </label>

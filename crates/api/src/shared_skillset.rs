@@ -54,10 +54,30 @@ pub fn valid_name(n: &str) -> bool {
         && !n.ends_with('.')
 }
 
+/// Prefix of the names under which a user's own skill sets are offered and stored in agent
+/// profiles; keeps them apart from admin-managed `SharedSkillset`s (names starting with it are
+/// rejected).
+pub const USER_PREFIX: &str = "user-";
+
+/// Name a personal skill set (stored as `name`) goes by in agent profiles and on the machine.
+pub fn user_name(name: &str) -> String {
+    format!("{USER_PREFIX}{name}")
+}
+
+/// Short name of a personal skill set, so that `user-<name>` stays a valid skill set name.
+pub fn valid_user_name(n: &str) -> bool {
+    n.len() <= 64 - USER_PREFIX.len() && valid_name(n)
+}
+
 /// Consistency check; an invalid set is never handed to a machine or shown to users.
 pub fn validate(name: &str, s: &SharedSkillsetSpec) -> Result<(), String> {
     if !valid_name(name) {
         return Err("name: letters, digits, `_`, `-` and `.` (at most 64 characters)".into());
+    }
+    if name.starts_with(USER_PREFIX) {
+        return Err(format!(
+            "name: the prefix `{USER_PREFIX}` is reserved for users' own skill sets"
+        ));
     }
     if s.skills.len() > MAX_SKILLS_PER_SET {
         return Err(format!("at most {MAX_SKILLS_PER_SET} skills per set"));
@@ -130,6 +150,10 @@ mod tests {
             .insert("big".into(), "x".repeat(MAX_SKILL_BYTES + 1));
         assert!(validate("team", &bad).is_err());
         assert!(validate("Bad Name", &ok.spec).is_err());
+        assert!(validate("user-team", &ok.spec).is_err());
+        assert!(valid_user_name("ops"));
+        assert!(!valid_user_name(&"x".repeat(60)));
+        assert_eq!(user_name("ops"), "user-ops");
         let mut many = ok.spec.clone();
         many.skills = (0..=MAX_SKILLS_PER_SET)
             .map(|i| (format!("s{i}"), "x".into()))

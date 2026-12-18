@@ -49,7 +49,8 @@ resolves them against the `McpServer` resources in `fleet-system` and the accoun
 the copy. A server the user may not see, or an invalid one, is dropped there. Users cannot write MCP
 configuration for the admin servers — the profile dialog lists the servers they may use, with the `${VAR}`
 placeholders a profile has to provide. `skillsets` also holds *names* of the account's skill sets
-and of the `SharedSkillset`s allowed to the user's OIDC groups; the profile dialog lists both with
+(named `user-<name>`) and of the `SharedSkillset`s allowed to the user's OIDC groups (plain names;
+admin names cannot start with `user-`); the profile dialog lists both with
 checkboxes and refuses sets outside the groups (a saved set that is no longer allowed is skipped).
 
 Users can add their own streamable-HTTP servers (URL + optional headers, no stdio) on the **MCP servers**
@@ -95,13 +96,16 @@ The **Shared skill sets** tab of `/skills` lists the admins' `SharedSkillset` re
 `fleet-system` (`kubectl -n fleet-system get sharedskillsets`): name, description, groups and skills
 are read-only (admins also see invalid/unavailable ones); users only see valid sets their OIDC groups
 allow. The controller copies the allowed sets into the account `env-profiles` key `shared-skillsets`;
-`agent-env-profile` installs a picked shared set under its name (when no personal set of that name
-exists) exactly like `$AGENT_SKILLS_DIR/<set>/<skill>.md`.
+`agent-env-profile` installs a picked shared set under its plain name exactly like
+`$AGENT_SKILLS_DIR/<set>/<skill>.md`. Personal sets are picked as `user-<name>` and installed from
+`$AGENT_SKILLS_DIR/<name>/<skill>.md` as `user-<name>-<skill>/SKILL.md`; an old profile using a plain
+name still picks a personal set when it has files, otherwise a shared set of that name.
 
 Per account, skills live in a directory: `<FLEET_PORTAL_SKILLS_DIR>/<account>/<set>/<skill>.md` (chart: a
-PVC at `/var/lib/multica-fleet/skills`, `portal.skills`). Names: letters, digits, `_ - .`, 64 characters;
-limits: 256 KiB per skill, 100 sets, 200 skills per set; `SharedSkillset` uses the same name and size
-limits. The editor is a vendored CodeMirror 6 +
+PVC at `/var/lib/multica-fleet/skills`, `portal.skills`). Names: letters, digits, `_ - .`, 64 characters
+for skills and shared sets; personal set names are at most 59 characters so their `user-<name>` form
+fits in 64 (`SharedSkillset` names cannot start with `user-`). Limits: 256 KiB per skill, 100 sets,
+200 skills per set; `SharedSkillset` uses the same name and size limits. The editor is a vendored CodeMirror 6 +
 `marked` + DOMPurify bundle (`static/skills-editor.js`, built from `static/skills-editor.src.js` with
 esbuild); the Skills page alone allows inline styles in its CSP because CodeMirror injects them.
 Skills can also be uploaded from the Skills page: a markdown file becomes a skill named after its file (or front matter `name:`), a folder becomes all its `.md` files (`<dir>/SKILL.md` becomes `<dir>`). A ZIP file is unpacked the same way (its `.md` entries; STORED or DEFLATE, 256 KiB per skill, 8 MiB unpacked per upload) and can be uploaded into an existing set or, with "New set from ZIP", creates a set named after the ZIP's single top-level folder (or the file name). Limits are the same as in the editor (256 KiB per skill, 200 skills per set, 8 MiB per upload). Each skill set can be downloaded as a ZIP file (`/skills/sets/{set}/download`, button in the set row): stored uncompressed, entries `<set>/<skill>.md`.
@@ -111,7 +115,8 @@ edited in the profile dialog), not on the agent itself. An agent gets the union 
 profiles, deduplicated so two profiles naming the same set install its skills only once. On the machine, `agent-env-profile` (`fleet-agent env-profile`) copies them at task start
 from `$AGENT_SKILLS_DIR` (default `/etc/multica-agent-runtime/skills`, same layout without the
 account level; mount the account's directory there) into the CLI's project skills directory in the
-task's workdir as `<set>-<skill>/SKILL.md`: claude `.claude/skills`, codex `.agents/skills`,
+task's workdir as `<set>-<skill>/SKILL.md` (a personal `user-<name>` set installs as
+`user-<name>-<skill>/SKILL.md`): claude `.claude/skills`, codex `.agents/skills`,
 opencode `.opencode/skills`, pi `.pi/skills`, omp `.omp/skills`.
 
 ## Subscriptions

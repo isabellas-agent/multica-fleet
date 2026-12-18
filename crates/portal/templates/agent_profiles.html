@@ -32,7 +32,7 @@
       </div>
     </fieldset>
     <fieldset>
-      <legend>Skill sets <small class="hint">markdown skills its agents can use: your own (<a href="/skills">manage</a>) and the admins' shared sets for your groups (read-only)</small></legend>
+      <legend>Skill sets <small class="hint">markdown skills its agents can use: your own as <code>user-&lt;name&gt;</code> (<a href="/skills">manage</a>) and the admins' shared sets for your groups (read-only)</small></legend>
       {% if skillsets.is_empty() %}<p class="hint">No skill sets available to you yet.</p>{% endif %}
       <div class="choice-list">
       {% for k in skillsets %}

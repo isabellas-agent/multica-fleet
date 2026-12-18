@@ -77,6 +77,12 @@ pub fn valid_name(n: &str) -> bool {
         && !n.ends_with('.')
 }
 
+/// Set names: a personal set is offered in agent profiles as `user-<name>`, so its short name
+/// must leave room for that prefix.
+pub fn valid_set_name(n: &str) -> bool {
+    api::shared_skillset::valid_user_name(n)
+}
+
 fn check(n: &str, what: &str) -> Result<(), String> {
     if valid_name(n) {
         Ok(())
@@ -84,6 +90,14 @@ fn check(n: &str, what: &str) -> Result<(), String> {
         Err(format!(
             "{what} names use letters, digits, `_`, `-` and `.` (at most 64 characters)."
         ))
+    }
+}
+
+fn check_set(n: &str) -> Result<(), String> {
+    if valid_set_name(n) {
+        Ok(())
+    } else {
+        Err("Skill set names use letters, digits, `_`, `-` and `.` (at most 59 characters).".into())
     }
 }
 
@@ -117,7 +131,7 @@ impl Store {
     pub fn list(&self) -> Vec<SkillSet> {
         let mut sets: Vec<SkillSet> = read_names(&self.dir, None)
             .into_iter()
-            .filter(|n| valid_name(n) && self.dir.join(n).is_dir())
+            .filter(|n| valid_set_name(n) && self.dir.join(n).is_dir())
             .map(|name| SkillSet {
                 skills: read_names(&self.dir.join(&name), Some("md")),
                 name,
@@ -128,6 +142,7 @@ impl Store {
     }
 
     pub fn create_set(&self, set: &str) -> Result<(), String> {
+        check_set(set)?;
         let d = self.set_dir(set)?;
         if d.exists() {
             return Err(format!("The skill set {set} exists already."));
@@ -139,6 +154,7 @@ impl Store {
     }
 
     pub fn rename_set(&self, from: &str, to: &str) -> Result<(), String> {
+        check_set(to)?;
         let (a, b) = (self.set_dir(from)?, self.set_dir(to)?);
         if !a.is_dir() {
             return Err("No such skill set.".into());
@@ -1038,7 +1054,7 @@ fn zip_name_hint(filename: &str) -> Option<String> {
         return None;
     }
     let stem = &base[..base.len() - 4];
-    valid_name(stem).then(|| stem.to_string())
+    valid_set_name(stem).then(|| stem.to_string())
 }
 
 /// Set name for a ZIP used to create a new set: its single top-level folder (`<set>/<skill>.md`),
@@ -1049,7 +1065,7 @@ fn zip_set_hint(filename: &str, entries: &[(String, Vec<u8>)]) -> Option<String>
         let path = path.replace('\\', "/");
         let mut parts = path.split('/').filter(|p| !p.is_empty());
         let first = parts.next()?;
-        if parts.next().is_none() || !valid_name(first) {
+        if parts.next().is_none() || !valid_set_name(first) {
             return zip_name_hint(filename);
         }
         match &root {
@@ -1376,7 +1392,9 @@ mod tests {
     fn names_are_validated() {
         for ok in ["a", "devops", "x_1-2.v3"] {
             assert!(valid_name(ok), "{ok}");
+            assert!(valid_set_name(ok), "{ok}");
         }
+        assert!(!valid_set_name(&"x".repeat(60)));
         for bad in [
             "",
             ".hidden",

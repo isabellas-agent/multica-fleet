@@ -47,7 +47,8 @@ lists the OIDC groups that may use one (the provider's `groups` claim, refreshed
 Shared skill sets are `SharedSkillset` resources in `fleet-system` (`kubectl -n fleet-system get
 sharedskillsets`): `spec.description`, `spec.groups` (empty = everyone) and `spec.skills`, a map of
 skill name to markdown content (letters, digits, `_ - .`, at most 64 characters; 256 KiB per skill,
-200 skills per set). The controller resolves the allowed sets into each account's `env-profiles`
+200 skills per set). Shared set names cannot start with `user-` (reserved for users' own sets, which
+agent profiles pick as `user-<name>`). The controller resolves the allowed sets into each account's `env-profiles`
 Secret (`shared-skillsets`); the portal shows them read-only on the Skills page's "Shared skill sets"
 tab and lists them for selection in agent profiles only for users in one of the groups. Changing a
 `SharedSkillset` reconciles every account and reaches running machines within seconds.

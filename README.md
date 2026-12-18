@@ -72,8 +72,8 @@ API group `fleet.multica-community.github.io/v1alpha1`:
 
 Naming: a **machine profile** (`MachineProfile`) describes the machine (VM, image, Docker, CLIs,
 resources). An **agent profile** (portal page "Agent profiles"; "env profile" inside the image) is a user's named set of variables — tokens and API keys included — plus MCP servers
-picked from the `McpServer`s they may see, and skill sets from their own Skills page and the
-`SharedSkillset`s their groups may use. An agent uses none, one or several agent profiles; their
+picked from the `McpServer`s they may see, and skill sets from their own Skills page (offered as
+`user-<name>`) and the `SharedSkillset`s their groups may use. An agent uses none, one or several agent profiles; their
 variables and MCP servers are merged per task, and two profiles setting one variable to different
 values are refused (the portal shows the collision and does not save). A **subscription** (page "Subscriptions") is the login of one agent CLI —
 e.g. a Claude Code token (`CLAUDE_CODE_OAUTH_TOKEN`); an agent uses at most one, of its own CLI.
