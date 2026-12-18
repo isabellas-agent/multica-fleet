@@ -148,7 +148,7 @@ async fn new_user_links_key_and_gets_an_account() {
     assert_eq!(account["spec"]["owner"]["subject"], json!("sub-1"));
     assert_eq!(account["spec"]["multica"]["userID"], json!("mu-1"));
     assert_eq!(
-        account["metadata"]["labels"]["fleet.niki-on-github.github.io/multica-user"],
+        account["metadata"]["labels"]["fleet.multica-community.github.io/multica-user"],
         json!("mu-1")
     );
     assert!(account["spec"].get("limits").is_none());

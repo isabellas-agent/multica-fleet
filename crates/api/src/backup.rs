@@ -18,7 +18,7 @@ use serde_json::Value;
 pub const BACKUP_VOLUMES: [&str; 3] = ["home", "data", "docker"];
 
 /// Label on every rendered backup object: the PVC it belongs to.
-pub const BACKUP_OF_LABEL: &str = "fleet.niki-on-github.github.io/backup-of";
+pub const BACKUP_OF_LABEL: &str = "fleet.multica-community.github.io/backup-of";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BackupConfig {

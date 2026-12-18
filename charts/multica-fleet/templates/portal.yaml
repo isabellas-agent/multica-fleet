@@ -15,18 +15,18 @@ metadata:
   name: {{ $name }}
   labels: {{- include "fleet.labels" . | nindent 4 }}
 rules:
-  - apiGroups: [fleet.niki-on-github.github.io]
+  - apiGroups: [fleet.multica-community.github.io]
     resources: [accounts, machines]
     verbs: [get, list, watch, create, patch, update, delete]
   # profiles are declarative (kubectl / GitOps); the portal only shows them
-  - apiGroups: [fleet.niki-on-github.github.io]
+  - apiGroups: [fleet.multica-community.github.io]
     resources: [machineprofiles, mcpservers, pisharedproviders, sharedskillsets]
     verbs: [get, list, watch]
   - apiGroups: [""]
     resources: [nodes]
     verbs: [get, list]
   # Kept volumes of deleted machines ("Kept volumes" on the machines page, delete now). The portal
-  # only ever touches PVCs labelled fleet.niki-on-github.github.io/released=true in the caller's
+  # only ever touches PVCs labelled fleet.multica-community.github.io/released=true in the caller's
   # own account namespace; RBAC cannot restrict a cluster role to a label.
   - apiGroups: [""]
     resources: [persistentvolumeclaims]

@@ -4,23 +4,23 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// API group of all multica-fleet resources.
-pub const GROUP: &str = "fleet.niki-on-github.github.io";
+pub const GROUP: &str = "fleet.multica-community.github.io";
 /// API version of all multica-fleet resources.
 pub const VERSION: &str = "v1alpha1";
 /// Label on `fleet-<user>` namespaces and owned objects, value = account name.
-pub const ACCOUNT_LABEL: &str = "fleet.niki-on-github.github.io/account";
+pub const ACCOUNT_LABEL: &str = "fleet.multica-community.github.io/account";
 /// Label on machine-owned objects, value = machine name.
-pub const MACHINE_LABEL: &str = "fleet.niki-on-github.github.io/machine";
+pub const MACHINE_LABEL: &str = "fleet.multica-community.github.io/machine";
 /// Namespace of the installation (portal, controller, key Secrets, shared profiles).
 pub const SYSTEM_NAMESPACE: &str = "fleet-system";
 
 /// Label on Secrets in `fleet-system` the controller copies into the account namespace
 /// (value `"true"`; with [`ACCOUNT_LABEL`] and the [`COPY_AS_ANNOTATION`] target name).
-pub const COPY_LABEL: &str = "fleet.niki-on-github.github.io/copy";
+pub const COPY_LABEL: &str = "fleet.multica-community.github.io/copy";
 /// Name of the copy in `fleet-<account>`.
-pub const COPY_AS_ANNOTATION: &str = "fleet.niki-on-github.github.io/copy-as";
+pub const COPY_AS_ANNOTATION: &str = "fleet.multica-community.github.io/copy-as";
 /// Label on copies; copies without a source are deleted.
-pub const COPIED_LABEL: &str = "fleet.niki-on-github.github.io/copied";
+pub const COPIED_LABEL: &str = "fleet.multica-community.github.io/copied";
 /// Secret (in `fleet-<account>`) with env profiles (`<name>.json`), mounted into every machine at
 /// `/etc/multica-agent-runtime/profiles`.
 pub const ENV_PROFILES_SECRET: &str = "env-profiles";

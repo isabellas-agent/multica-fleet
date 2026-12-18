@@ -56,7 +56,7 @@ mod tests {
         let a = Account::crd();
         assert_eq!(
             a.metadata.name.as_deref(),
-            Some("accounts.fleet.niki-on-github.github.io")
+            Some("accounts.fleet.multica-community.github.io")
         );
         assert_eq!(a.spec.scope, "Cluster");
         assert_eq!(Machine::crd().spec.scope, "Namespaced");
@@ -103,7 +103,7 @@ mod tests {
     fn plan_examples_parse() {
         let account: Account = serde_yaml::from_str(
             r#"
-apiVersion: fleet.niki-on-github.github.io/v1alpha1
+apiVersion: fleet.multica-community.github.io/v1alpha1
 kind: Account
 metadata: {name: alice}
 spec:
@@ -126,7 +126,7 @@ status:
 
         let machine: Machine = serde_yaml::from_str(
             r#"
-apiVersion: fleet.niki-on-github.github.io/v1alpha1
+apiVersion: fleet.multica-community.github.io/v1alpha1
 kind: Machine
 metadata: {name: web, namespace: fleet-alice}
 spec:
@@ -147,7 +147,7 @@ status:
 
         let profile: MachineProfile = serde_yaml::from_str(
             r#"
-apiVersion: fleet.niki-on-github.github.io/v1alpha1
+apiVersion: fleet.multica-community.github.io/v1alpha1
 kind: MachineProfile
 metadata: {name: default, namespace: fleet-system}
 spec:

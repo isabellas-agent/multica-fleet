@@ -477,7 +477,7 @@ async fn agent_profiles() {
     assert_eq!(ai["skillsets"], json!(["team"]));
     assert!(ai.get("mcp").is_none());
     assert_eq!(
-        secret["metadata"]["annotations"]["fleet.niki-on-github.github.io/copy-as"],
+        secret["metadata"]["annotations"]["fleet.multica-community.github.io/copy-as"],
         json!("env-profiles")
     );
 
@@ -816,8 +816,8 @@ async fn kept_volumes_exclude_live_machines_and_reject_their_deletion() {
         json!({
             "apiVersion": "v1", "kind": "PersistentVolumeClaim",
             "metadata": {"name": name, "namespace": "fleet-alice-1",
-                "labels": {"fleet.niki-on-github.github.io/released": "true"},
-                "annotations": {"fleet.niki-on-github.github.io/released-at": "2026-01-01T00:00:00Z"}},
+                "labels": {"fleet.multica-community.github.io/released": "true"},
+                "annotations": {"fleet.multica-community.github.io/released-at": "2026-01-01T00:00:00Z"}},
             "spec": {"resources": {"requests": {"storage": "10Gi"}}}
         })
     };

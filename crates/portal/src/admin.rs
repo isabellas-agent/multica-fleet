@@ -484,7 +484,7 @@ mod tests {
         .unwrap();
         let m = |node: &str, profile: &str| -> Machine {
             serde_json::from_value(json!({
-                "apiVersion": "fleet.niki-on-github.github.io/v1alpha1", "kind": "Machine",
+                "apiVersion": "fleet.multica-community.github.io/v1alpha1", "kind": "Machine",
                 "metadata": {"name": "m"},
                 "spec": {"displayName": "m", "profile": profile},
                 "status": {"node": node}

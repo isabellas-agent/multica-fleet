@@ -12,9 +12,9 @@ use kube::api::{ListParams, ObjectMeta, Patch, PatchParams};
 use kube::{Api, ResourceExt};
 
 /// Label on `Account`s: hash of `(issuer, subject)`, to find a login's account.
-pub const OWNER_LABEL: &str = "fleet.niki-on-github.github.io/owner";
+pub const OWNER_LABEL: &str = "fleet.multica-community.github.io/owner";
 /// Label on `Account`s: Multica user id (one account per Multica user).
-pub const MULTICA_USER_LABEL: &str = "fleet.niki-on-github.github.io/multica-user";
+pub const MULTICA_USER_LABEL: &str = "fleet.multica-community.github.io/multica-user";
 /// Field manager of everything the portal writes.
 pub const MANAGER: &str = "multica-fleet-portal";
 /// Key in the key Secret (read by the controller, `KEY_SOURCE_FIELD`).

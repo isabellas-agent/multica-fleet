@@ -71,7 +71,7 @@ pub fn cleanup_pending_duration(e: &Error) -> Option<Duration> {
     }
 }
 
-pub const FINALIZER: &str = "fleet.niki-on-github.github.io/machine";
+pub const FINALIZER: &str = "fleet.multica-community.github.io/machine";
 
 pub async fn run(ctx: Arc<Ctx>) {
     let client = ctx.client.clone();
@@ -495,7 +495,7 @@ async fn write_status(ctx: &Ctx, machine: &Machine, status: &MachineStatus) -> R
         machine_metrics(machine, status),
     );
     let body = json!({
-        "apiVersion": "fleet.niki-on-github.github.io/v1alpha1",
+        "apiVersion": "fleet.multica-community.github.io/v1alpha1",
         "kind": "Machine",
         "status": status,
     });
@@ -1085,7 +1085,7 @@ spec:
   selector: {matchLabels: {a: b}}
   template:
     metadata:
-      annotations: {fleet.niki-on-github.github.io/applied-hash: h1}
+      annotations: {fleet.multica-community.github.io/applied-hash: h1}
     spec:
       runtimeClassName: kata
       containers:
@@ -1290,7 +1290,7 @@ status: {replicas: 1, readyReplicas: 1}
         let a = |retention: &str| -> Account {
             serde_yaml::from_str(&format!(
                 r#"
-apiVersion: fleet.niki-on-github.github.io/v1alpha1
+apiVersion: fleet.multica-community.github.io/v1alpha1
 kind: Account
 metadata: {{name: alice}}
 spec:

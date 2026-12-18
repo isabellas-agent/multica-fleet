@@ -8,7 +8,7 @@ use crate::common::{Condition, NamespacedSecretRef};
 
 #[derive(CustomResource, Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[kube(
-    group = "fleet.niki-on-github.github.io",
+    group = "fleet.multica-community.github.io",
     version = "v1alpha1",
     kind = "Account",
     status = "AccountStatus",

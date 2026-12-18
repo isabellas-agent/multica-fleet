@@ -8,7 +8,7 @@ use crate::common::Condition;
 
 #[derive(CustomResource, Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[kube(
-    group = "fleet.niki-on-github.github.io",
+    group = "fleet.multica-community.github.io",
     version = "v1alpha1",
     kind = "Machine",
     namespaced,
@@ -77,9 +77,9 @@ pub struct MachineStorage {
 /// Set on the volumes of a deleted machine when they are kept (`storage-reclaim-policy: Retain`):
 /// RFC 3339 time of the release, so the retention sweep knows when to delete them and the portal
 /// can show them with their expiry.
-pub const RELEASED_ANNOTATION: &str = "fleet.niki-on-github.github.io/released-at";
+pub const RELEASED_ANNOTATION: &str = "fleet.multica-community.github.io/released-at";
 /// Label next to [`RELEASED_ANNOTATION`], so the sweep and the portal can list kept volumes cheaply.
-pub const RELEASED_LABEL: &str = "fleet.niki-on-github.github.io/released";
+pub const RELEASED_LABEL: &str = "fleet.multica-community.github.io/released";
 /// Volume suffix → the machine name it belonged to (`web-home` → `web`).
 pub const VOLUMES: [&str; 3] = ["home", "data", "docker"];
 

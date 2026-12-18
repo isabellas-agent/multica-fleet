@@ -272,7 +272,7 @@ mod copy_tests {
     #[test]
     fn copies_only_marked_valid_own_secrets() {
         let a: Account = serde_yaml::from_str(
-            "apiVersion: fleet.niki-on-github.github.io/v1alpha1\nkind: Account\nmetadata: {name: alice, uid: u}\nspec: {owner: {issuer: i, subject: s}, multica: {userID: m, keySecretRef: {namespace: fleet-system, name: k}}}",
+            "apiVersion: fleet.multica-community.github.io/v1alpha1\nkind: Account\nmetadata: {name: alice, uid: u}\nspec: {owner: {issuer: i, subject: s}, multica: {userID: m, keySecretRef: {namespace: fleet-system, name: k}}}",
         )
         .unwrap();
         let c = copies(
@@ -443,7 +443,7 @@ mod tests {
     fn account(max: Option<u32>) -> Account {
         let mut a: Account = serde_yaml::from_str(&format!(
             r#"
-apiVersion: fleet.niki-on-github.github.io/v1alpha1
+apiVersion: fleet.multica-community.github.io/v1alpha1
 kind: Account
 metadata: {{name: alice, uid: "11111111-2222-3333-4444-555555555555"}}
 spec:

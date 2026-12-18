@@ -81,7 +81,7 @@ the generated catalog.
 The web UI shows no example manifests (no credentials or placeholders in the UI). Examples:
 
 ```yaml
-apiVersion: fleet.niki-on-github.github.io/v1alpha1
+apiVersion: fleet.multica-community.github.io/v1alpha1
 kind: MachineProfile
 metadata: {name: default, namespace: fleet-system}
 spec:
@@ -92,7 +92,7 @@ spec:
   resources: {cpuLimit: "8", memoryLimit: 16Gi}
   storage: {data: 100Gi}
 ---
-apiVersion: fleet.niki-on-github.github.io/v1alpha1
+apiVersion: fleet.multica-community.github.io/v1alpha1
 kind: McpServer
 metadata: {name: gitea, namespace: fleet-system}
 spec:
@@ -104,7 +104,7 @@ spec:
     GITEA_HOST: https://git.internal
     GITEA_ACCESS_TOKEN: "${GITEA_TOKEN}"  # from the agent's profiles, per task
 ---
-apiVersion: fleet.niki-on-github.github.io/v1alpha1
+apiVersion: fleet.multica-community.github.io/v1alpha1
 kind: PiSharedProvider
 metadata: {name: gateway, namespace: fleet-system}
 spec:
@@ -124,7 +124,7 @@ spec:
       contextWindow: 128000
       maxTokens: 16384
 ---
-apiVersion: fleet.niki-on-github.github.io/v1alpha1
+apiVersion: fleet.multica-community.github.io/v1alpha1
 kind: SharedSkillset
 metadata: {name: devops, namespace: fleet-system}
 spec:
@@ -149,7 +149,7 @@ remains active. This is L3/L4 policy, so destinations are CIDR blocks or label s
 hostnames.
 
 ```yaml
-apiVersion: fleet.niki-on-github.github.io/v1alpha1
+apiVersion: fleet.multica-community.github.io/v1alpha1
 kind: MachineProfile
 metadata: {name: restricted, namespace: fleet-system}
 spec:
@@ -295,7 +295,7 @@ controller (`backup.*` values, `FLEET_BACKUP_*`; off by default). Pick the volum
   applies for every selected PVC in the PVC's namespace, with the PVC as owner reference — they are
   deleted together with the volume (machine deleted under `Delete`, or a kept volume expired).
   Placeholders: `${NAMESPACE}`, `${PVC}`, `${MACHINE}`, `${ACCOUNT}`, `${VOLUME}`. Every object gets
-  the label `fleet.niki-on-github.github.io/backup-of=<pvc>`. The controller needs RBAC for the kinds:
+  the label `fleet.multica-community.github.io/backup-of=<pvc>`. The controller needs RBAC for the kinds:
   add them to `backup.rbacRules`. Example for VolSync with restic:
 
   ```yaml
@@ -321,7 +321,7 @@ controller (`backup.*` values, `FLEET_BACKUP_*`; off by default). Pick the volum
   Objects are applied every machine round with server-side apply; failures show in the machine's
   `StorageApplied` condition and in `fleet_backup_objects_failed_total`. Objects no longer rendered
   by a changed template are not deleted: remove them with
-  `kubectl delete <kind> -A -l fleet.niki-on-github.github.io/backup-of`.
+  `kubectl delete <kind> -A -l fleet.multica-community.github.io/backup-of`.
 
 Labels, annotations and objects never restart a machine (they are not part of the pod template).
 Restores are a manual step of the backup tool: stop the machine (pause), restore into

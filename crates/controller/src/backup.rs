@@ -3,7 +3,7 @@
 //! Each rendered object gets the PVC as owner, so Kubernetes deletes it together with the volume
 //! (machine deleted with `Delete`, or a kept volume expired). Objects are applied with server-side
 //! apply every round; objects a changed template no longer renders are not pruned — they carry the
-//! label `fleet.niki-on-github.github.io/backup-of=<pvc>` for a manual cleanup.
+//! label `fleet.multica-community.github.io/backup-of=<pvc>` for a manual cleanup.
 
 use std::collections::HashMap;
 use std::sync::Mutex;

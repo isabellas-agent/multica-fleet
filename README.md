@@ -59,7 +59,7 @@ design and a few copied rootfs scripts is
 | **machine** (`images/machine`) | StatefulSet, 1 replica | Multica daemon with a user key in a Kata VM: CLIs, OmniSession, rootful or rootless Docker, Nix, Chrome/Playwright, `fleet-agent`. |
 | **fleet-agent** (`crates/fleet-agent`) | process inside the machine pod | Bearer-token HTTP on `:8443`: `GET /healthz`, `/v1/status` (daemon `/health`), `/v1/disk`, `/v1/stats` (CPU/memory/processes/network history), `/v1/usage` (machine CLI plan limits), `/v1/tasks` (running CLIs), `POST /v1/drain`, `GET /v1/terminal` (WebSocket PTY), `PUT /v1/files`, `GET /v1/login-file`, `GET /v1/login-files`, `/v1/workspaces`, `/v1/workspaces/delete`, `POST /v1/maintenance`; task-start subcommands (`env-profile`, `cold-resume`, `handoff`, `history`, `cli-proxy`, `profiles-summary`, `sync-profiles`). |
 
-API group `fleet.niki-on-github.github.io/v1alpha1`:
+API group `fleet.multica-community.github.io/v1alpha1`:
 
 | Kind | Scope | What it is |
 |---|---|---|
@@ -216,13 +216,13 @@ kubectl create namespace fleet-system
    ```sh
    helm install fleet charts/multica-fleet -n fleet-system -f my-values.yaml
    kubectl -n fleet-system rollout status deploy/fleet-controller deploy/fleet-portal
-   kubectl get crd | grep fleet.niki-on-github
+   kubectl get crd | grep fleet.multica-community
    ```
 
 4. Machine profiles (admins, declarative — keep them in Git next to the HelmRelease):
 
    ```yaml
-   apiVersion: fleet.niki-on-github.github.io/v1alpha1
+   apiVersion: fleet.multica-community.github.io/v1alpha1
    kind: MachineProfile
    metadata: {name: default, namespace: fleet-system}
    spec:

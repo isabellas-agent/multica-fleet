@@ -861,7 +861,7 @@ mod tests {
         let account = |retention: &str| -> Account {
             serde_yaml::from_str(&format!(
                 r#"
-apiVersion: fleet.niki-on-github.github.io/v1alpha1
+apiVersion: fleet.multica-community.github.io/v1alpha1
 kind: Account
 metadata: {{name: alice}}
 spec:

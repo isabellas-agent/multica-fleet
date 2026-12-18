@@ -144,7 +144,7 @@ pub fn env_profiles_secret(account: &str, profiles: &BTreeMap<String, Value>) ->
                 (ACCOUNT_LABEL.into(), account.into()),
                 (COPY_LABEL.into(), "true".into()),
                 (
-                    "fleet.niki-on-github.github.io/kind".into(),
+                    "fleet.multica-community.github.io/kind".into(),
                     "env-profiles".into(),
                 ),
                 ("app.kubernetes.io/managed-by".into(), MANAGER.into()),

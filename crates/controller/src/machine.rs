@@ -39,7 +39,7 @@ pub fn device_name(account: &str, machine: &str) -> String {
 /// Block device the entrypoint formats and mounts for Docker data.
 pub const DOCKER_DEVICE: &str = "/dev/docker-disk";
 /// Annotation on the pod template with the hash of all inputs (detects pending changes).
-pub const HASH_ANNOTATION: &str = "fleet.niki-on-github.github.io/applied-hash";
+pub const HASH_ANNOTATION: &str = "fleet.multica-community.github.io/applied-hash";
 pub use api::machine::{RELEASED_ANNOTATION, RELEASED_LABEL, VOLUMES, machine_of_pvc};
 
 /// Directory of the fleet-agent token (`token`) in the machine; see `fleet.sh`.
@@ -595,7 +595,7 @@ mod tests {
     fn account(retention: &str) -> Account {
         serde_yaml::from_str(&format!(
             r#"
-apiVersion: fleet.niki-on-github.github.io/v1alpha1
+apiVersion: fleet.multica-community.github.io/v1alpha1
 kind: Account
 metadata: {{name: alice, uid: "a"}}
 spec:
@@ -610,7 +610,7 @@ spec:
     fn machine(extra: &str) -> Machine {
         serde_yaml::from_str(&format!(
             r#"
-apiVersion: fleet.niki-on-github.github.io/v1alpha1
+apiVersion: fleet.multica-community.github.io/v1alpha1
 kind: Machine
 metadata: {{name: web, namespace: fleet-alice, uid: "m"}}
 spec:
@@ -782,7 +782,7 @@ spec:
             .as_ref()
             .unwrap();
         assert_eq!(
-            selector.get("fleet.niki-on-github.github.io/machine"),
+            selector.get("fleet.multica-community.github.io/machine"),
             Some(&"web".to_string())
         );
         // A rule without `to`/`ports` allows every egress destination.
@@ -799,7 +799,7 @@ spec:
             ("FLEET_BACKUP_VOLUMES", "home"),
             (
                 "FLEET_BACKUP_PVC_LABELS",
-                "backup=daily,fleet.niki-on-github.github.io/machine=evil",
+                "backup=daily,fleet.multica-community.github.io/machine=evil",
             ),
             ("FLEET_BACKUP_PVC_ANNOTATIONS", "k8up.io/backup=true"),
             (

@@ -21,7 +21,7 @@ why it works that way. `../README.md` is the short project README and install gu
 
 ## Conventions
 
-- API group `fleet.niki-on-github.github.io`, version `v1alpha1`, kinds `Account` (cluster-scoped),
+- API group `fleet.multica-community.github.io`, version `v1alpha1`, kinds `Account` (cluster-scoped),
   `Machine`, `MachineProfile`, `McpServer`, `PiSharedProvider`, `SharedSkillset`.
 - Installation lives in namespace `fleet-system`; each account gets `fleet-<account>`.
 - Installation settings are environment variables with the `FLEET_` prefix

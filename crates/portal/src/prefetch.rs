@@ -29,7 +29,7 @@ use kube::api::{DeleteParams, ListParams, ObjectMeta, Patch, PatchParams};
 use api::SYSTEM_NAMESPACE;
 
 pub const NAME: &str = "machine-image-prefetch";
-const STAMP: &str = "fleet.niki-on-github.github.io/prefetch-at";
+const STAMP: &str = "fleet.multica-community.github.io/prefetch-at";
 
 /// DaemonSet name for one image (stable, DNS-safe: FNV-1a hash of the reference).
 pub fn name_for(image: &str) -> String {
@@ -51,7 +51,7 @@ pub fn daemonset(image: &str, stamp: &str) -> DaemonSet {
             crate::account::MANAGER.to_string(),
         ),
         (
-            "fleet.niki-on-github.github.io/prefetch".to_string(),
+            "fleet.multica-community.github.io/prefetch".to_string(),
             name.clone(),
         ),
     ]);

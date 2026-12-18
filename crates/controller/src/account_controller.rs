@@ -20,7 +20,7 @@ use tracing::{info, warn};
 
 use crate::account::{KEY_SECRET, KEY_SOURCE_FIELD, MANAGER, copies, desired};
 
-pub const FINALIZER: &str = "fleet.niki-on-github.github.io/account";
+pub const FINALIZER: &str = "fleet.multica-community.github.io/account";
 
 pub use crate::Ctx;
 
@@ -357,7 +357,7 @@ async fn apply(account: &Account, ctx: &Ctx) -> Result<Action, Error> {
     // write only on change: every status write is a watch event that reconciles again
     if !status_matches(account, &wanted) {
         let status = json!({
-            "apiVersion": "fleet.niki-on-github.github.io/v1alpha1",
+            "apiVersion": "fleet.multica-community.github.io/v1alpha1",
             "kind": "Account",
             "status": wanted,
         });

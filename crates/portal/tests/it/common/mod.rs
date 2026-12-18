@@ -14,11 +14,11 @@ pub fn http() -> reqwest::Client {
     HTTP.get_or_init(reqwest::Client::new).clone()
 }
 
-pub const ACCOUNTS: &str = "/apis/fleet.niki-on-github.github.io/v1alpha1/accounts";
+pub const ACCOUNTS: &str = "/apis/fleet.multica-community.github.io/v1alpha1/accounts";
 
 pub fn account(name: &str, issuer: &str, subject: &str, multica_user: &str) -> Value {
     json!({
-        "apiVersion": "fleet.niki-on-github.github.io/v1alpha1",
+        "apiVersion": "fleet.multica-community.github.io/v1alpha1",
         "kind": "Account",
         "metadata": {"name": name},
         "spec": {
@@ -35,11 +35,11 @@ pub async fn kube(items: Vec<Value>) -> MockServer {
     kube_with(items, vec![]).await
 }
 
-pub const NS_API: &str = "/apis/fleet.niki-on-github.github.io/v1alpha1/namespaces";
+pub const NS_API: &str = "/apis/fleet.multica-community.github.io/v1alpha1/namespaces";
 
 pub fn machine(name: &str, phase: &str, paused: bool, pending: &[&str]) -> Value {
     json!({
-        "apiVersion": "fleet.niki-on-github.github.io/v1alpha1", "kind": "Machine",
+        "apiVersion": "fleet.multica-community.github.io/v1alpha1", "kind": "Machine",
         "metadata": {"name": name},
         "spec": {"displayName": format!("{name} box"), "profile": "default", "paused": paused},
         "status": {"phase": phase, "node": "n1", "activeTasks": 1, "pendingChanges": pending}
@@ -48,7 +48,7 @@ pub fn machine(name: &str, phase: &str, paused: bool, pending: &[&str]) -> Value
 
 fn list(kind: &str, items: Vec<Value>) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_json(json!({
-        "apiVersion": "fleet.niki-on-github.github.io/v1alpha1",
+        "apiVersion": "fleet.multica-community.github.io/v1alpha1",
         "kind": kind, "metadata": {}, "items": items,
     }))
 }
@@ -65,7 +65,7 @@ pub async fn kube_with(items: Vec<Value>, machines: Vec<Value>) -> MockServer {
         .await;
     Mock::given(method("GET"))
         .and(path(
-            "/apis/fleet.niki-on-github.github.io/v1alpha1/machines",
+            "/apis/fleet.multica-community.github.io/v1alpha1/machines",
         ))
         .respond_with(list("MachineList", machines.clone()))
         .mount(&s)
@@ -102,7 +102,7 @@ pub async fn kube_with(items: Vec<Value>, machines: Vec<Value>) -> MockServer {
         .respond_with(list(
             "MachineProfileList",
             vec![json!({
-                "apiVersion": "fleet.niki-on-github.github.io/v1alpha1", "kind": "MachineProfile",
+                "apiVersion": "fleet.multica-community.github.io/v1alpha1", "kind": "MachineProfile",
                 "metadata": {"name": "default", "namespace": "fleet-system"},
                 "spec": {"image": "img:1"}
             })],
@@ -128,7 +128,7 @@ pub async fn kube_with(items: Vec<Value>, machines: Vec<Value>) -> MockServer {
     Mock::given(wiremock::matchers::any())
         .and(path_regex(prof))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "apiVersion": "fleet.niki-on-github.github.io/v1alpha1", "kind": "MachineProfile",
+            "apiVersion": "fleet.multica-community.github.io/v1alpha1", "kind": "MachineProfile",
             "metadata": {"name": "x"}, "spec": {"image": "img:1"}
         })))
         .mount(&s)
@@ -141,7 +141,7 @@ pub async fn kube_with(items: Vec<Value>, machines: Vec<Value>) -> MockServer {
     Mock::given(method("GET"))
         .and(path(ACCOUNTS))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "apiVersion": "fleet.niki-on-github.github.io/v1alpha1",
+            "apiVersion": "fleet.multica-community.github.io/v1alpha1",
             "kind": "AccountList", "metadata": {}, "items": items,
         })))
         .mount(&s)
@@ -153,12 +153,12 @@ pub async fn kube_with(items: Vec<Value>, machines: Vec<Value>) -> MockServer {
             "McpServerList",
             vec![
                 json!({
-                    "apiVersion": "fleet.niki-on-github.github.io/v1alpha1", "kind": "McpServer",
+                    "apiVersion": "fleet.multica-community.github.io/v1alpha1", "kind": "McpServer",
                     "metadata": {"name": "docs", "namespace": "fleet-system"},
                     "spec": {"url": "https://docs.example/mcp", "description": "Docs search"}
                 }),
                 json!({
-                    "apiVersion": "fleet.niki-on-github.github.io/v1alpha1", "kind": "McpServer",
+                    "apiVersion": "fleet.multica-community.github.io/v1alpha1", "kind": "McpServer",
                     "metadata": {"name": "gitea", "namespace": "fleet-system"},
                     "spec": {"command": "gitea-mcp", "groups": ["dev"],
                              "env": {"GITEA_TOKEN": "${GITEA_TOKEN}"}}
@@ -173,7 +173,7 @@ pub async fn kube_with(items: Vec<Value>, machines: Vec<Value>) -> MockServer {
         .respond_with(list(
             "PiSharedProviderList",
             vec![json!({
-                "apiVersion": "fleet.niki-on-github.github.io/v1alpha1",
+                "apiVersion": "fleet.multica-community.github.io/v1alpha1",
                 "kind": "PiSharedProvider",
                 "metadata": {"name": "gateway", "namespace": "fleet-system"},
                 "spec": {
@@ -198,7 +198,7 @@ pub async fn kube_with(items: Vec<Value>, machines: Vec<Value>) -> MockServer {
             "SharedSkillsetList",
             vec![
                 json!({
-                    "apiVersion": "fleet.niki-on-github.github.io/v1alpha1",
+                    "apiVersion": "fleet.multica-community.github.io/v1alpha1",
                     "kind": "SharedSkillset",
                     "metadata": {"name": "team", "namespace": "fleet-system"},
                     "spec": {
@@ -207,7 +207,7 @@ pub async fn kube_with(items: Vec<Value>, machines: Vec<Value>) -> MockServer {
                     }
                 }),
                 json!({
-                    "apiVersion": "fleet.niki-on-github.github.io/v1alpha1",
+                    "apiVersion": "fleet.multica-community.github.io/v1alpha1",
                     "kind": "SharedSkillset",
                     "metadata": {"name": "devops", "namespace": "fleet-system"},
                     "spec": {
@@ -217,7 +217,7 @@ pub async fn kube_with(items: Vec<Value>, machines: Vec<Value>) -> MockServer {
                     }
                 }),
                 json!({
-                    "apiVersion": "fleet.niki-on-github.github.io/v1alpha1",
+                    "apiVersion": "fleet.multica-community.github.io/v1alpha1",
                     "kind": "SharedSkillset",
                     "metadata": {"name": "broken", "namespace": "fleet-system"},
                     "spec": {"skills": {"bad/name": "x"}}
