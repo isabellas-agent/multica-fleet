@@ -8,5 +8,6 @@ mod machines;
 mod oidc_flow;
 mod onboarding;
 mod skeleton;
+mod skills;
 mod terminal;
 mod usage;

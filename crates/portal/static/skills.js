@@ -181,7 +181,7 @@
     inputs.forEach(function (i) { if (i.files && i.files.length) any = true; });
     if (!any) {
       e.preventDefault();
-      window.alert('Choose a markdown file or a folder to upload.');
+      window.alert('Choose a markdown file, a folder or a ZIP file to upload.');
     }
   });
 })();

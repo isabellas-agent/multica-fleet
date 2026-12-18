@@ -93,17 +93,18 @@
     <div class="modal-body stack">
       <input type="hidden" name="csrf" value="{{ user.csrf }}">
       <label>Skill set <small>uploads go into this set</small>
-        <select name="set" data-upload-set required>
+        <select name="set" data-upload-set>
           {% for s in sets %}<option value="{{ s.name }}"{% if s.name == open_set.as_str() %} selected{% endif %}>{{ s.name }}</option>{% endfor %}
+          <option value="">New set from ZIP</option>
         </select>
       </label>
-      {% if sets.is_empty() %}<p class="hint">Create a skill set first (the folder button in the explorer), then upload into it.</p>{% endif %}
-      <label>Markdown file(s) <small>one skill per .md file</small><input type="file" name="files" accept=".md,.markdown,text/markdown" multiple></label>
+      {% if sets.is_empty() %}<p class="hint">Create a skill set first (the folder button in the explorer), or upload a skill set ZIP to create one.</p>{% endif %}
+      <label>Markdown files or ZIP <small>one skill per .md file, or a skill set ZIP</small><input type="file" name="files" accept=".md,.markdown,.zip,text/markdown,application/zip" multiple></label>
       <label>Folder <small>a folder of .md skills, or a skill folder with SKILL.md</small><input type="file" name="files" webkitdirectory></label>
     </div>
     <footer class="modal-foot">
       <button type="button" class="secondary" data-close-dialog>Cancel</button>
-      <button type="submit"{% if sets.is_empty() %} disabled{% endif %}>Upload</button>
+      <button type="submit">Upload</button>
     </footer>
   </form>
 </dialog>
