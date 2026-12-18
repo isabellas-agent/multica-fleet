@@ -114,7 +114,11 @@ pub fn parse(yaml: &str) -> Result<Vec<Provider>, Invalid> {
         }
         let issuer = reqwest::Url::parse(&p.issuer).ok();
         let loopback = issuer.as_ref().is_some_and(|u| {
-            u.scheme() == "http" && matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "::1"))
+            u.scheme() == "http"
+                && matches!(
+                    u.host_str(),
+                    Some("localhost" | "127.0.0.1" | "::1" | "[::1]")
+                )
         });
         if !issuer.as_ref().is_some_and(|u| u.scheme() == "https") && !loopback {
             return Err(Invalid(format!(

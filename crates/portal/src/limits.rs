@@ -173,7 +173,10 @@ async fn of_subscription_with(
     let max_age = if refresh { MIN_REFRESH } else { TTL };
     let mut out = vec![];
     for (kind, cred) in credentials(sub, plan_limits::now_secs()) {
-        if !ep.enabled(kind) {
+        let probe_enabled = probe_fallback.is_some_and(|(probe_ep, _, _)| {
+            kind == Kind::Claude && probe_ep.claude_probe_url != "off"
+        });
+        if !ep.enabled(kind) && !probe_enabled {
             continue;
         }
         let mut checked = checker.check(http, ep, kind, &cred, max_age).await;
