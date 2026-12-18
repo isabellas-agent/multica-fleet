@@ -120,7 +120,10 @@ pub fn parse(yaml: &str) -> Result<Vec<Provider>, Invalid> {
                     Some("localhost" | "127.0.0.1" | "::1" | "[::1]")
                 )
         });
-        if !issuer.as_ref().is_some_and(|u| u.scheme() == "https") && !loopback {
+        let https = issuer
+            .as_ref()
+            .is_some_and(|u| u.scheme() == "https" && u.host_str().is_some());
+        if !https && !loopback {
             return Err(Invalid(format!(
                 "{}: issuer must be an https URL (or http for localhost only)",
                 p.id
@@ -209,6 +212,7 @@ providers:
         assert!(parse(&one("").replace("https://i", "http://127.0.0.1.evil")).is_err());
         assert!(parse(&one("").replace("https://i", "http://127.0.0.1:8080")).is_ok());
         assert!(parse(&one("").replace("https://i", "http://localhost:8080")).is_ok());
+        assert!(parse(&one("").replace("https://i", "https://")).is_err());
         let twice = format!(
             "{}\n  - {{id: a, displayName: A, issuer: 'https://i', clientID: c, clientSecretRef: {{name: s, key: k}}}}",
             one("")

@@ -47,8 +47,11 @@ pub use plan_limits::{LimitGroup, Window};
 pub fn parse_list<T: serde::de::DeserializeOwned>(v: Option<&Value>) -> (Vec<T>, Option<String>) {
     match v {
         None | Some(Value::Null) => (vec![], None),
-        Some(Value::Array(_)) => (
-            serde_json::from_value(v.cloned().unwrap_or(Value::Null)).unwrap_or_default(),
+        Some(Value::Array(items)) => (
+            items
+                .iter()
+                .filter_map(|item| serde_json::from_value(item.clone()).ok())
+                .collect(),
             None,
         ),
         Some(Value::Object(o)) => (
@@ -592,5 +595,17 @@ mod tests {
         assert_eq!(duration(2.0 * 86400.0 + 4.0 * 3600.0), "2d 4h");
         assert_eq!(duration(-5.0), "0s");
         assert_eq!(fmt_time(0.0), "1970-01-01 00:00 UTC");
+    }
+
+    #[test]
+    fn malformed_list_items_do_not_hide_good_groups() {
+        let groups: Vec<LimitGroup> = parse_list(Some(&json!([
+            {"checked_at": 1.0, "windows": []},
+            "bad-item",
+            {"checked_at": 2.0, "windows": []}
+        ])))
+        .0;
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[1].checked_at, Some(2.0));
     }
 }
