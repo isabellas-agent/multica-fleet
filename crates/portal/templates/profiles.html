@@ -25,6 +25,7 @@
       <dt>Image</dt><dd><code>{{ p.image }}</code></dd>
       <dt>Runtime class</dt><dd><code>{{ p.runtime_class }}</code></dd>
       <dt>Docker</dt><dd>{% if p.docker %}<span class="badge ok">rootful dockerd</span>{% else %}<span class="badge idle">off</span>{% endif %}</dd>
+      <dt>Egress</dt><dd>{% if p.egress.is_empty() %}<span class="hint">allow all</span>{% else %}{% for n in p.egress %}<span class="tag">{{ n }}</span> {% endfor %}{% endif %}</dd>
       <dt>CLIs</dt><dd>{% for c in p.clis %}<span class="tag">{{ c }}</span> {% else %}<span class="hint">all of the image</span>{% endfor %}</dd>
       <dt>Parallel tasks</dt><dd>{{ p.max_concurrent_tasks }}</dd>
       <dt>Resources</dt><dd>{{ p.resources }}</dd>

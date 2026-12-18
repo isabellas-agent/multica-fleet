@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use api::config::{ReclaimPolicy, go_duration};
+use api::profile::{EgressPeer, EgressPort, EgressPreset};
 use api::{ACCOUNT_LABEL, Account, Config, MACHINE_LABEL, Machine, MachineProfileSpec};
 use k8s_openapi::ByteString;
 use k8s_openapi::api::apps::v1::{StatefulSet, StatefulSetSpec};
@@ -14,9 +15,13 @@ use k8s_openapi::api::core::v1::{
     SecretVolumeSource, SecurityContext, Service, ServicePort, ServiceSpec, Toleration, Volume,
     VolumeDevice, VolumeMount, VolumeResourceRequirements,
 };
-use k8s_openapi::api::networking::v1::{NetworkPolicy, NetworkPolicyEgressRule, NetworkPolicySpec};
+use k8s_openapi::api::networking::v1::{
+    IPBlock, NetworkPolicy, NetworkPolicyEgressRule, NetworkPolicyPeer, NetworkPolicyPort,
+    NetworkPolicySpec,
+};
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
+use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
 use kube::{Resource, ResourceExt};
 
 use crate::account::{KEY_SECRET, MACHINE_SERVICE_ACCOUNT, MANAGER};
@@ -107,6 +112,49 @@ pub fn egress_name(machine: &str) -> String {
 
 fn q(s: &str) -> Quantity {
     Quantity(s.to_string())
+}
+
+fn selector(labels: &BTreeMap<String, String>) -> LabelSelector {
+    LabelSelector {
+        match_labels: Some(labels.clone()),
+        ..Default::default()
+    }
+}
+
+fn egress_peer(peer: &EgressPeer) -> NetworkPolicyPeer {
+    NetworkPolicyPeer {
+        ip_block: peer.ip_block.as_ref().map(|b| IPBlock {
+            cidr: b.cidr.clone(),
+            except: (!b.except.is_empty()).then(|| b.except.clone()),
+        }),
+        namespace_selector: peer.namespace_selector.as_ref().map(selector),
+        pod_selector: peer.pod_selector.as_ref().map(selector),
+    }
+}
+
+fn egress_port(port: &EgressPort) -> NetworkPolicyPort {
+    NetworkPolicyPort {
+        port: port.port.map(|p| IntOrString::Int(i32::from(p))),
+        protocol: Some(port.protocol.as_str().into()),
+        ..Default::default()
+    }
+}
+
+fn egress_rule(preset: &EgressPreset) -> NetworkPolicyEgressRule {
+    NetworkPolicyEgressRule {
+        to: (!preset.to.is_empty()).then(|| preset.to.iter().map(egress_peer).collect()),
+        ports: (!preset.ports.is_empty()).then(|| preset.ports.iter().map(egress_port).collect()),
+    }
+}
+
+/// Empty `egress` keeps the historical allow-all rule. Presets replace it with one rule each;
+/// Kubernetes unions the rules (and the account namespace's `allow-dns` rule) with this policy.
+fn egress_rules(profile: &MachineProfileSpec) -> Vec<NetworkPolicyEgressRule> {
+    if profile.egress.is_empty() {
+        vec![NetworkPolicyEgressRule::default()]
+    } else {
+        profile.egress.iter().map(egress_rule).collect()
+    }
 }
 
 /// Builds the StatefulSet and headless Service of a machine.
@@ -439,9 +487,9 @@ pub fn desired(
 
     // ---- egress
     // `Account` installs default-deny (Ingress+Egress) plus DNS in the user namespace; a machine
-    // alone would never reach the Multica server, registries or the internet. Give it an explicit
-    // allow-all egress policy: the account's default-deny ingress still keeps other accounts out,
-    // and per-profile egress presets (`MachineProfile.spec.egress`) narrow this later (P4).
+    // alone would never reach the Multica server, registries or the internet. Empty
+    // `MachineProfile.spec.egress` keeps an allow-all egress policy; presets narrow it to their
+    // destinations and ports. The account's default-deny ingress still keeps other accounts out.
     let egress = NetworkPolicy {
         metadata: ObjectMeta {
             name: Some(egress_name(&name)),
@@ -456,8 +504,7 @@ pub fn desired(
                 ..Default::default()
             }),
             policy_types: Some(vec!["Egress".into()]),
-            // A rule without `to`/`ports` allows all egress.
-            egress: Some(vec![NetworkPolicyEgressRule::default()]),
+            egress: Some(egress_rules(profile)),
             ..Default::default()
         }),
     };
@@ -752,6 +799,86 @@ spec:
             &cfg(),
         );
         assert!(plain.pvcs.iter().all(|p| p.metadata.annotations.is_none()));
+    }
+
+    #[test]
+    fn egress_presets_become_network_policy_rules() {
+        let p = profile(
+            r#"image: img:1
+egress:
+  - name: multica
+    to:
+      - ipBlock: {cidr: 10.20.0.0/16}
+    ports:
+      - {protocol: TCP, port: 8080}
+  - name: internet
+    to:
+      - ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8]}
+      - namespaceSelector: {kubernetes.io/metadata.name: fleet-system}
+        podSelector: {app: cache}
+    ports:
+      - {protocol: TCP, port: 443}
+      - {protocol: UDP}
+  - name: any
+"#,
+        );
+        let o = desired(&machine(""), &p, &account("{}"), &cfg());
+        let rules = o.egress.spec.as_ref().unwrap().egress.as_ref().unwrap();
+        assert_eq!(rules.len(), 3);
+
+        let multica = &rules[0];
+        let to = multica.to.as_ref().unwrap();
+        assert_eq!(to.len(), 1);
+        let block = to[0].ip_block.as_ref().unwrap();
+        assert_eq!(block.cidr, "10.20.0.0/16");
+        assert_eq!(block.except, None);
+        assert!(to[0].namespace_selector.is_none() && to[0].pod_selector.is_none());
+        let ports = multica.ports.as_ref().unwrap();
+        assert_eq!(ports.len(), 1);
+        assert_eq!(ports[0].protocol.as_deref(), Some("TCP"));
+        assert_eq!(ports[0].port, Some(IntOrString::Int(8080)));
+
+        let internet = &rules[1];
+        let to = internet.to.as_ref().unwrap();
+        assert_eq!(to.len(), 2);
+        let block = to[0].ip_block.as_ref().unwrap();
+        assert_eq!(block.cidr, "0.0.0.0/0");
+        assert_eq!(
+            block.except.as_deref(),
+            Some(&["10.0.0.0/8".to_string()][..])
+        );
+        assert_eq!(
+            to[1]
+                .namespace_selector
+                .as_ref()
+                .unwrap()
+                .match_labels
+                .as_ref()
+                .unwrap()["kubernetes.io/metadata.name"],
+            "fleet-system"
+        );
+        assert_eq!(
+            to[1]
+                .pod_selector
+                .as_ref()
+                .unwrap()
+                .match_labels
+                .as_ref()
+                .unwrap()["app"],
+            "cache"
+        );
+        let ports = internet.ports.as_ref().unwrap();
+        assert_eq!(
+            (ports[0].protocol.as_deref(), &ports[0].port),
+            (Some("TCP"), &Some(IntOrString::Int(443)))
+        );
+        assert_eq!(
+            (ports[1].protocol.as_deref(), &ports[1].port),
+            (Some("UDP"), &None)
+        );
+
+        // A preset with no `to`/`ports` is an explicit allow-all rule.
+        assert!(rules[2].to.is_none() && rules[2].ports.is_none());
     }
 
     #[test]

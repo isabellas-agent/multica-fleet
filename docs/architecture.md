@@ -34,13 +34,13 @@ JavaScript — the CSP is `default-src 'self'`.
 |---|---|---|
 | `Account` (`fa`) | cluster | One per login identity `(issuer, subject)` and per Multica user. Owns the namespace `fleet-<account>`, its quota, NetworkPolicies, ServiceAccount and the copy of the Multica key Secret. |
 | `Machine` (`fm`) | `fleet-<account>` | One machine: display name, machine profile, paused. Status: phase, node, image, active tasks, pending changes, runtimes, conditions. |
-| `MachineProfile` (`fmp`) | `fleet-system` only | What a machine runs: image, runtime class, Docker, CLIs, parallel tasks, resources, storage sizes, env, files, node selector, tolerations, egress, description. Declarative: admins apply them with kubectl/GitOps; profiles in other namespaces are ignored. The portal shows them read-only. |
+| `MachineProfile` (`fmp`) | `fleet-system` only | What a machine runs: image, runtime class, Docker, CLIs, parallel tasks, resources, storage sizes, env, files, node selector, tolerations, egress presets, description. Declarative: admins apply them with kubectl/GitOps; profiles in other namespaces are ignored. The portal shows them read-only. |
 | `McpServer` | `fleet-system` only | An MCP server and the OIDC groups that may use it (empty = everyone). Declarative only; resolved into the agent profiles by the account controller. |
 | `PiSharedProvider` | `fleet-system` only | A Pi/Oh My Pi model provider (`baseUrl`, `api`, `apiKey` or `apiKeySecretRef`, `compat`, `models`) with the OIDC groups that may use it (empty = everyone). Declarative only; the account controller merges matching providers into the generated Pi `models.json` and OMP `models.yml` and generates a `shared_<name>` env profile carrying a Secret-referenced key; the portal lists them (without keys) so users can pick a provider and model on the Agents page. |
 
 The controller adds the derived objects: `<machine>-home/-data/-docker` PVCs, a headless Service,
-a `<machine>-egress` NetworkPolicy, a `<machine>-fleet-agent` token Secret and the StatefulSet
-`<machine>`.
+a `<machine>-egress` NetworkPolicy (one egress rule per `MachineProfile.spec.egress` preset),
+a `<machine>-fleet-agent` token Secret and the StatefulSet `<machine>`.
 
 ## The life of a machine
 
@@ -144,11 +144,18 @@ cold: other workdir, own per-agent home. `agent-sandbox` therefore runs
 
 ## Network
 
-`fleet-<account>` is default-deny for ingress *and* egress (plus DNS). Machines get an
-allow-all egress NetworkPolicy (`<machine>-egress`) because they must reach the Multica server,
-registries and the internet; per-profile egress presets are an open point (see `status.md`). The
-portal and controller must reach the Multica server, the OIDC issuer and the machines'
-`fleet-agent` port; the cluster's NetworkPolicy in front of Multica must admit `fleet-system`.
+`fleet-<account>` is default-deny for ingress *and* egress (plus DNS). Each machine gets
+`<machine>-egress`, generated from its `MachineProfile.spec.egress` presets: empty keeps an
+allow-all rule, non-empty replaces it with one egress rule per preset (union of all rules).
+A preset matches destinations by `ipBlock` (CIDR, optional `except`) or
+`namespaceSelector`/`podSelector` labels, and ports by protocol (`TCP`/`UDP`/`SCTP`, default TCP)
+and optional number. The account namespace's `allow-dns` policy remains additive, so DNS is always
+allowed. The NetworkPolicy is applied every reconcile without restarting the machine, so edits to
+a profile's egress reach running machines. It still needs destination addresses: the Multica
+server, registries, git hosts and LLM gateway must be included when restricting egress (hostnames
+are not matched by NetworkPolicy). The portal and controller must reach the Multica server, the
+OIDC issuer and the machines' `fleet-agent` port; the cluster's NetworkPolicy in front of Multica
+must admit `fleet-system`.
 
 ## Security model
 

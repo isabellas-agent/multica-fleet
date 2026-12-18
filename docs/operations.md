@@ -4,7 +4,7 @@
 
 - Kubernetes with the [Kata Containers](https://katacontainers.io) runtime class the machines use
   (default `kata-qemu`), a storage class for `home`/`data` and one that supports
-  `volumeMode: Block` for the Docker volume.
+  `volumeMode: Block` for the Docker volume, and a CNI that enforces NetworkPolicy (e.g. Cilium).
 - A Multica server ≥ v0.15.0 reachable from the portal and the controller.
 - An OIDC provider (Kanidm, Entra ID, …) for the portal.
 - The chart is installed into namespace `fleet-system`; it refuses any other namespace.
@@ -112,6 +112,64 @@ spec:
       contextWindow: 128000
       maxTokens: 16384
 ```
+
+### Egress presets
+
+`MachineProfile.spec.egress` controls the machine's `<machine>-egress` NetworkPolicy. It is empty
+by default, which keeps the previous allow-all egress behavior. Each preset becomes one
+NetworkPolicy egress rule; rules are unioned, and the account namespace's `allow-dns` policy
+remains active. This is L3/L4 policy, so destinations are CIDR blocks or label selectors, not
+hostnames.
+
+```yaml
+apiVersion: fleet.niki-on-github.github.io/v1alpha1
+kind: MachineProfile
+metadata: {name: restricted, namespace: fleet-system}
+spec:
+  image: ghcr.io/isabellas-agent/multica-fleet-machine:main
+  docker: {enabled: true}
+  egress:
+    - name: multica-and-gateway
+      to:
+        - ipBlock: {cidr: 10.20.0.0/16}
+      ports:
+        - {protocol: TCP, port: 8080}
+        - {protocol: TCP, port: 4000}
+    - name: github
+      to:
+        - ipBlock: {cidr: 140.82.112.0/20}
+        - ipBlock: {cidr: 143.55.64.0/20}
+      ports:
+        - {protocol: TCP, port: 443}
+    - name: internet-https
+      to:
+        - ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8, 192.168.0.0/16]}
+      ports:
+        - {protocol: TCP, port: 443}
+    - name: in-cluster-cache
+      to:
+        - namespaceSelector: {kubernetes.io/metadata.name: fleet-system}
+          podSelector: {app: cache}
+      ports:
+        - {protocol: TCP, port: 6379}
+    - name: same-namespace-redis
+      to:
+        - podSelector: {app: redis}
+```
+
+- `to` is a list of peers; each peer is either `ipBlock` (`cidr`, optional `except` CIDRs that
+  must be inside it) or `namespaceSelector`/`podSelector` label maps (`podSelector` alone selects
+  pods in the machine's own namespace; an empty `{}` selector matches all). A peer cannot mix
+  `ipBlock` with selectors.
+- `ports` is a list of `{protocol, port}`: protocol defaults to `TCP` (`TCP`, `UDP`, `SCTP`);
+  omit `port` to allow all ports of that protocol. An empty `to` allows every destination and an
+  empty `ports` allows every port, so `- name: all` is an explicit allow-all preset.
+- Preset names must be non-empty and unique in the profile. Invalid profiles are rejected with
+  `ProfileInvalid` and shown with the reason on the portal's profiles page.
+- Changes are applied by the controller every reconcile (no machine restart needed). When
+  restricting egress, include the Multica server, container registries, git hosts, LLM gateways
+  and any other service your agents use; otherwise the daemon or tasks lose connectivity. Verify
+  with `kubectl -n fleet-<account> get netpol <machine>-egress -o yaml`.
 
 Subscription OAuth login files are shared per subscription on one machine
 (`/data/fleet-subscriptions/<name>/auth.json`, tied to the machine they were taken from); the

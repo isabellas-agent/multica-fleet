@@ -36,6 +36,8 @@ pub struct ProfileRow {
     pub image: String,
     pub runtime_class: String,
     pub docker: bool,
+    /// Names of `spec.egress` presets; empty = allow all egress.
+    pub egress: Vec<String>,
     pub env: Vec<String>,
     /// CLIs offered to the daemon; empty = all of the image.
     pub clis: Vec<String>,
@@ -85,6 +87,7 @@ pub fn row(p: &MachineProfile, cfg: &api::Config) -> ProfileRow {
         image: s.image.clone(),
         runtime_class: api::profile::runtime_class(s, cfg),
         docker: s.docker.enabled,
+        egress: s.egress.iter().map(|p| p.name.clone()).collect(),
         env: s.env.keys().cloned().collect(),
         placement,
         valid: api::profile::validate(s, cfg),
@@ -183,7 +186,7 @@ mod tests {
     fn rows_show_settings_and_validity() {
         let r = row(
             &profile(
-                "image: img:1\ndescription: GPU box\nenv: {A: b}\nnodeSelector: {gpu: 'true'}\ntolerations: [{key: gpu}]",
+                "image: img:1\ndescription: GPU box\nenv: {A: b}\negress: [{name: gateway}, {name: git}]\nnodeSelector: {gpu: 'true'}\ntolerations: [{key: gpu}]",
             ),
             &cfg(),
         );
@@ -193,6 +196,7 @@ mod tests {
         assert_eq!(r.max_concurrent_tasks, 4);
         assert!(r.storage.contains("data 100Gi"), "{}", r.storage);
         assert_eq!(r.placement, ["gpu=true", "1 toleration(s)"]);
+        assert_eq!(r.egress, ["gateway", "git"]);
         assert!(r.valid.is_ok());
         let bad = row(&profile("image: img:1\nruntimeClassName: runc"), &cfg());
         assert!(bad.valid.unwrap_err().contains("Kata"));

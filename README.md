@@ -64,7 +64,7 @@ API group `fleet.niki-on-github.github.io/v1alpha1`:
 |---|---|---|
 | `Account` (`fa`) | cluster | one per login identity (`issuer`+`subject`) and Multica user; owns the namespace `fleet-<account>`, quota, NetworkPolicies and the copy of the key Secret |
 | `Machine` (`fm`) | namespaced (`fleet-<account>`) | one machine: display name, machine profile, paused |
-| `MachineProfile` (`fmp`) | namespaced, **`fleet-system` only** | what a machine runs: image, runtime class, Docker, CLIs, parallel tasks, resources, storage sizes, env, files, node selector, tolerations, egress, description. Declarative: admins apply them with kubectl / GitOps; every account may use every profile; profiles elsewhere are ignored |
+| `MachineProfile` (`fmp`) | namespaced, **`fleet-system` only** | what a machine runs: image, runtime class, Docker, CLIs, parallel tasks, resources, storage sizes, env, files, node selector, tolerations, egress presets, description. Declarative: admins apply them with kubectl / GitOps; every account may use every profile; profiles elsewhere are ignored |
 | `McpServer` | namespaced, **`fleet-system` only** | an MCP server (stdio command or http/sse url, env/headers with `${VAR}` placeholders) visible to the listed OIDC `groups` (empty = everyone). Declarative only; users add visible servers to their agent profiles |
 | `PiSharedProvider` | namespaced, **`fleet-system` only** | a Pi/Oh My Pi model provider (`baseUrl`, `api`, `apiKey` or `apiKeySecretRef`, `compat`, `models`) visible to the listed OIDC `groups` (empty = everyone); matching providers are merged into the generated Pi/OMP catalogs and can be picked (with a model) on the Agents page without a personal subscription |
 
@@ -81,8 +81,10 @@ Machine phases: `Pending`, `Starting`, `Online`, `UpdatePending`, `Draining`, `R
 Isolation and storage:
 
 - Namespace per account `fleet-<account>`; default-deny ingress+egress, ingress only from `fleet-system`,
-  DNS allowed. Each machine additionally gets an allow-all **egress** policy (it has to reach the Multica
-  server, registries and the internet); per-profile egress presets are P4.
+  DNS allowed. Each machine gets a `<machine>-egress` NetworkPolicy generated from its profile's
+  `spec.egress` presets: empty keeps allow-all egress; non-empty restricts it to the presets'
+  destinations (CIDR blocks or namespace/pod selectors) and ports. Preset rules are unioned and the
+  namespace's DNS rule stays active.
 - Kept volumes of deleted machines expire automatically (`retention.volumes`, default `14d`, `0` = keep
   forever), never count against the account quota, and can be deleted from the portal's machines page.
 - Volumes per machine, owned by the controller (not by the StatefulSet, so they can grow):
@@ -98,8 +100,8 @@ Isolation and storage:
 
 ### Cluster
 
-- Kubernetes with CRDs, server-side apply and NetworkPolicy. The crate types are built against 1.33
-  (`k8s-openapi` feature `v1_33`).
+- Kubernetes with CRDs, server-side apply and a CNI that enforces NetworkPolicy (e.g. Cilium). The
+  crate types are built against 1.33 (`k8s-openapi` feature `v1_33`).
 - **Kata Containers** as runtime class `kata-qemu` on the worker nodes (`privileged_without_host_devices
   = true`, e.g. kata-deploy). Machines are privileged containers and are only safe inside that VM.
   Different class names are possible per profile; `FLEET_MACHINE_KATA_RUNTIME_CLASSES` lists the ones
@@ -218,7 +220,7 @@ kubectl create namespace fleet-system
      description: Standard machine with Docker
      image: ghcr.io/isabellas-agent/multica-fleet-machine:sha-<short>
      docker: {enabled: true}      # needs a Kata runtime class
-     # runtimeClassName: kata-qemu, nodeSelector, tolerations, env, files: optional
+     # runtimeClassName: kata-qemu, nodeSelector, tolerations, env, files, egress: optional
    ```
 
    `kubectl apply -f` it (or let Flux/Argo CD do it). The portal lists profiles read-only on
@@ -294,6 +296,7 @@ into weekly PRs. `# renovate-digest:` versions (gh, Oh My Pi: version + SHA256) 
 |---|---|
 | `Machine` condition `WrongNamespace` | `Machine`s belong in `fleet-<account>`, never elsewhere. |
 | `ProfileNotFound` / `ProfileInvalid` | Apply the `MachineProfile` in `fleet-system` (profiles in other namespaces are ignored); Docker needs a Kata runtime class (`FLEET_MACHINE_KATA_RUNTIME_CLASSES`). The portal's "Machine profiles" page shows why a profile is invalid. |
+| Machine has no egress (daemon offline, registries/LLM unreachable) | `MachineProfile.spec.egress` presets replaced the allow-all rule: check `kubectl -n fleet-<account> get netpol <machine>-egress -o yaml` and include the Multica server, registries, git hosts and LLM gateway as CIDRs/selectors and ports (`docs/operations.md` → "Egress presets") |
 | Pod `Pending` | No node with the runtime class (`kubectl get runtimeclass`), block-mode class missing (`docker` PVC stays `Pending`) or not enough CPU/memory for the requests. |
 | `ImagePullBackOff` | The `main` tag moved or the image was never built: use an existing `sha-<short>`/tag and check `kubectl -n fleet-<account> describe pod <machine>-0`. |
 | `Account` not `Ready` | Controller logs (`kubectl -n fleet-system logs deploy/fleet-controller`); the key Secret must be in `fleet-system`. |

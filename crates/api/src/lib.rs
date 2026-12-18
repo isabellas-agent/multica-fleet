@@ -149,13 +149,26 @@ spec:
     - {configMapRef: {name: pi-models}, path: /home/agent/.pi/agent/models.json}
   nodeSelector: {}
   tolerations: []
-  egress: [llm-gateway, git, caches]
+  egress:
+    - name: llm-gateway
+      to: [{ipBlock: {cidr: 10.20.0.0/16}}]
+      ports: [{protocol: TCP, port: 4000}]
+    - name: git
+      to: [{ipBlock: {cidr: 140.82.112.0/20}}]
+      ports: [{protocol: TCP, port: 443}]
   sharing: {allAccounts: true}
 "#,
         )
         .unwrap();
         assert!(profile.spec.sharing.as_ref().unwrap().all_accounts);
         assert_eq!(profile.spec.max_concurrent_tasks, Some(4));
+        let egress: Vec<_> = profile
+            .spec
+            .egress
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(egress, ["llm-gateway", "git"]);
         let cfg = Config::from_vars([("FLEET_MULTICA_SERVER_URL", "http://m")]).unwrap();
         assert_eq!(profile::validate(&profile.spec, &cfg), Ok(()));
         let eff = profile::effective(&profile.spec, &cfg);
