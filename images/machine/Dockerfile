@@ -164,11 +164,14 @@ RUN \
 # --- OmniSession (session bundle/import engine for handoff across CLIs) ---------------------------
 # renovate: datasource=github-releases depName=bvolpato/omnisession
 ARG OMNI_VERSION=v0.10.8
-ARG OMNI_SHA256=c7a7c274956175d2a299183607760569afd9fd5a3abd284d883bc7963b01d28b
+# Verify against the release's published SHA256SUMS (as tea does) so Renovate can bump the version
+# without a manually maintained checksum; the file is fetched from the same pinned release tag.
 RUN set -eux; \
-  curl -fsSL -o /tmp/omni.tar.gz "https://github.com/bvolpato/omnisession/releases/download/${OMNI_VERSION}/omni-linux-x86_64.tar.gz"; \
-  echo "${OMNI_SHA256}  /tmp/omni.tar.gz" | sha256sum -c -; \
-  tar -xzf /tmp/omni.tar.gz -C /tmp; \
+  cd /tmp; \
+  curl -fsSL -o omni-linux-x86_64.tar.gz "https://github.com/bvolpato/omnisession/releases/download/${OMNI_VERSION}/omni-linux-x86_64.tar.gz"; \
+  curl -fsSL -o omni-SHA256SUMS "https://github.com/bvolpato/omnisession/releases/download/${OMNI_VERSION}/SHA256SUMS"; \
+  grep ' omni-linux-x86_64.tar.gz$' omni-SHA256SUMS | sha256sum -c -; \
+  tar -xzf omni-linux-x86_64.tar.gz; \
   if [ -f /tmp/omni ]; then install -m 0755 /tmp/omni /usr/local/bin/omni; \
   else f=$(find /tmp -maxdepth 2 -type f -name omni | head -1); install -m 0755 "$f" /usr/local/bin/omni; fi; \
   rm -rf /tmp/omni*; omni --version
