@@ -355,8 +355,7 @@ Restores are a manual step of the backup tool: stop the machine (pause), restore
 
 There is no automated e2e test: the controller and portal are tested against mock Kubernetes and
 Multica APIs (wiremock), and cluster behaviour is verified by hand; the fixed findings are listed in
-`status.md`. `spike/CHECKLIST.md` is the manifest-level
-checklist; `README.md` has the "Cluster test" section.
+`status.md`. `README.md` has the "Cluster test" checklist.
 
 When running a round: bump the GitRepository/image tags, apply the current `MachineProfile`s, then
 walk the checklist and write findings (severity, cause, workaround) into the issue.
