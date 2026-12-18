@@ -6,6 +6,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+plan-limits.workspace = true
 axum = { version = "0.8.9", features = ["ws"] }
 base64 = "0.22"
 futures-util = { version = "0.3.34", features = ["sink"] }

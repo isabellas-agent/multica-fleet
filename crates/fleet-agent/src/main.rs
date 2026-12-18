@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use fleet_agent::{AgentState, router, stats, terminal};
+use fleet_agent::{AgentState, router, stats, sync, terminal, usage, workspaces};
 use tracing_subscriber::EnvFilter;
 
 /// Environment: `FLEET_AGENT_TOKEN` or `FLEET_AGENT_TOKEN_FILE` (required),
@@ -9,16 +9,36 @@ use tracing_subscriber::EnvFilter;
 /// `FLEET_AGENT_DISK_PATHS` (default `/home/agent,/data,/data/docker`), `FLEET_AGENT_HOME`
 /// (default `$HOME`, else `/home/agent`), `FLEET_AGENT_SHELL` (default `/bin/bash -l`),
 /// `FLEET_LOGIN_COMMANDS` (login allow-list, default none), `FLEET_SHELL_IDLE_TIMEOUT_SECONDS`
-/// (default 1800), `FLEET_AGENT_USAGE_SCRIPT` (default the image's `usage_cli.py`; empty =
-/// disabled), `FLEET_AGENT_USAGE_TIMEOUT_SECONDS` (default 25), `FLEET_AGENT_USAGE_CACHE_SECONDS`
-/// (default 60), `FLEET_AGENT_STATS_SECONDS` (sample interval, default 5),
-/// `FLEET_AGENT_STATS_HISTORY` (kept samples, default 180; 0 = no sampling).
+/// (default 1800), `FLEET_AGENT_USAGE_CACHE_SECONDS` (plan limits per credential, default 300),
+/// `FLEET_AGENT_CLAUDE_LIMITS_URL` / `FLEET_AGENT_CLAUDE_PROBE_URL` (default `off`) /
+/// `FLEET_AGENT_CLAUDE_PROBE_MODEL` / `FLEET_AGENT_OPENCODE_GO_URL` (`off` disables one),
+/// `FLEET_AGENT_STATS_SECONDS` (sample interval, default 5), `FLEET_AGENT_STATS_HISTORY` (kept
+/// samples, default 180; 0 = no sampling), `FLEET_AGENT_PROFILE_SYNC_SECONDS` (default 5; 0 =
+/// off), `AGENT_PROFILES_DIR`, `AGENT_SUBSCRIPTIONS_DIR`, and the web UI's `WEBUI_*` workspace
+/// settings ([`workspaces::Config::from_env`]).
+///
+/// `fleet-agent sync-profiles` syncs the mounted profiles into the runner home once and exits.
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .init();
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+    let home = env("FLEET_AGENT_HOME").or_else(|| env("HOME"));
+    let sync_paths = sync::Paths {
+        profiles: env("AGENT_PROFILES_DIR")
+            .unwrap_or_else(|| sync::DEFAULT_PROFILES_DIR.into())
+            .into(),
+        subscriptions: env("AGENT_SUBSCRIPTIONS_DIR")
+            .or_else(|| env("FLEET_AGENT_SUBSCRIPTIONS_DIR"))
+            .unwrap_or_else(|| "/data/fleet-subscriptions".into())
+            .into(),
+        home: home.clone().unwrap_or_else(|| "/home/agent".into()).into(),
+    };
+    if std::env::args().nth(1).as_deref() == Some("sync-profiles") {
+        sync::sync_once(&sync_paths);
+        return Ok(());
+    }
     let token_env = env("FLEET_AGENT_TOKEN");
     let token_file = if token_env.is_none() {
         env("FLEET_AGENT_TOKEN_FILE")
@@ -48,7 +68,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(file) = token_file {
         state.token_file = Some(file.into());
     }
-    if let Some(home) = env("FLEET_AGENT_HOME").or_else(|| env("HOME")) {
+    if let Some(home) = home {
         state.home = home.into();
     }
     if let Some(dir) = env("FLEET_AGENT_SUBSCRIPTIONS_DIR") {
@@ -62,20 +82,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(secs) = env("FLEET_SHELL_IDLE_TIMEOUT_SECONDS") {
         state.idle_timeout = Duration::from_secs(secs.parse()?);
     }
-    if let Some(script) = env("FLEET_AGENT_USAGE_SCRIPT") {
-        state.usage_script = Some(script.into());
-    } else if std::env::var("FLEET_AGENT_USAGE_SCRIPT").is_ok_and(|v| v.trim().is_empty()) {
-        state.usage_script = None;
-    }
-    if let Some(secs) = env("FLEET_AGENT_USAGE_TIMEOUT_SECONDS") {
-        state.usage_timeout = Duration::from_secs(secs.parse()?);
-    }
     if let Some(secs) = env("FLEET_AGENT_USAGE_CACHE_SECONDS") {
         state.usage_cache_ttl = Duration::from_secs(secs.parse()?);
     }
-    if let Some(script) = env("FLEET_AGENT_WORKSPACES_SCRIPT") {
-        state.workspaces_script = Some(script.into());
-    }
+    let set = |v: &mut String, k: &str| {
+        if let Some(x) = env(k) {
+            *v = x;
+        }
+    };
+    let ep = &mut state.limit_endpoints;
+    set(&mut ep.claude_usage_url, "FLEET_AGENT_CLAUDE_LIMITS_URL");
+    set(&mut ep.claude_probe_url, "FLEET_AGENT_CLAUDE_PROBE_URL");
+    set(&mut ep.claude_probe_model, "FLEET_AGENT_CLAUDE_PROBE_MODEL");
+    set(&mut ep.go_url, "FLEET_AGENT_OPENCODE_GO_URL");
+    state.usage_sources = usage::Sources {
+        home: state.home.clone(),
+        claude_config_dir: env("CLAUDE_CONFIG_DIR").map(Into::into),
+        xdg_data_home: env("XDG_DATA_HOME").map(Into::into),
+        profiles_dir: sync_paths.profiles.clone(),
+        env_claude_token: env(usage::CLAUDE_TOKEN_VAR),
+        env_go_key: env(usage::GO_KEY_VAR),
+        ..Default::default()
+    };
+    state.workspaces = workspaces::Config::from_env(|k| std::env::var(k).ok());
     let stats_secs: f64 = env("FLEET_AGENT_STATS_SECONDS")
         .map(|v| v.parse())
         .transpose()?
@@ -91,6 +120,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ));
         sampler.clone().spawn();
         state.stats = Some(sampler);
+    }
+    let sync_secs: u64 = env("FLEET_AGENT_PROFILE_SYNC_SECONDS")
+        .map(|v| v.parse())
+        .transpose()?
+        .unwrap_or(5);
+    if sync_secs > 0 {
+        sync::spawn(sync_paths, Duration::from_secs(sync_secs));
     }
     let state = Arc::new(state);
     let listener = tokio::net::TcpListener::bind(&listen).await?;

@@ -7,21 +7,28 @@
 //! | `GET /v1/status` | token | daemon `/health` (active tasks, runtimes, CLIs) |
 //! | `POST /v1/drain` | token | daemon `/shutdown`: stop claiming, finish running tasks |
 //! | `GET /v1/disk` | token | size/used/available of the machine's volumes |
-//! | `GET /v1/usage` | token | usage statistics of the agent CLIs (Claude Code, OpenCode Go) |
-//! | `GET /v1/tasks` | token | running agent CLI processes: task, issue, model, CPU, memory |
+//! | `GET /v1/usage` | token | plan limits of the CLI logins on the machine ([`usage`]) |
+//! | `GET /v1/tasks` | token | running agent CLI processes: task, issue, model, CPU, memory ([`tasks`]) |
 //! | `GET /v1/stats` | token | CPU, memory, processes and network with a short history ([`stats`]) |
 //! | `GET /v1/terminal` | token | WebSocket terminal: shell or allowed login command ([`terminal`]) |
 //! | `PUT /v1/files?path=` | token | upload a file into the home volume ([`files`]) |
 //! | `GET /v1/login-file?cli=&sub=` | token | a CLI's login file (`auth.json` of codex/pi/omp) for a subscription |
 //! | `GET /v1/login-files` | token | shared subscription login files: last refresh, expiry |
-//! | `GET /v1/workspaces`, `POST /v1/workspaces/delete` | token | workspace data: list, delete idle ones ([`maintenance`]) |
+//! | `GET /v1/workspaces`, `POST /v1/workspaces/delete` | token | workspace data: list, delete idle ones ([`workspaces`]) |
 //! | `POST /v1/maintenance` | token | Docker prune / Nix garbage collection ([`maintenance`]) |
+//!
+//! In the background it samples `/proc` ([`stats`]) and syncs the mounted profiles into the
+//! runner home ([`sync`]).
 
 pub mod files;
 pub mod login_files;
 pub mod maintenance;
 pub mod stats;
+pub mod sync;
+pub mod tasks;
 pub mod terminal;
+pub mod usage;
+pub mod workspaces;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -55,20 +62,20 @@ pub struct AgentState {
     pub login_commands: BTreeMap<String, Vec<String>>,
     /// Terminals close after this long without input.
     pub idle_timeout: Duration,
-    /// Python script behind `GET /v1/usage` (the web UI's collectors, see `usage_cli.py`).
-    pub usage_script: Option<PathBuf>,
-    /// How long one collection may take (it queries the providers' usage endpoints).
-    pub usage_timeout: Duration,
-    /// Cached collection result: (collected at, JSON), so reloads do not rescan transcripts.
-    pub usage_cache: tokio::sync::Mutex<Option<(std::time::Instant, Value)>>,
+    /// Where `GET /v1/usage` looks for CLI logins.
+    pub usage_sources: usage::Sources,
+    /// Provider endpoints of the plan limits (`off` disables one).
+    pub limit_endpoints: plan_limits::Endpoints,
+    /// Plan-limit answers per credential, reused for [`Self::usage_cache_ttl`].
+    pub limits: plan_limits::Checker,
     pub usage_cache_ttl: Duration,
-    /// Python script behind `GET /v1/tasks` (`tasks_cli.py`: the web UI's process view).
-    pub tasks_script: Option<PathBuf>,
-    pub tasks_cache: tokio::sync::Mutex<Option<(std::time::Instant, Value)>>,
     /// Shared subscription login files (`/data/fleet-subscriptions`).
     pub subscriptions_dir: PathBuf,
-    /// Python script behind the workspace routes (`workspaces_cli.py`).
-    pub workspaces_script: Option<PathBuf>,
+    /// Workspace data scan and deletion ([`workspaces`]).
+    pub workspaces: workspaces::Config,
+    pub workspace_names: workspaces::Names,
+    /// One workspace scan or deletion at a time.
+    pub workspace_lock: tokio::sync::Mutex<()>,
     /// Directory to resolve `docker` / `nix-collect-garbage` in (tests); `None` = `PATH`.
     pub maintenance_programs: Option<PathBuf>,
     /// Background sampler behind `GET /v1/stats`; `None` = empty answers (tests).
@@ -91,16 +98,19 @@ impl AgentState {
             shell: vec!["/bin/bash".into(), "-l".into()],
             login_commands: BTreeMap::new(),
             idle_timeout: Duration::from_secs(30 * 60),
-            usage_script: Some("/usr/local/lib/multica-agent-runtime/webui/usage_cli.py".into()),
-            usage_timeout: Duration::from_secs(25),
-            usage_cache: tokio::sync::Mutex::new(None),
-            usage_cache_ttl: Duration::from_secs(60),
-            tasks_script: Some("/usr/local/lib/multica-agent-runtime/webui/tasks_cli.py".into()),
-            tasks_cache: tokio::sync::Mutex::new(None),
+            usage_sources: usage::Sources::default(),
+            limit_endpoints: plan_limits::Endpoints {
+                // the Messages API fallback costs tokens: only the portal uses it by default
+                claude_probe_url: "off".into(),
+                user_agent: "multica-fleet-agent".into(),
+                ..Default::default()
+            },
+            limits: plan_limits::Checker::new(),
+            usage_cache_ttl: Duration::from_secs(300),
             subscriptions_dir: PathBuf::from("/data/fleet-subscriptions"),
-            workspaces_script: Some(
-                "/usr/local/lib/multica-agent-runtime/webui/workspaces_cli.py".into(),
-            ),
+            workspaces: workspaces::Config::default(),
+            workspace_names: workspaces::Names::default(),
+            workspace_lock: tokio::sync::Mutex::new(()),
             maintenance_programs: None,
             stats: None,
         }
@@ -112,8 +122,8 @@ pub fn router(state: Arc<AgentState>) -> Router {
         .route("/v1/status", get(status))
         .route("/v1/drain", post(drain))
         .route("/v1/disk", get(disk))
-        .route("/v1/usage", get(usage))
-        .route("/v1/tasks", get(tasks))
+        .route("/v1/usage", get(usage::usage))
+        .route("/v1/tasks", get(tasks::tasks))
         .route("/v1/stats", get(stats::stats))
         .route("/v1/terminal", get(terminal::terminal))
         .route(
@@ -278,90 +288,6 @@ async fn disk(State(st): State<Arc<AgentState>>) -> Response {
     }
 }
 
-/// Usage statistics collected on the machine by the ported web UI collectors
-/// (`agents_info.py`): Claude Code transcripts + plan limits, OpenCode Go windows.
-async fn usage(State(st): State<Arc<AgentState>>) -> Response {
-    if st.usage_cache_ttl > Duration::ZERO
-        && let Some((at, v)) = st.usage_cache.lock().await.clone()
-        && at.elapsed() < st.usage_cache_ttl
-    {
-        return Json(v).into_response();
-    }
-    match run_script("usage", st.usage_script.as_ref(), st.usage_timeout).await {
-        Ok(v) => {
-            *st.usage_cache.lock().await = Some((std::time::Instant::now(), v.clone()));
-            Json(v).into_response()
-        }
-        Err((code, msg)) => (code, Json(json!({"error": msg}))).into_response(),
-    }
-}
-
-/// Agent CLIs running on the machine (the web UI's process view, `system_stats.agent_tasks`):
-/// per task its CLI, model, issue/task ids, run time, CPU and memory of its process tree.
-async fn tasks(State(st): State<Arc<AgentState>>) -> Response {
-    if let Some((at, v)) = st.tasks_cache.lock().await.clone()
-        && at.elapsed() < Duration::from_secs(4)
-    {
-        return Json(v).into_response();
-    }
-    match run_script("tasks", st.tasks_script.as_ref(), Duration::from_secs(10)).await {
-        Ok(v) => {
-            *st.tasks_cache.lock().await = Some((std::time::Instant::now(), v.clone()));
-            Json(v).into_response()
-        }
-        Err((code, msg)) => (code, Json(json!({"error": msg}))).into_response(),
-    }
-}
-
-/// Runs a collector script (`python3 <script>`) that prints one JSON document.
-async fn run_script(
-    what: &str,
-    script: Option<&PathBuf>,
-    timeout: Duration,
-) -> Result<Value, (StatusCode, String)> {
-    let Some(script) = script else {
-        return Err((
-            StatusCode::NOT_FOUND,
-            format!("{what} collection is disabled"),
-        ));
-    };
-    if !script.exists() {
-        return Err((
-            StatusCode::NOT_FOUND,
-            format!("{what} script missing: {}", script.display()),
-        ));
-    }
-    let run = tokio::process::Command::new("python3")
-        .arg(script)
-        .kill_on_drop(true)
-        .output();
-    match tokio::time::timeout(timeout, run).await {
-        Ok(Ok(o)) if o.status.success() => {
-            let stdout = String::from_utf8_lossy(&o.stdout);
-            serde_json::from_str::<Value>(&stdout).map_err(|e| {
-                (
-                    StatusCode::BAD_GATEWAY,
-                    format!("{what} output is not JSON: {e}"),
-                )
-            })
-        }
-        Ok(Ok(o)) => {
-            let stderr = String::from_utf8_lossy(&o.stderr);
-            let tail: Vec<&str> = stderr.lines().rev().take(5).collect();
-            let tail: String = tail.into_iter().rev().collect::<Vec<_>>().join(" | ");
-            Err((
-                StatusCode::BAD_GATEWAY,
-                format!("{what} collection failed ({}): {tail}", o.status),
-            ))
-        }
-        Ok(Err(e)) => Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
-        Err(_) => Err((
-            StatusCode::GATEWAY_TIMEOUT,
-            format!("{what} collection timed out after {}s", timeout.as_secs()),
-        )),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -508,92 +434,51 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn usage_runs_the_script_and_caches_it() {
+    async fn usage_and_tasks_answer_in_process() {
         let dir = tempfile::tempdir().unwrap();
-        let script = dir.path().join("usage.py");
-        std::fs::write(
-            &script,
-            "import json; print(json.dumps({'claude': {'login': {'logged_in': True}}}))\n",
-        )
-        .unwrap();
         let mut s = AgentState::new("secret".into(), "http://127.0.0.1:9".into(), vec![]);
-        s.usage_script = Some(script.clone());
+        s.usage_sources = usage::Sources {
+            home: dir.path().join("home"),
+            agent_homes: dir.path().join("agent-homes"),
+            profiles_dir: dir.path().join("profiles"),
+            ..Default::default()
+        };
+        s.workspaces.root = dir.path().join("workspaces");
         let app = router(Arc::new(s));
         let (status, v) = call(app.clone(), "GET", "/v1/usage", Some("secret")).await;
         assert_eq!(status, StatusCode::OK, "{v}");
-        assert_eq!(v["claude"]["login"]["logged_in"], true);
-
-        // the script is gone, but the cached answer is still served
-        std::fs::remove_file(&script).unwrap();
-        let (status, v) = call(app, "GET", "/v1/usage", Some("secret")).await;
-        assert_eq!(status, StatusCode::OK, "{v}");
-        assert_eq!(v["claude"]["login"]["logged_in"], true);
-    }
-
-    #[tokio::test]
-    async fn tasks_run_their_script() {
-        let dir = tempfile::tempdir().unwrap();
-        let script = dir.path().join("tasks.py");
-        std::fs::write(
-            &script,
-            "import json; print(json.dumps({'tasks': [{'cli': 'claude', 'issue_id': 'i1'}]}))\n",
-        )
-        .unwrap();
-        let mut s = AgentState::new("secret".into(), "http://127.0.0.1:9".into(), vec![]);
-        s.tasks_script = Some(script);
-        let (status, v) = call(router(Arc::new(s)), "GET", "/v1/tasks", Some("secret")).await;
-        assert_eq!(status, StatusCode::OK, "{v}");
-        assert_eq!(v["tasks"][0]["cli"], "claude");
-    }
-
-    #[tokio::test]
-    async fn usage_reports_a_missing_script() {
-        let mut s = AgentState::new("secret".into(), "http://127.0.0.1:9".into(), vec![]);
-        s.usage_script = Some("/nonexistent/usage_cli.py".into());
-        let (status, v) = call(router(Arc::new(s)), "GET", "/v1/usage", Some("secret")).await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
-        assert!(
-            v["error"]
-                .as_str()
-                .unwrap()
-                .contains("usage script missing")
-        );
-        // without a token the route is still protected
-        let (status, _) = call(
-            router(Arc::new(AgentState::new(
-                "secret".into(),
-                "http://127.0.0.1:9".into(),
-                vec![],
-            ))),
-            "GET",
-            "/v1/usage",
-            None,
-        )
-        .await;
+        assert_eq!(v["claude_limits"], json!([]));
+        assert_eq!(v["opencode_go"], json!([]));
+        assert!(v.get("claude").is_none(), "no token statistics any more");
+        let (status, _) = call(app.clone(), "GET", "/v1/usage", None).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
+        // without the background sampler the route samples twice itself
+        let (status, v) = call(app, "GET", "/v1/tasks", Some("secret")).await;
+        assert_eq!(status, StatusCode::OK, "{v}");
+        assert!(v["tasks"].is_array());
     }
 
     #[tokio::test]
     async fn workspaces_and_maintenance_routes() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let script = dir.path().join("ws.py");
-        std::fs::write(
-            &script,
-            "import json, sys\nprint(json.dumps({'mode': sys.argv[1], 'stdin': sys.stdin.read()}))\n",
-        )
-        .unwrap();
+        std::fs::create_dir_all(dir.path().join("workspaces/acme-0123456789ab/home-1")).unwrap();
         let docker = dir.path().join("docker");
         std::fs::write(&docker, "#!/bin/sh\necho \"args: $*\"\n").unwrap();
         std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut s = AgentState::new("secret".into(), "http://127.0.0.1:9".into(), vec![]);
-        s.workspaces_script = Some(script);
+        s.workspaces.root = dir.path().join("workspaces");
+        s.workspaces.resolve_names = false;
         s.maintenance_programs = Some(dir.path().into());
         let app = router(Arc::new(s));
 
         let (st, v) = call(app.clone(), "GET", "/v1/workspaces", Some("secret")).await;
         assert_eq!(st, StatusCode::OK, "{v}");
-        assert_eq!(v["mode"], "list");
+        assert_eq!(v["workspaces"][0]["dir"], "acme-0123456789ab");
+        assert_eq!(
+            v["workspaces"][0]["tasks"][0]["in_use"], true,
+            "just created"
+        );
         let (st, _) = call(app.clone(), "POST", "/v1/workspaces/delete", None).await;
         assert_eq!(st, StatusCode::UNAUTHORIZED);
 

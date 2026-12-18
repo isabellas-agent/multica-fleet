@@ -6,11 +6,10 @@
 //! | `POST /v1/workspaces/delete` | delete idle workspaces / task directories (`{"items":[{dir,task?,confirm}]}`) |
 //! | `POST /v1/maintenance` | `{"action":"docker-prune"\|"nix-gc", ...}`: run the cleanup, return its output |
 //!
-//! Listing and deleting go through `workspaces_cli.py` (the web UI's `workspace_store`: never deletes
-//! anything that is or looks in use). Docker and Nix commands are built here from a closed set of
-//! actions and validated numbers; no part of the request becomes a shell word.
+//! Listing and deleting go through [`crate::workspaces`] (never deletes anything that is or looks
+//! in use). Docker and Nix commands are built here from a closed set of actions and validated
+//! numbers; no part of the request becomes a shell word.
 
-use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,9 +20,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::io::AsyncWriteExt;
 
-use crate::AgentState;
+use crate::{AgentState, workspaces};
 
 /// Deleting a big workspace can take a while.
 const DELETE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -88,48 +86,24 @@ fn err(code: StatusCode, msg: impl ToString) -> Response {
     (code, Json(json!({"error": msg.to_string()}))).into_response()
 }
 
-async fn run_cli(
-    script: &PathBuf,
-    arg: &str,
-    stdin: Option<String>,
+/// What the scan asks outside the file system: workspace names and the daemon's state.
+async fn context(st: &AgentState) -> workspaces::Context {
+    workspaces::Context {
+        names: st.workspace_names.get(&st.workspaces).await,
+        daemon: workspaces::daemon_status(&st.http, &st.daemon_url).await,
+    }
+}
+
+/// Runs a scan or deletion off the async workers, one at a time, within `timeout`.
+async fn blocking<T: Send + 'static>(
+    st: &Arc<AgentState>,
     timeout: Duration,
-) -> Result<Value, Response> {
-    if !script.exists() {
-        return Err(err(
-            StatusCode::NOT_FOUND,
-            format!("workspaces script missing: {}", script.display()),
-        ));
-    }
-    let mut child = tokio::process::Command::new("python3")
-        .arg(script)
-        .arg(arg)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    if let Some(mut si) = child.stdin.take() {
-        let _ = si.write_all(stdin.unwrap_or_default().as_bytes()).await;
-    }
-    match tokio::time::timeout(timeout, child.wait_with_output()).await {
-        Ok(Ok(o)) if o.status.success() => serde_json::from_slice(&o.stdout).map_err(|e| {
-            err(
-                StatusCode::BAD_GATEWAY,
-                format!("workspaces output is not JSON: {e}"),
-            )
-        }),
-        Ok(Ok(o)) => Err(err(
-            StatusCode::BAD_GATEWAY,
-            format!(
-                "workspaces script failed ({}): {}",
-                o.status,
-                String::from_utf8_lossy(&o.stderr)
-                    .lines()
-                    .last()
-                    .unwrap_or_default()
-            ),
-        )),
+    f: impl FnOnce(&workspaces::Config) -> T + Send + 'static,
+) -> Result<T, Response> {
+    let _one = st.workspace_lock.lock().await;
+    let cfg = st.workspaces.clone();
+    match tokio::time::timeout(timeout, tokio::task::spawn_blocking(move || f(&cfg))).await {
+        Ok(Ok(v)) => Ok(v),
         Ok(Err(e)) => Err(err(StatusCode::INTERNAL_SERVER_ERROR, e)),
         Err(_) => Err(err(
             StatusCode::GATEWAY_TIMEOUT,
@@ -139,21 +113,30 @@ async fn run_cli(
 }
 
 pub async fn list(State(st): State<Arc<AgentState>>) -> Response {
-    let Some(script) = &st.workspaces_script else {
-        return err(StatusCode::NOT_FOUND, "workspace management is disabled");
-    };
-    match run_cli(script, "list", None, LIST_TIMEOUT).await {
+    let ctx = context(&st).await;
+    match blocking(&st, LIST_TIMEOUT, move |cfg| {
+        workspaces::snapshot(cfg, &ctx)
+    })
+    .await
+    {
         Ok(v) => Json(v).into_response(),
         Err(r) => r,
     }
 }
 
 pub async fn delete(State(st): State<Arc<AgentState>>, Json(body): Json<Value>) -> Response {
-    let Some(script) = &st.workspaces_script else {
-        return err(StatusCode::NOT_FOUND, "workspace management is disabled");
-    };
-    match run_cli(script, "delete", Some(body.to_string()), DELETE_TIMEOUT).await {
-        Ok(v) => Json(v).into_response(),
+    let ctx = context(&st).await;
+    match blocking(&st, DELETE_TIMEOUT, move |cfg| {
+        workspaces::delete_many(cfg, &ctx, &body)
+    })
+    .await
+    {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_REQUEST),
+            Json(json!({"error": e.message, "deleted": [], "failed": [], "skipped": []})),
+        )
+            .into_response(),
         Err(r) => r,
     }
 }

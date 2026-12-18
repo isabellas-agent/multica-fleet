@@ -9,7 +9,9 @@
 //! - processes: every process visible in this PID namespace with CPU time and RSS
 //! - network: `/proc/net/dev` without `lo` (the pod's network namespace)
 //!
-//! The history lives only in fleet-agent's memory: a restart starts empty charts.
+//! The history lives only in fleet-agent's memory: a restart starts empty charts. The newest
+//! per-process view (CPU over the last interval, RSS, parent, command line) also backs
+//! `GET /v1/tasks` ([`crate::tasks`]).
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -55,6 +57,19 @@ pub struct Stats {
     pub history: Vec<Point>,
 }
 
+/// One process of the newest sample.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Proc {
+    pub ppid: u32,
+    pub comm: String,
+    /// Percent of one core over the last interval.
+    pub cpu: f64,
+    pub rss: u64,
+    /// Unix seconds.
+    pub started_at: f64,
+    pub argv: Vec<String>,
+}
+
 /// Counters of the previous sample; rates are differences to it.
 struct Prev {
     at: Instant,
@@ -69,6 +84,10 @@ pub struct Sampler {
     capacity: usize,
     inner: Mutex<(Latest, VecDeque<Point>)>,
     prev: Mutex<Option<Prev>>,
+    /// Processes of the newest sample (CPU known once there was a sample before it).
+    procs: Mutex<(bool, HashMap<u32, Proc>)>,
+    /// Command lines by (pid, start time): read once per process.
+    argv: Mutex<HashMap<(u32, u64), Vec<String>>>,
     proc_root: std::path::PathBuf,
     clk_tck: f64,
     page_size: u64,
@@ -97,6 +116,8 @@ impl Sampler {
             capacity: capacity.max(2),
             inner: Mutex::new((Latest::default(), VecDeque::new())),
             prev: Mutex::new(None),
+            procs: Mutex::new((false, HashMap::new())),
+            argv: Mutex::new(HashMap::new()),
             proc_root: proc_root.into(),
             clk_tck: if clk > 0 { clk as f64 } else { 100.0 },
             page_size: if page > 0 { page as u64 } else { 4096 },
@@ -107,6 +128,16 @@ impl Sampler {
         std::fs::read_to_string(self.proc_root.join(rel)).unwrap_or_default()
     }
 
+    pub fn proc_root(&self) -> &std::path::Path {
+        &self.proc_root
+    }
+
+    /// Processes of the newest sample; `None` before two samples (no CPU yet).
+    pub fn processes(&self) -> Option<HashMap<u32, Proc>> {
+        let p = self.procs.lock().expect("stats lock");
+        p.0.then(|| p.1.clone())
+    }
+
     /// Takes one sample. The first one only records counters; later ones add a point.
     pub fn sample(&self) {
         let now = Instant::now();
@@ -114,8 +145,10 @@ impl Sampler {
         let mem = parse_meminfo(&self.read("meminfo"));
         let net = parse_net_dev(&self.read("net/dev"));
         let load = parse_loadavg(&self.read("loadavg"));
+        let btime = parse_btime(&self.read("stat"));
         let mut ticks = HashMap::new();
         let mut rss = 0u64;
+        let mut stats: Vec<(u32, PidStat)> = vec![];
         if let Ok(dir) = std::fs::read_dir(&self.proc_root) {
             for entry in dir.flatten() {
                 let name = entry.file_name();
@@ -126,10 +159,55 @@ impl Sampler {
                 if let Some(p) = parse_pid_stat(&raw) {
                     ticks.insert((pid, p.start), p.ticks);
                     rss += p.rss_pages * self.page_size;
+                    stats.push((pid, p));
                 }
             }
         }
         let mut prev = self.prev.lock().expect("stats lock");
+        let elapsed = prev
+            .as_ref()
+            .map(|pr| now.duration_since(pr.at).as_secs_f64())
+            .unwrap_or(0.0);
+        let mut argv = self.argv.lock().expect("stats lock");
+        argv.retain(|k, _| ticks.contains_key(k));
+        let procs: HashMap<u32, Proc> = stats
+            .into_iter()
+            .map(|(pid, p)| {
+                let before = prev
+                    .as_ref()
+                    .and_then(|pr| pr.ticks.get(&(pid, p.start)).copied());
+                let cpu = match before {
+                    Some(b) if elapsed > 0.0 => {
+                        100.0 * p.ticks.saturating_sub(b) as f64 / self.clk_tck / elapsed
+                    }
+                    _ => 0.0,
+                };
+                let args = argv
+                    .entry((pid, p.start))
+                    .or_insert_with(|| {
+                        let raw = std::fs::read(self.proc_root.join(format!("{pid}/cmdline")))
+                            .unwrap_or_default();
+                        raw.split(|b| *b == 0)
+                            .filter(|a| !a.is_empty())
+                            .map(|a| String::from_utf8_lossy(a).into_owned())
+                            .collect()
+                    })
+                    .clone();
+                (
+                    pid,
+                    Proc {
+                        ppid: p.ppid,
+                        comm: p.comm,
+                        cpu,
+                        rss: p.rss_pages * self.page_size,
+                        started_at: btime + p.start as f64 / self.clk_tck,
+                        argv: args,
+                    },
+                )
+            })
+            .collect();
+        drop(argv);
+        *self.procs.lock().expect("stats lock") = (prev.is_some() && elapsed > 0.0, procs);
         let point = prev.as_ref().and_then(|pr| {
             let elapsed = now.duration_since(pr.at).as_secs_f64();
             if elapsed <= 0.0 {
@@ -281,6 +359,14 @@ pub fn parse_net_dev(text: &str) -> (u64, u64) {
         .fold((0, 0), |(r, t), (a, b)| (r + a, t + b))
 }
 
+/// Boot time (Unix seconds) from the `btime` line of `/proc/stat`.
+pub fn parse_btime(stat: &str) -> f64 {
+    stat.lines()
+        .find_map(|l| l.strip_prefix("btime "))
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .unwrap_or(0.0)
+}
+
 pub fn parse_loadavg(text: &str) -> Option<[f64; 3]> {
     let mut f = text.split_whitespace().map(|v| v.parse::<f64>().ok());
     Some([f.next()??, f.next()??, f.next()??])
@@ -288,6 +374,8 @@ pub fn parse_loadavg(text: &str) -> Option<[f64; 3]> {
 
 #[derive(Debug, PartialEq)]
 pub struct PidStat {
+    pub comm: String,
+    pub ppid: u32,
     /// utime + stime
     pub ticks: u64,
     /// Start time after boot (ticks): with the pid, identifies a process.
@@ -297,10 +385,13 @@ pub struct PidStat {
 
 /// `/proc/<pid>/stat`; the command name may contain spaces and parentheses.
 pub fn parse_pid_stat(raw: &str) -> Option<PidStat> {
-    let (_, tail) = raw.rsplit_once(')')?;
+    let (head, tail) = raw.rsplit_once(')')?;
+    let comm = head.split_once('(').map(|(_, c)| c).unwrap_or_default();
     let f: Vec<&str> = tail.split_whitespace().collect();
     let n = |i: usize| f.get(i)?.parse::<u64>().ok();
     Some(PidStat {
+        comm: comm.to_string(),
+        ppid: n(1)? as u32,
         ticks: n(11)? + n(12)?,
         start: n(19)?,
         rss_pages: n(21)?,
@@ -327,6 +418,8 @@ mod tests {
         assert_eq!(
             parse_pid_stat(pid),
             Some(PidStat {
+                comm: "my (odd) cmd".into(),
+                ppid: 1,
                 ticks: 42,
                 start: 5000,
                 rss_pages: 256
@@ -386,5 +479,9 @@ mod tests {
         assert_eq!(snap.latest.process_count, 1);
         assert_eq!(snap.latest.rx_total, 3000);
         assert_eq!(snap.latest.load, Some([1.0, 0.5, 0.25]));
+        let procs = s.processes().unwrap();
+        let sh = &procs[&7];
+        assert_eq!((sh.comm.as_str(), sh.ppid), ("sh", 1));
+        assert!(sh.cpu > 0.0);
     }
 }

@@ -315,6 +315,7 @@ into weekly PRs. `# renovate-digest:` versions (gh, Oh My Pi: version + SHA256) 
 crates/api            CRDs (Account, Machine, MachineProfile, McpServer, PiSharedProvider), FLEET_* config,
                       backup hooks, token/URL helpers, crdgen
 crates/multica-client Multica API client (me, runtimes, agents, env)
+crates/plan-limits    plan-limit windows of Claude and OpenCode Go (portal + fleet-agent)
 crates/controller     Account + Machine reconcilers (pure desired-object builders + kube-runtime loops)
 crates/portal         axum + askama + htmx portal (OIDC, machines, profiles read-only, tokens, agent
                       environments, agents, usage, audit, admin, terminal)
@@ -335,6 +336,5 @@ license (Apache-2.0 with additional conditions) is shipped in the image at
 `/usr/share/doc/multica/LICENSE` and in `images/machine/licenses/MULTICA-LICENSE`. Vendored browser
 assets (htmx, xterm.js) keep their licenses (`crates/portal/static/xterm.LICENSE`). A few machine-image
 rootfs files are copied from `niki-on-github/multica-agent-runtime` (MIT, © niki-on-github) and stay under
-that license — this includes the usage collectors ported from its web UI
-(`images/machine/rootfs/usr/local/lib/multica-agent-runtime/webui/{agents_info,system_stats,workspace_store}.py`);
+that license; `fleet-agent`'s usage, task and workspace code is a Rust port of its web UI (HOME-51);
 everything else in the image is built from public base images.

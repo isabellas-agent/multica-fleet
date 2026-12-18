@@ -14,6 +14,7 @@ strip = true
 [workspace.dependencies]
 api = { path = "crates/api" }
 multica-client = { path = "crates/multica-client" }
+plan-limits = { path = "crates/plan-limits" }
 k8s-openapi = { version = "0.29.0", features = ["v1_33"] }
 kube = { version = "5.3.0", default-features = false }
 schemars = "1.2.3"

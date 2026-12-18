@@ -12,7 +12,7 @@ the browser never talks to Kubernetes, and no page needs inline JavaScript or st
 | Machine detail | `/machines/{name}` | user | header with actions, then tabs: Overview (usage charts — CPU, memory, processes, network in — polled every 5 s, key-value summary + "Running now"), Workspaces (workspace/task data on the machine with sizes and deletion; scanned when the tab is first opened), Storage & files (disk meters, Docker prune / Nix GC, file upload); forms return to the tab they were sent from; "Open shell" is a button in the header next to Edit/Pause/Delete (only if shells are enabled for the user; CLI logins are on Subscriptions) |
 | Terminal | `/machines/{name}/terminal` | user (shell: per account/admin setting; login: allow-list, opened from Subscriptions) | xterm.js over a WebSocket proxied to `fleet-agent` |
 | Agents | `/agents` | user | list of agents with what each is doing right now; create/edit in a dialog (machine, then the CLI of that machine — both only at creation —, subscription of that CLI or a shared Pi/Oh My Pi provider, model, agent profiles with live collision check); the agent's Multica description is generated and points back to its page here; activity dialog (current task + its latest steps) |
-| Usage | `/usage` | user | each subscription's plan limits once (asked by the portal itself, no machine needed), then per machine its own logins and token usage (see below); loaded with a spinner |
+| Usage | `/usage` | user | used percent and reset of the 5-hour / week (OpenCode Go also month) windows: each subscription once (asked by the portal itself, no machine needed), then the machines' own CLI logins (see below); loaded with a spinner |
 | Machine profiles | `/profiles` | user | read-only list of the admin-managed `MachineProfile`s, including egress preset names (or "allow all"), validity, "your machines" on each profile with their Multica runtimes (provider + online/offline) |
 | MCP servers | `/mcp` | user | own streamable-HTTP MCP servers (URL, headers) and a read-only table of the admin-configured ones (users see those available to them, admins all) |
 | Agent profiles | `/agent-profiles` | user | named sets of environment variables (values shown and editable: "List" tab with key/value rows or "Text" tab with one `KEY=value` box), MCP servers visible to the user's groups and skill sets (picked in the profile dialog); the list shows a profile's MCP servers, skill sets and its number of variables |
@@ -145,7 +145,7 @@ machine and becomes outdated after the first refresh; "take from machine" refres
 matters when a machine is recreated.
 
 On the machine, `agent-env-profile` removes the login-file variable from the CLI's environment.
-`fleet-sync-profiles` seeds missing shared files from the mounted profiles Secret and also writes
+`fleet-agent` (`fleet-agent sync-profiles` at start, then every 5 s) seeds missing shared files from the mounted profiles Secret and also writes
 the generated Pi/OMP model catalog (see below). A login-file subscription with a machine that is
 different from the agent's is refused when saving an agent.
 
@@ -192,7 +192,8 @@ and has a "Follow" toggle; the stream closes with the dialog. Nothing can be wri
 It shows what the daemon reports to Multica (structured messages), not the CLI's raw stdout; latency
 is 1–2 s and a long tool call shows up when it finishes. `GET /agents/{id}/activity` (the old 5 s
 snapshot) remains. The machine page shows the machine's active tasks from `fleet-agent`'s
-`GET /v1/tasks` (`tasks_cli.py` in the image, cached 4 s).
+`GET /v1/tasks` (`crates/fleet-agent/src/tasks.rs`, from the newest sample of the stats sampler
+below: no extra `/proc` pass per request).
 
 ### Machine usage charts (HOME-43)
 
@@ -204,8 +205,8 @@ received) — each with a sparkline of the recent history. `GET /machines/{name}
 The numbers come from `fleet-agent`'s `GET /v1/stats` (`crates/fleet-agent/src/stats.rs`): a
 background task reads `/proc` every `FLEET_AGENT_STATS_SECONDS` (5) and keeps
 `FLEET_AGENT_STATS_HISTORY` points (180 = 15 min; 0 disables sampling) in memory — the same
-counters as the web UI sampler of `multica-agent-runtime` (`webui/system_stats.py`), in Rust so
-nothing extra runs on the machine. Inside a Kata VM, `/proc/stat` and `/proc/meminfo` describe the
+counters as the web UI sampler of `multica-agent-runtime`, in Rust so nothing extra runs on the
+machine. Inside a Kata VM, `/proc/stat` and `/proc/meminfo` describe the
 machine's VM. The history is not persisted: after a pod restart the charts start empty and fill
 up; a machine with an older image answers 404 and the page says the charts arrive with the next
 update.
@@ -242,27 +243,12 @@ then runtimes and agents, then each agent's env and latest task.
 
 ## Usage page
 
-The Usage page shows how much of the plans is used. It is a port of the **multica-agent-runtime
-web UI** usage feature (MIT) to the new architecture:
+The Usage page shows only how much of each plan's limit windows is used and when they reset
+(HOME-51): Claude **5 hours** and **week**, OpenCode Go **5 hours**, **week** and **month**, each as
+a meter with the used percent and "resets in … (time)". Claude's per-model weekly windows and the
+harnesses' token statistics (5-hour blocks, today/7/30 days, models, tokens per day) are not shown
+or collected any more.
 
-- The machine image carries the web UI's collectors unchanged (`images/machine/rootfs/usr/local/
-  lib/multica-agent-runtime/webui/agents_info.py`, `system_stats.py`, `workspace_store.py`) plus a
-  small `usage_cli.py` that prints their result as JSON:
-  - **Claude Code**: token usage computed locally from the CLI's session transcripts
-    (`<config dir>/projects/**/*.jsonl`, deduplicated per response; 5-hour blocks, today, 7/30
-    days, daily bars, models of the last 7 days, login detection) and the plan-limit windows
-    ("% of your 5-hour / weekly limit") from Anthropic's OAuth usage endpoint, read with the
-    Claude login's own token from `.credentials.json` (or `CLAUDE_CODE_OAUTH_TOKEN`).
-  - **OpenCode Go**: the rolling 5-hour / week / month windows from OpenCode's usage endpoint,
-    with the OpenCode Go keys found in the harnesses' own login files (`opencode`/`pi`/`omp`
-    `auth.json`, `omp`'s `agent.db`, `OPENCODE_API_KEY`).
-- `fleet-agent` exposes it as `GET /v1/usage`: it runs `usage_cli.py` with a timeout
-  (`FLEET_AGENT_USAGE_TIMEOUT_SECONDS`, default 25) and caches the JSON for 60 s
-  (`FLEET_AGENT_USAGE_CACHE_SECONDS`; `FLEET_AGENT_USAGE_SCRIPT=""` disables the route).
-- The portal fetches `/v1/usage` from every running machine of the account in parallel and renders
-  one section per machine: login line, plan-limit meters (with "resets in …"), tiles for the
-  current 5-hour block/today/7 days/30 days, models of the 7 days, 14 daily bars (a collapsed "Tokens per day" fold, closed by default), and the OpenCode
-  Go windows. Stale answers (provider unreachable) keep the last good numbers and say so.
 - **Subscriptions first, independent of machines** (HOME-25): a subscription's plan limits depend
   only on its credential, so the portal asks the providers itself with the stored credential
   (`crates/portal/src/limits.rs`, cached 5 min per credential, last good answer kept when a request
@@ -270,11 +256,18 @@ web UI** usage feature (MIT) to the new architecture:
   file's valid `anthropic` OAuth access token — never refreshed), OpenCode Go's usage endpoint for
   `OPENCODE_API_KEY` and the `opencode-go` key of a login file. Every subscription is shown once,
   also when no machine runs. Only when the portal has no answer, a machine's report of the same
-  subscription is used (the collectors label profile tokens `agent profile sub_<name>`). Those groups
-  are left out of the machine sections, which keep the machine's own CLI logins and the transcript
-  token usage — that part is per machine by nature. A machine that does not answer shows "Machine not
-  available." Endpoints: `FLEET_PORTAL_CLAUDE_LIMITS_URL`, `FLEET_PORTAL_OPENCODE_GO_URL` (`off`
-  disables).
+  subscription is used (`fleet-agent` labels profile tokens `agent profile sub_<name>`).
+  Endpoints: `FLEET_PORTAL_CLAUDE_LIMITS_URL`, `FLEET_PORTAL_OPENCODE_GO_URL` (`off` disables).
+- **Machines: only their own CLI logins.** `fleet-agent`'s `GET /v1/usage`
+  (`crates/fleet-agent/src/usage.rs`) finds the logins on the machine — Claude's `.credentials.json`
+  in `~/.claude` and the per-agent homes, the `opencode-go` key of OpenCode's / Pi's / Oh My Pi's
+  `auth.json` (and Oh My Pi's `agent.db`, read with `sqlite3`), `CLAUDE_CODE_OAUTH_TOKEN` /
+  `OPENCODE_API_KEY` in its environment and the agent profiles — and asks the providers with the
+  same `plan-limits` crate as the portal (cached per credential for
+  `FLEET_AGENT_USAGE_CACHE_SECONDS`, 300). Subscriptions are left out of the machine sections; a
+  machine without own logins is not listed at all. A machine that does not answer shows "Machine not
+  available."; a paused one says so. Credentials never leave the machine (only a hash id and a Go
+  key's last four characters).
 - **Claude fallback: rate-limit headers** (HOME-38): Anthropic's OAuth usage endpoint answers 429
   for long stretches and 403 for `claude setup-token` tokens, which left "Plan limits" empty. Then
   the portal sends one 1-token Messages API request (`FLEET_PORTAL_CLAUDE_PROBE_MODEL`, Haiku by
@@ -283,15 +276,15 @@ web UI** usage feature (MIT) to the new architecture:
   Claude Code itself shows its limits from; they are present on a 429 as well. The usage endpoint
   is then skipped for its `Retry-After` (429, default 15 min) or 6 h (403). Cost: a few tokens per
   subscription per 5 minutes while someone looks at the Usage page. `FLEET_PORTAL_CLAUDE_PROBE_URL`
-  (`off` disables). An extra per-user usage container was not needed: the portal already holds the
-  credentials and asks only the providers, never a user's machine, for them.
+  (`off` disables). On machines the fallback is off by default (`FLEET_AGENT_CLAUDE_PROBE_URL`).
 - The page renders at once; its content comes from `GET /usage/data`, loaded with a spinner (asking
-  every machine can take seconds). The web UI's `WEBUI_*` variables still apply via the machine profile env
-  (`WEBUI_CLAUDE_LIMITS=0`, `WEBUI_OPENCODE_GO_USAGE=0`, `WEBUI_CLAUDE_LIMITS_URL`,
-  `WEBUI_OPENCODE_GO_URL`, `WEBUI_CLAUDE_DIRS`).
+  every machine can take seconds). Stale answers (provider unreachable) keep the last good numbers
+  and say so.
 
-Adding another provider = a collector in `agents_info.py` (returning the same `{id, label, percent,
-status, resets_at}` windows) and a section in the portal's `usage.rs` / `usage.html`.
+Adding another provider = a collector in `crates/plan-limits` (returning the same `{id, label,
+percent, status, resets_at}` windows), its credential lookup in `fleet-agent`'s `usage.rs` /
+the portal's `limits.rs`, and a section in `usage.rs` / `_usage.html`. Codex is the next one (see
+`status.md`, open points).
 
 ## Loading and timeouts
 
@@ -327,11 +320,12 @@ The audit log has its own page (`/audit`, admins) with filters for action and ac
 ## Workspaces and free space (machine page, tabs "Workspaces" and "Storage & files")
 
 - **Workspaces**: `fleet-agent` lists the Multica workspace data on the machine (`GET /v1/workspaces`,
-  `workspaces_cli.py` around the web UI's `workspace_store`: size, last activity, in-use detection)
+  `crates/fleet-agent/src/workspaces.rs`, a Rust port of the web UI's `workspace_store` with the same
+  rules: size, last activity, in-use detection by processes, `/proc/locks` and recent changes)
   and the portal shows every workspace with its task directories. Idle directories can be deleted
   one by one (task or whole workspace) or in bulk ("unused for N days"); in-use and protected
-  ones (`WEBUI_PROTECT_WORKSPACES`) are refused by the store itself. `POST /v1/workspaces/delete`.
-  `FLEET_AGENT_WORKSPACES_SCRIPT` overrides the script.
+  ones (`WEBUI_PROTECT_WORKSPACES`) are refused by `fleet-agent` itself, after a fresh scan of the
+  one directory right before deleting. `POST /v1/workspaces/delete`.
 - **Free space**: "Docker prune" (`docker system prune -f [-a] [--volumes] --filter until=<h>h`) and
   "Nix garbage collection" (`nix-collect-garbage --delete-older-than <d>d`) via `POST /v1/maintenance`
   (closed set of actions, numeric parameters only). Both write audit events

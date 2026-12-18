@@ -30,7 +30,8 @@ design plan. The step-by-step history is in the git log.
 | Portal agent profiles | done | Plain variables (values visible, key/value or text editor), visible MCP servers, skill sets (merged across an agent's profiles without duplicates), audit |
 | Admin page | done | Accounts/limits/shell, all machines, capacity per node, profiles, MCP servers |
 | Audit log | done | JSONL + log (daily and size-based rotation, age and total-size pruning), own admin page with filters, all security-relevant actions |
-| Usage page | done | Ported from the multica-agent-runtime web UI: collectors run on the machine (`agents_info.py`), `fleet-agent` `/v1/usage`, portal renders Claude Code usage + plan limits and OpenCode Go windows; subscription plan limits are asked by the portal itself (HOME-25) |
+| Usage page | done | Only the plan-limit windows (used %, reset): Claude 5 h + week, OpenCode Go 5 h + week + month; token statistics of the harnesses removed (HOME-51). Subscription limits are asked by the portal itself (HOME-25); machines report their own CLI logins via `fleet-agent` `/v1/usage`; both use the `plan-limits` crate |
+| fleet-agent without Python | done | HOME-51: usage, running tasks (from the stats sampler), workspace scan/delete and the profile sync (`fleet-agent sync-profiles` + every 5 s) are Rust; the web UI's Python collectors and `fleet-sync-profiles` are gone. Still Python, by choice: the per-task shims `agent-env-profile` + `agent_profiles.py`, `handoff.py`, `multica-cold-resume` |
 | Machine usage charts | done | fleet-agent samples `/proc` (CPU, memory, processes, network) into a 15 min in-memory history (`GET /v1/stats`); the machine page's Overview shows four tiles with SVG sparklines, polled every 5 s (HOME-43) |
 | Controller health + metrics | done | HOME-45: `/healthz` (loops running, recent reconciles while objects exist) as liveness probe, `/readyz`, hand-written Prometheus `/metrics` (machines per phase, per-machine phase/tasks/update wait/deletion time, reconcile and backup counters); optional Service, ServiceMonitor and PrometheusRule (operations.md → Metrics) |
 | Backup hooks | done | HOME-45, tool-agnostic: `FLEET_BACKUP_VOLUMES` selects machine volumes; PVC labels/annotations (K8up, Velero, Longhorn, …) and/or objects from a YAML template per PVC (VolSync `ReplicationSource`, …) owned by the PVC; extra RBAC via `backup.rbacRules`. Not yet cluster-tested |
@@ -55,6 +56,7 @@ design plan. The step-by-step history is in the git log.
 
 | Point | Plan reference | Why it is open / what it would take |
 |---|---|---|
+| **Codex usage (plan limits)** | new (HOME-51) | Codex subscriptions show "No usage source for Codex yet." ChatGPT's backend reports a 5-hour and a weekly window for a Codex login (`auth.json` access token); it needs a collector in `plan-limits` (endpoint, windows), the credential lookup in the portal (`CODEX_AUTH_JSON` of a subscription) and in `fleet-agent` (`~/.codex/auth.json` of the homes), and a "Codex" section on the Usage page. Not started. |
 | **Portal metrics, dashboards** | P1 | The controller exports metrics and alerts (see Implemented); the portal has none yet (logins, Multica API latency, fleet-agent errors) and there is no Grafana dashboard. |
 | **Leader election** | new (HOME-45) | The controller runs one replica with `Recreate`; a `Lease` would allow two replicas through node drains. |
 | **OIDC chart helper (`KanidmOAuth2Client`)** | P1 | Providers are plain OIDC entries in the values; no CRD integration for Kanidm clients. |
