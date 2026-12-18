@@ -42,7 +42,8 @@ GitHub Actions runs on pushes to `main` and pull requests:
 | `rust` | `cargo fmt --all --check`, `clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` |
 | `deny` | `cargo deny check` (`deny.toml`): licenses, sources and bans block; RustSec advisories warn |
 | `chart-and-scripts` | `helm lint`/`helm template` with the CI values and shellcheck on all machine scripts |
-| `images` | Matrix build of controller, portal and machine images; pushes `sha-<short>` on every event, `main` on pushes after tests pass |
+| `images` (PRs only) | Matrix build of controller, portal and machine images; no login/push/packages permission |
+| `images-push` (main pushes) | Matrix build and push of the three images (`sha-<short>`); `tag-main` moves `:main` after checks pass |
 
 The machine and control-plane Rust images build dependencies in a separate cargo-chef layer
 (`cargo chef cook`) cached by the GHA layer cache, so code-only changes rebuild only local crates.

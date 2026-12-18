@@ -67,9 +67,74 @@ jobs:
             images/machine/rootfs/usr/local/lib/multica-agent-runtime/sandbox-bin/* \
             dev/build-jobs.sh
 
-  # Builds in parallel with `rust` and pushes only the commit tag (sha-<short>); `tag-main` moves
-  # `main` (the chart default) once tests and all images passed.
+  # Pull request image builds: build-test only. Never logs in to GHCR, has no packages:write
+  # permission, and never pushes an image.
   images:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: multica-fleet-controller, context: ., file: images/controller/Dockerfile, contexts: ""}
+          - {name: multica-fleet-portal, context: ., file: images/portal/Dockerfile, contexts: ""}
+          - {name: multica-fleet-machine, context: images/machine, file: images/machine/Dockerfile, contexts: "fleet=."}
+    steps:
+      - uses: actions/checkout@v7
+      # Anonymous Docker Hub pulls from shared GitHub runner IPs get rejected
+      # ("429 Too Many Requests" / "authentication required"), which failed the
+      # run before any build started. Fetch the buildkit image and every
+      # docker.io base image through Google's Docker Hub mirror instead.
+      - uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}
+          tags: |
+            type=sha,format=short
+      - id: build
+        uses: docker/build-push-action@v7
+        # Never fail the run on the first attempt: the GHA cache hands buildkit
+        # pre-signed blob URLs that expire after 10 minutes, and a slow or
+        # retried layer download outlives them ("failed to compute cache key:
+        # … 403 AuthenticationFailed: Signature not valid in the specified time
+        # frame"). The step below then builds the same image without the cache
+        # import, which cannot fail that way.
+        continue-on-error: true
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          build-contexts: ${{ matrix.contexts }}
+          push: false
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.name }}-${{ env.CACHE_VERSION }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}-${{ env.CACHE_VERSION }}
+      # Cold build: slower, but it also replaces the broken cache entry with a
+      # freshly exported one, so the builds after it are fast again.
+      - name: Build without the imported cache (retry)
+        if: steps.build.outcome == 'failure'
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          build-contexts: ${{ matrix.contexts }}
+          push: false
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}-${{ env.CACHE_VERSION }}
+
+  # Main pushes: build and push sha-<short>; `tag-main` moves `:main` after all checks pass.
+  images-push:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -95,7 +160,6 @@ jobs:
             [registry."docker.io"]
               mirrors = ["mirror.gcr.io"]
       - uses: docker/login-action@v4
-        if: github.event_name == 'push'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -119,7 +183,7 @@ jobs:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
           build-contexts: ${{ matrix.contexts }}
-          push: ${{ github.event_name == 'push' }}
+          push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.name }}-${{ env.CACHE_VERSION }}
@@ -133,13 +197,13 @@ jobs:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
           build-contexts: ${{ matrix.contexts }}
-          push: ${{ github.event_name == 'push' }}
+          push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}-${{ env.CACHE_VERSION }}
 
   tag-main:
-    needs: [rust, deny, chart-and-scripts, images]
+    needs: [rust, deny, chart-and-scripts, images-push]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:

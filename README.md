@@ -290,8 +290,10 @@ cargo test --workspace --locked          # unit + wiremock tests: no cluster nee
   advisories only warn.
 - `chart-and-scripts`: `helm lint` (namespace `fleet-system`), `helm template` with the optional
   metrics/backup parts, and `shellcheck`.
-- `images`: matrix build of controller, portal and machine images; pushes to GHCR (`main`, `sha-<short>`)
-  on `main` only.
+- `images` (pull requests only): matrix build of controller, portal and machine images; no GHCR
+  login, no `packages: write` permission and `push: false` — PR builds never push images.
+- `images-push` (pushes to `main` only): builds and pushes the three images (`sha-<short>`), then
+  `tag-main` moves `:main` after all checks pass.
 
 Dependency updates: `renovate.json` (needs the Renovate GitHub app on the repository) groups Rust
 crates, GitHub Actions, Dockerfile base images and the machine image's `# renovate:` tool versions
