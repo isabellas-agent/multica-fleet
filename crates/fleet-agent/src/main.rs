@@ -17,9 +17,37 @@ use tracing_subscriber::EnvFilter;
 /// off), `AGENT_PROFILES_DIR`, `AGENT_SUBSCRIPTIONS_DIR`, and the web UI's `WEBUI_*` workspace
 /// settings ([`workspaces::Config::from_env`]).
 ///
-/// `fleet-agent sync-profiles` syncs the mounted profiles into the runner home once and exits.
+/// Subcommands run by the machine image's shims: `env-profile <cli> [args...]`,
+/// `cold-resume [claude args...]`, `handoff --mode=... ...`, `profiles-summary <dir>`,
+/// `sync-profiles`.
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let first = std::env::args().nth(1);
+    match first.as_deref() {
+        Some("env-profile") => {
+            let mut args = std::env::args().skip(2);
+            let Some(cli) = args.next() else {
+                eprintln!("usage: agent-env-profile <cli> [args...]");
+                std::process::exit(2);
+            };
+            fleet_agent::env_profile::main_env_profile(cli, args.collect());
+        }
+        Some("cold-resume") => {
+            fleet_agent::cold_resume::main_cold_resume(std::env::args().skip(2).collect());
+        }
+        Some("handoff") => {
+            fleet_agent::handoff::main_handoff(std::env::args().skip(2).collect());
+            return Ok(());
+        }
+        Some("profiles-summary") => {
+            let dir = std::env::args()
+                .nth(2)
+                .unwrap_or_else(|| fleet_agent::profiles::DEFAULT_DIR.into());
+            fleet_agent::profiles::profiles_summary(&dir);
+            return Ok(());
+        }
+        _ => {}
+    }
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .init();
@@ -35,7 +63,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .into(),
         home: home.clone().unwrap_or_else(|| "/home/agent".into()).into(),
     };
-    if std::env::args().nth(1).as_deref() == Some("sync-profiles") {
+    if first.as_deref() == Some("sync-profiles") {
         sync::sync_once(&sync_paths);
         return Ok(());
     }

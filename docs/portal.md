@@ -90,7 +90,7 @@ Skills can also be uploaded from the Skills page: a markdown file becomes a skil
 Skill sets are picked on **agent profiles** (`skillsets` in the profile entry, edited in the
 profile dialog), not on the agent itself. An agent gets the union of the sets of its profiles (plus
 any legacy `skillsets` left in its agents map entry), deduplicated so two profiles naming the same
-set install its skills only once. On the machine, `agent-env-profile` copies them at task start
+set install its skills only once. On the machine, `agent-env-profile` (`fleet-agent env-profile`) copies them at task start
 from `$AGENT_SKILLS_DIR` (default `/etc/multica-agent-runtime/skills`, same layout without the
 account level; mount the account's directory there) into the CLI's project skills directory in the
 task's workdir as `<set>-<skill>/SKILL.md`: claude `.claude/skills`, codex `.agents/skills`,
@@ -126,7 +126,7 @@ tied to one machine (`machine` in its stored entry; filled from the machine it w
 picked when pasted). The machine creates
 `/data/fleet-subscriptions/<name>/auth.json` from the portal's copy only if it is missing; after
 that the machine's file is the current one and is never overwritten by the portal copy. At every
-task start `agent-env-profile` links the agent's home (`~/.pi/agent/auth.json`,
+task start `agent-env-profile` (`fleet-agent env-profile`) links the agent's home (`~/.pi/agent/auth.json`,
 `~/.omp/agent/auth.json`, or the task's `$CODEX_HOME/auth.json`) to that shared file, repointing it
 when the agent's subscription changes, and the sandbox mounts only that subscription's directory
 read-write. All agents of the subscription therefore read and refresh the same file: when one
@@ -144,7 +144,7 @@ Codex's). The Subscriptions page and the Agents dialog show "login expired – l
 machine and becomes outdated after the first refresh; "take from machine" refreshes it, which
 matters when a machine is recreated.
 
-On the machine, `agent-env-profile` removes the login-file variable from the CLI's environment.
+On the machine, `agent-env-profile` (`fleet-agent env-profile`) removes the login-file variable from the CLI's environment.
 `fleet-agent` (`fleet-agent sync-profiles` at start, then every 5 s) seeds missing shared files from the mounted profiles Secret and also writes
 the generated Pi/OMP model catalog (see below). A login-file subscription with a machine that is
 different from the agent's is refused when saving an agent.

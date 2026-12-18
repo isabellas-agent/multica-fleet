@@ -5,7 +5,8 @@ Docker (inside the Kata VM), Nix, Chrome/Playwright, gh, tea, the bubblewrap tas
 and the cold-resume guard.
 
 Copied from [niki-on-github/multica-agent-runtime](https://github.com/niki-on-github/multica-agent-runtime)
-(MIT) without the Python web UI and ttyd; `fleet-agent` replaces them (P2b/P2c). multica-fleet
+(MIT) without the Python web UI and ttyd; `fleet-agent` replaces them and all of its task-start
+Python shims (P2b/P2c, HOME-51). multica-fleet
 additions live in `rootfs/usr/local/lib/multica-agent-runtime/fleet.sh`:
 
 | Variable | Effect |

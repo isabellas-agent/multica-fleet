@@ -113,17 +113,8 @@ if [ -s "$profiles" ]; then
 fi
 pdecl=${AGENT_PROFILES_DIR:-/etc/multica-agent-runtime/profiles}
 if [ -d "$pdecl" ]; then
-  # the same loader as agent-env-profile: names, MCP servers and broken files
-  python3 - "$pdecl" <<'PY' | sed 's/^/  /'
-import sys
-sys.path.insert(0, "/usr/local/lib/multica-agent-runtime")
-import agent_profiles as ap
-profiles, errors = ap.load_declarative(sys.argv[1])
-names = [f"{n} ({len(p['vars'])} vars, {len(p['mcp'])} MCP)" for n, p in sorted(profiles.items())]
-print(f"[ok]   declarative profiles in {sys.argv[1]}: {', '.join(names) or 'none'}")
-for e in errors:
-    print(f"[--]   {e['file']}: {e['error']}")
-PY
+  # the same loader as env-profile: names, MCP servers and broken files
+  /usr/local/bin/fleet-agent profiles-summary "$pdecl" | sed 's/^/  /'
 else
   no "no declarative profiles ($pdecl not mounted; optional: ConfigMap / Secret)"
 fi

@@ -21,7 +21,7 @@ rejected (per-task pods, a daemon "worker mode") are listed in the open points i
 |---|---|---|
 | **portal** (`crates/portal`) | Deployment in `fleet-system` | OIDC login, links a user to their Multica key, all UI (machines, profiles read-only, agent profiles, agents with activity, usage, audit, admin, terminal). Writes `Account`/`Machine` CRs and Secrets; never pods or profiles. |
 | **controller** (`crates/controller`) | Deployment in `fleet-system` | Reconciles `Account` (namespace, ServiceAccount, NetworkPolicies, quota, key Secret copy, kept-volume expiry) and `Machine` (PVCs, Service, egress policy, StatefulSet, token Secret, status, drain/update, deletion). Validates `MachineProfile`. |
-| **fleet-agent** (`crates/fleet-agent`) | inside every machine pod | Token-authenticated HTTP server: daemon `/health` proxy (`/v1/status`), drain, disk usage, CPU/memory/process/network history (`/v1/stats`), plan limits of the machine's CLI logins (`/v1/usage`), running agent CLIs (`/v1/tasks`), workspace data scan/delete (`/v1/workspaces`), subscription login files (`/v1/login-file(s)`), PTY terminal over WebSocket, file upload; syncs the mounted profiles into the runner home. |
+| **fleet-agent** (`crates/fleet-agent`) | inside every machine pod | Token-authenticated HTTP server: daemon `/health` proxy (`/v1/status`), drain, disk usage, CPU/memory/process/network history (`/v1/stats`), plan limits of the machine's CLI logins (`/v1/usage`), running agent CLIs (`/v1/tasks`), workspace data scan/delete (`/v1/workspaces`), subscription login files (`/v1/login-file(s)`), PTY terminal over WebSocket, file upload; syncs the mounted profiles into the runner home; subcommands for the task-start shims (`env-profile`, `cold-resume`, `handoff`, `profiles-summary`). |
 | **api** (`crates/api`) | library | CRD types, shared config (`FLEET_*`), pure helpers (agent tokens, URLs, quantities), CRD generation (`crdgen`). |
 | **multica-client** (`crates/multica-client`) | library | The handful of Multica REST calls the controller and portal make with a user's key. |
 | **plan-limits** (`crates/plan-limits`) | library | Claude and OpenCode Go plan-limit windows (usage endpoints, Messages API fallback, per-credential cache), shared by the portal and fleet-agent. |
@@ -115,7 +115,8 @@ override it (the old `sandbox:` field of `MachineProfile` is gone; it is ignored
 
 The machine image's `agent-sandbox` drops every variable whose name looks secret (`*TOKEN*`,
 `*SECRET*`, `*_KEY`, …) unless the variable is listed in `AGENT_SANDBOX_PASS_ENV`. The per-task
-shim `agent-env-profile` applies the agent's shared provider, subscription and profiles (looked up
+shim `agent-env-profile` (a wrapper around `fleet-agent env-profile`) applies the agent's shared
+provider, subscription and profiles (looked up
 by the task's `MULTICA_AGENT_ID` in the agents map `agents.map`, or an explicit `AGENT_ENV_PROFILE=a,b`)
 and adds their variable names to `AGENT_SANDBOX_PASS_ENV` for that task only, so tokens reach the CLI
 without a machine restart (cluster test R2 was the token-set variant of this). A selected shared
@@ -128,7 +129,7 @@ and any `$VAR` key placeholders present in the pod env are passed so the CLI lis
 Multica resumes a session (and reuses the workdir) only for the same agent on the same issue. When an
 issue moves to another agent on the same machine, or an agent changes its CLI, the new run would start
 cold: other workdir, own per-agent home. `agent-sandbox` therefore runs
-`multica-agent-runtime/handoff.py` (as the runner, before bubblewrap) for every task with an issue
+`fleet-agent handoff` (as the runner, before bubblewrap) for every task with an issue
 (`workdir/.multica/daemon_task_context.json`):
 
 - **Ledger** `AGENT_SANDBOX_HANDOFF_DIR` (default `/data/handoff`) `/<workspace>/<issue>.json`: the last

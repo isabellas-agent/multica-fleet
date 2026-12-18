@@ -336,5 +336,5 @@ license (Apache-2.0 with additional conditions) is shipped in the image at
 `/usr/share/doc/multica/LICENSE` and in `images/machine/licenses/MULTICA-LICENSE`. Vendored browser
 assets (htmx, xterm.js) keep their licenses (`crates/portal/static/xterm.LICENSE`). A few machine-image
 rootfs files are copied from `niki-on-github/multica-agent-runtime` (MIT, © niki-on-github) and stay under
-that license; `fleet-agent`'s usage, task and workspace code is a Rust port of its web UI (HOME-51);
+that license; `fleet-agent` is a Rust port of its web UI collectors and task-start shims (HOME-51);
 everything else in the image is built from public base images.

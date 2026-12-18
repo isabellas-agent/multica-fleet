@@ -50,7 +50,8 @@ Pi and Oh My Pi model providers are `PiSharedProvider` resources in `fleet-syste
 - `apiKey`: a literal key, or an environment placeholder `$LLM_API_KEY` / `${LLM_API_KEY}`. Pi expands
   `$VAR`/`${VAR}` from its environment while OMP expects the bare variable name; the controller
   writes the right syntax to each CLI's catalog. For a placeholder, put the variable in the machine's
-  `MachineProfile` env or an agent profile (or use `apiKeySecretRef`); `agent-env-profile` adds the
+  `MachineProfile` env or an agent profile (or use `apiKeySecretRef`); `agent-env-profile`
+  (`fleet-agent env-profile`) adds the
   selected provider's placeholder variable to `AGENT_SANDBOX_PASS_ENV` when it is present in the pod
   env, and discovery probes get all allowed providers' placeholder variables.
 

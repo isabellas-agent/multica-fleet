@@ -330,11 +330,12 @@ for a in "$@"; do
   if [[ $a == -*=/* ]]; then bind_arg_path "${a#*=}"; fi
 done
 
-# Handoff between the agents of one issue (HOME-44): handoff.py keeps the issue's ledger in
-# AGENT_SANDBOX_HANDOFF_DIR (not visible to tasks) and, after an agent or CLI switch, writes
-# <task root>/handoff/HANDOFF.md from the predecessor's session. It runs here, as the runner, because
-# that session lives in the other agent's home; only the summary and the predecessor's workdir
-# (read-only) reach this sandbox, never that home. Pi/OMP name their session file in the arguments.
+# Handoff between the agents of one issue (HOME-44): `fleet-agent handoff` keeps the issue's
+# ledger in AGENT_SANDBOX_HANDOFF_DIR (not visible to tasks) and, after an agent or CLI switch,
+# writes <task root>/handoff/HANDOFF.md from the predecessor's session. It runs here, as the
+# runner, because that session lives in the other agent's home; only the summary and the
+# predecessor's workdir (read-only) reach this sandbox, never that home. Pi/OMP name their
+# session file in the arguments.
 handoff_mode=${AGENT_SANDBOX_HANDOFF:-summary}
 if [ "$task_mode" = 1 ] && [ "$handoff_mode" != off ] && [ -n "$ws_id" ]; then
   sessions=()
@@ -349,7 +350,7 @@ if [ "$task_mode" = 1 ] && [ "$handoff_mode" != off ] && [ -n "$ws_id" ]; then
     p=$(readlink -f -- "${line#ro }") || continue
     [[ $p == "$WS_ROOT"/*/*/workdir && -d $p ]] || continue
     is_bound "$p" || bind ro "$p"
-  done < <(timeout 30 python3 "$LIB/handoff.py" --mode="$handoff_mode" \
+  done < <(timeout 30 /usr/local/bin/fleet-agent handoff --mode="$handoff_mode" \
     --dir="${AGENT_SANDBOX_HANDOFF_DIR:-/data/handoff}" --workspace="$ws_id" --agent="$agent" \
     --agent-name="${MULTICA_AGENT_NAME:-}" --cli="$cli" --task="$MULTICA_TASK_ID" --task-root="$root" \
     --workdir="$CWD" --home="$home" "${sessions[@]}" 2>/dev/null || true)

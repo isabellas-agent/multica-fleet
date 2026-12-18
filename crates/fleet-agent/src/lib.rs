@@ -19,10 +19,19 @@
 //!
 //! In the background it samples `/proc` ([`stats`]) and syncs the mounted profiles into the
 //! runner home ([`sync`]).
+//!
+//! Subcommands for the task-start shims: `env-profile <cli> [args...]` ([`env_profile`]),
+//! `cold-resume [claude args...]` ([`cold_resume`]), `handoff ...` ([`handoff`]),
+//! `profiles-summary <dir>` ([`profiles`]) and `sync-profiles` ([`sync`]).
 
+pub mod clock;
+pub mod cold_resume;
+pub mod env_profile;
 pub mod files;
+pub mod handoff;
 pub mod login_files;
 pub mod maintenance;
+pub mod profiles;
 pub mod stats;
 pub mod sync;
 pub mod tasks;
