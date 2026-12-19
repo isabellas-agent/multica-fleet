@@ -439,6 +439,19 @@ async fn apply_volumes(
 ) -> Condition {
     let api = Api::<PersistentVolumeClaim>::namespaced(ctx.client.clone(), ns);
     let mut errors = vec![];
+    // restic credentials (`FLEET_BACKUP_SECRET_REF`), read once per round
+    let backup_source = if ctx.config.backup.restic() && ctx.config.backup.enabled() {
+        match crate::backup::source_secret(ctx).await {
+            Ok(s) => s,
+            Err(e) => {
+                warn!(%ns, error = %e, "reading backup secret failed");
+                errors.push(e);
+                None
+            }
+        }
+    } else {
+        None
+    };
     for pvc in pvcs {
         let name = pvc.name_any();
         let volume = name
@@ -468,13 +481,40 @@ async fn apply_volumes(
             }
         };
         if ctx.config.backup.selects(&volume) {
+            let size = requested(&applied).map(|q| q.0.clone()).unwrap_or_default();
+            let class = applied
+                .spec
+                .as_ref()
+                .and_then(|s| s.storage_class_name.clone())
+                .unwrap_or_default();
+            let secret_name = api::backup::restic_secret(&name);
             let vars = api::backup::BackupVars {
                 namespace: ns,
                 pvc: &name,
                 machine,
                 account,
                 volume: &volume,
+                size: &size,
+                source_machine: machine,
+                restic_secret: &secret_name,
+                storage_class: &class,
             };
+            if let Some(src) = backup_source.as_ref()
+                && let Some(repo) = ctx.config.backup.repository_for(&vars)
+            {
+                let secret = crate::backup::restic_secret(
+                    src,
+                    &secret_name,
+                    ns,
+                    &name,
+                    &repo,
+                    crate::backup::pvc_owner(&applied),
+                );
+                if let Err(e) = crate::backup::apply_secret(ctx, &secret).await {
+                    warn!(pvc = %name, %ns, error = %e, "applying restic secret failed");
+                    errors.push(e);
+                }
+            }
             errors.extend(crate::backup::apply_objects(ctx, &applied, &vars).await);
         }
         if released {

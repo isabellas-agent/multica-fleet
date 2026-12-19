@@ -8,8 +8,12 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use api::backup::BackupVars;
-use k8s_openapi::api::core::v1::PersistentVolumeClaim;
+use std::collections::BTreeMap;
+
+use api::backup::{BACKUP_OF_LABEL, BackupVars};
+use k8s_openapi::ByteString;
+use k8s_openapi::api::core::v1::{PersistentVolumeClaim, Secret};
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, OwnerReference};
 use kube::api::{Api, ApiResource, DynamicObject, GroupVersionKind, Patch, PatchParams};
 use kube::{Resource, ResourceExt};
 use serde_json::{Value, json};
@@ -41,6 +45,91 @@ pub fn with_owner(mut obj: Value, pvc: &PersistentVolumeClaim) -> Value {
         meta.insert("ownerReferences".into(), json!([owner]));
     }
     obj
+}
+
+/// Key of the repository URL in a restic Secret.
+pub const REPOSITORY_KEY: &str = "RESTIC_REPOSITORY";
+
+/// A per-PVC restic Secret: the keys of the `FLEET_BACKUP_SECRET_REF` source plus
+/// `RESTIC_REPOSITORY`, labelled with the PVC it belongs to.
+pub fn restic_secret(
+    source: &Secret,
+    name: &str,
+    namespace: &str,
+    pvc: &str,
+    repository: &str,
+    owner: OwnerReference,
+) -> Secret {
+    let mut data: BTreeMap<String, ByteString> = source.data.clone().unwrap_or_default();
+    for (k, v) in source.string_data.clone().unwrap_or_default() {
+        data.insert(k, ByteString(v.into_bytes()));
+    }
+    data.insert(
+        REPOSITORY_KEY.into(),
+        ByteString(repository.as_bytes().to_vec()),
+    );
+    Secret {
+        metadata: ObjectMeta {
+            name: Some(name.into()),
+            namespace: Some(namespace.into()),
+            labels: Some(BTreeMap::from([
+                (BACKUP_OF_LABEL.to_string(), pvc.to_string()),
+                (
+                    "app.kubernetes.io/managed-by".to_string(),
+                    MANAGER.to_string(),
+                ),
+            ])),
+            owner_references: Some(vec![owner]),
+            ..Default::default()
+        },
+        type_: Some("Opaque".into()),
+        data: Some(data),
+        ..Default::default()
+    }
+}
+
+/// Owner reference to a PVC (no controller flag).
+pub fn pvc_owner(pvc: &PersistentVolumeClaim) -> OwnerReference {
+    OwnerReference {
+        api_version: "v1".into(),
+        kind: "PersistentVolumeClaim".into(),
+        name: pvc.name_any(),
+        uid: pvc.meta().uid.clone().unwrap_or_default(),
+        ..Default::default()
+    }
+}
+
+/// Reads the `FLEET_BACKUP_SECRET_REF` source Secret from the system namespace.
+pub async fn source_secret(ctx: &Ctx) -> Result<Option<Secret>, String> {
+    let Some(name) = &ctx.config.backup.secret_ref else {
+        return Ok(None);
+    };
+    Api::<Secret>::namespaced(ctx.client.clone(), &ctx.config.system_namespace)
+        .get_opt(name)
+        .await
+        .map_err(|e| format!("backup secret {name}: {e}"))?
+        .map(Some)
+        .ok_or_else(|| {
+            format!(
+                "backup secret {name} not found in {}",
+                ctx.config.system_namespace
+            )
+        })
+}
+
+/// Applies one restic Secret (server-side apply).
+pub async fn apply_secret(ctx: &Ctx, secret: &Secret) -> Result<(), String> {
+    let name = secret.metadata.name.clone().unwrap_or_default();
+    let ns = secret.metadata.namespace.clone().unwrap_or_default();
+    Api::<Secret>::namespaced(ctx.client.clone(), &ns)
+        .patch(
+            &name,
+            &PatchParams::apply(MANAGER).force(),
+            &Patch::Apply(secret),
+        )
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("restic secret {name}: {e}"))
 }
 
 async fn resource(ctx: &Ctx, api_version: &str, kind: &str) -> Result<ApiResource, String> {
@@ -121,6 +210,33 @@ mod tests {
             (g.group.as_str(), g.version.as_str(), g.kind.as_str()),
             ("", "v1", "ConfigMap")
         );
+    }
+
+    #[test]
+    fn restic_secret_adds_the_repository() {
+        let src: Secret = serde_json::from_value(json!({
+            "metadata": {"name": "volsync-restic", "namespace": "fleet-system"},
+            "data": {"RESTIC_PASSWORD": "cHc=", "RESTIC_REPOSITORY": "b2xk"},
+            "stringData": {"AWS_ACCESS_KEY_ID": "k"},
+        }))
+        .unwrap();
+        let pvc: PersistentVolumeClaim =
+            serde_json::from_value(json!({"metadata": {"name": "web-home", "uid": "u1"}})).unwrap();
+        let s = restic_secret(
+            &src,
+            "web-home-restic",
+            "fleet-alice",
+            "web-home",
+            "s3:http://s3/volsync/alice/web-home",
+            pvc_owner(&pvc),
+        );
+        let d = s.data.unwrap();
+        assert_eq!(d["RESTIC_PASSWORD"].0, b"pw");
+        assert_eq!(d["AWS_ACCESS_KEY_ID"].0, b"k");
+        assert_eq!(d[REPOSITORY_KEY].0, b"s3:http://s3/volsync/alice/web-home");
+        assert_eq!(s.metadata.namespace.as_deref(), Some("fleet-alice"));
+        assert_eq!(s.metadata.labels.unwrap()[BACKUP_OF_LABEL], "web-home");
+        assert_eq!(s.metadata.owner_references.unwrap()[0].uid, "u1");
     }
 
     #[test]

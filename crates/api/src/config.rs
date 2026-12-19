@@ -123,6 +123,10 @@ pub struct Config {
     // Backups
     /// Backup hooks on machine volumes (`FLEET_BACKUP_*`); off by default.
     pub backup: crate::backup::BackupConfig,
+    /// Extra labels/annotations on every account namespace (`fleet-<account>`), e.g.
+    /// `volsync.backube/privileged-movers: "true"`. The controller's own labels win.
+    pub account_namespace_labels: BTreeMap<String, String>,
+    pub account_namespace_annotations: BTreeMap<String, String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -332,6 +336,8 @@ impl Config {
             handoff_pvc_annotations: r.string_map("FLEET_HANDOFF_PVC_ANNOTATIONS")?,
             controller_listen: r.string("FLEET_CONTROLLER_LISTEN", "0.0.0.0:8081"),
             backup: r.backup()?,
+            account_namespace_labels: r.string_map("FLEET_ACCOUNT_NAMESPACE_LABELS")?,
+            account_namespace_annotations: r.string_map("FLEET_ACCOUNT_NAMESPACE_ANNOTATIONS")?,
         })
     }
 
@@ -438,21 +444,14 @@ impl Reader<'_> {
             .get("FLEET_BACKUP_OBJECTS")
             .filter(|t| !t.trim().is_empty())
             .cloned();
-        if let Some(t) = &objects {
-            let sample = BackupVars {
-                namespace: "fleet-account",
-                pvc: "machine-home",
-                machine: "machine",
-                account: "account",
-                volume: "home",
-            };
-            if let Err(e) = render(t, &sample) {
-                return Err(ConfigError::Invalid {
-                    var: "FLEET_BACKUP_OBJECTS",
-                    value: e,
-                    expected: "YAML documents with apiVersion, kind and metadata.name",
-                });
-            }
+        if let Some(t) = &objects
+            && let Err(e) = render(t, &BackupVars::sample())
+        {
+            return Err(ConfigError::Invalid {
+                var: "FLEET_BACKUP_OBJECTS",
+                value: e,
+                expected: "YAML documents with apiVersion, kind and metadata.name",
+            });
         }
         Ok(crate::backup::BackupConfig {
             volumes,
@@ -461,7 +460,35 @@ impl Reader<'_> {
             exclude_labels: self.string_map("FLEET_BACKUP_EXCLUDE_PVC_LABELS")?,
             exclude_annotations: self.string_map("FLEET_BACKUP_EXCLUDE_PVC_ANNOTATIONS")?,
             objects,
+            secret_ref: self
+                .opt("FLEET_BACKUP_SECRET_REF")
+                .filter(|v| !v.is_empty()),
+            repository: self
+                .opt("FLEET_BACKUP_REPOSITORY")
+                .filter(|v| !v.is_empty()),
+            egress: self.backup_egress()?,
+            mover_pod_labels: match self.opt("FLEET_BACKUP_MOVER_POD_LABELS") {
+                Some(v) if !v.is_empty() => self.string_map("FLEET_BACKUP_MOVER_POD_LABELS")?,
+                _ => crate::backup::parse_string_map(crate::backup::DEFAULT_MOVER_POD_LABELS)
+                    .unwrap_or_default(),
+            },
         })
+    }
+    /// `FLEET_BACKUP_EGRESS`: JSON list of egress presets (as in a `MachineProfile`).
+    fn backup_egress(&self) -> Result<Vec<crate::profile::EgressPreset>, ConfigError> {
+        let var = "FLEET_BACKUP_EGRESS";
+        let Some(v) = self.opt(var).filter(|v| !v.is_empty()) else {
+            return Ok(vec![]);
+        };
+        let invalid = |e: String| ConfigError::Invalid {
+            var,
+            value: e,
+            expected: "a JSON list of egress presets ({name, to, ports})",
+        };
+        let presets: Vec<crate::profile::EgressPreset> =
+            serde_json::from_str(&v).map_err(|e| invalid(e.to_string()))?;
+        crate::profile::validate_egress(&presets).map_err(invalid)?;
+        Ok(presets)
     }
     fn quantity(&self, var: &'static str, default: &str) -> Result<String, ConfigError> {
         let v = self.string(var, default);
@@ -697,6 +724,40 @@ mod tests {
         assert_eq!(c.backup.labels["backup"], "daily");
         assert_eq!(c.backup.exclude_annotations["k8up.io/backup"], "false");
         assert!(c.backup.objects.is_some());
+        assert_eq!(
+            c.backup.mover_pod_labels["app.kubernetes.io/created-by"],
+            "volsync"
+        );
+        assert!(c.backup.egress.is_empty() && !c.backup.restic());
+        let c = Config::from_vars([
+            ("FLEET_MULTICA_SERVER_URL", "http://m"),
+            ("FLEET_BACKUP_VOLUMES", "home"),
+            ("FLEET_BACKUP_SECRET_REF", "volsync-restic"),
+            ("FLEET_BACKUP_REPOSITORY", "s3:http://s3/volsync/{ACCOUNT}/{SOURCE_MACHINE}-{VOLUME}"),
+            (
+                "FLEET_BACKUP_EGRESS",
+                r#"[{"name":"s3","to":[{"namespaceSelector":{"kubernetes.io/metadata.name":"storage"}}],"ports":[{"port":3900,"protocol":"TCP"}]}]"#,
+            ),
+            ("FLEET_BACKUP_MOVER_POD_LABELS", "app=mover"),
+            ("FLEET_ACCOUNT_NAMESPACE_ANNOTATIONS", "volsync.backube/privileged-movers=true"),
+        ])
+        .unwrap();
+        assert!(c.backup.restic());
+        assert_eq!(c.backup.egress[0].name, "s3");
+        assert_eq!(c.backup.mover_pod_labels["app"], "mover");
+        assert_eq!(
+            c.account_namespace_annotations["volsync.backube/privileged-movers"],
+            "true"
+        );
+        for (var, bad) in [
+            ("FLEET_BACKUP_EGRESS", "[{\"name\": 1}]"),
+            ("FLEET_BACKUP_EGRESS", r#"[{"name":"a"},{"name":"a"}]"#),
+        ] {
+            assert!(
+                Config::from_vars([("FLEET_MULTICA_SERVER_URL", "http://m"), (var, bad)]).is_err(),
+                "{bad}"
+            );
+        }
         for bad in [
             ("FLEET_BACKUP_VOLUMES", "home,tmp"),
             ("FLEET_BACKUP_PVC_LABELS", "novalue"),

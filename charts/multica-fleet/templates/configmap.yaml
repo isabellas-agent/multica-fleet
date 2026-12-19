@@ -69,6 +69,12 @@ data:
     "FLEET_BACKUP_EXCLUDE_PVC_LABELS" (include "fleet.jsonMap" $v.backup.excludeLabels)
     "FLEET_BACKUP_EXCLUDE_PVC_ANNOTATIONS" (include "fleet.jsonMap" $v.backup.excludeAnnotations)
     "FLEET_BACKUP_OBJECTS" $v.backup.objects
+    "FLEET_BACKUP_SECRET_REF" $v.backup.secretRef
+    "FLEET_BACKUP_REPOSITORY" $v.backup.repository
+    "FLEET_BACKUP_EGRESS" (include "fleet.jsonMap" $v.backup.egress)
+    "FLEET_BACKUP_MOVER_POD_LABELS" (include "fleet.jsonMap" $v.backup.moverPodLabels)
+    "FLEET_ACCOUNT_NAMESPACE_LABELS" (include "fleet.jsonMap" $v.accountNamespace.labels)
+    "FLEET_ACCOUNT_NAMESPACE_ANNOTATIONS" (include "fleet.jsonMap" $v.accountNamespace.annotations)
   }}
   {{- $cfg = merge (deepCopy $v.extraConfig) $cfg }}
   {{- range $k, $val := $cfg }}

@@ -301,34 +301,77 @@ controller (`backup.*` values, `FLEET_BACKUP_*`; off by default). Pick the volum
 - **Objects per volume** (`backup.objects`): a YAML template (one or more documents) the controller
   applies for every selected PVC in the PVC's namespace, with the PVC as owner reference — they are
   deleted together with the volume (machine deleted under `Delete`, or a kept volume expired).
-  Placeholders: `${NAMESPACE}`, `${PVC}`, `${MACHINE}`, `${ACCOUNT}`, `${VOLUME}`. Every object gets
-  the label `fleet.multica-community.github.io/backup-of=<pvc>`. The controller needs RBAC for the kinds:
-  add them to `backup.rbacRules`. Example for VolSync with restic:
+  Every object gets the label `fleet.multica-community.github.io/backup-of=<pvc>`. The controller
+  needs RBAC for the kinds: add them to `backup.rbacRules`.
 
-  ```yaml
-  backup:
-    volumes: [home]
-    objects: |
-      apiVersion: volsync.backube/v1alpha1
-      kind: ReplicationSource
-      metadata: {name: "${PVC}"}
-      spec:
-        sourcePVC: "${PVC}"
-        trigger: {schedule: "0 3 * * *"}
-        restic:
-          repository: restic-${ACCOUNT}     # Secret in fleet-<account>, e.g. via ExternalSecrets
-          copyMethod: Snapshot
-          pruneIntervalDays: 7
-          retain: {daily: 7, weekly: 4}
-    rbacRules:
-      - {apiGroups: [volsync.backube], resources: [replicationsources], verbs: [get, list, watch, create, patch, update, delete]}
-  ```
+  Placeholders, written `{NAME}` or `${NAME}`:
+
+  | Placeholder | Value |
+  |---|---|
+  | `NAMESPACE`, `ACCOUNT`, `MACHINE`, `VOLUME`, `PVC` | `fleet-alice`, `alice`, `web`, `home`, `web-home` |
+  | `SIZE`, `STORAGE_CLASS` | the volume's effective size and storage class |
+  | `SOURCE_MACHINE` | machine whose repository is meant: the machine itself here, the restore source in `backup.restore` |
+  | `RESTIC_SECRET` | the restic Secret for this object: `<pvc>-restic` here |
+
+  Prefer `{NAME}` in GitOps repositories: Flux post-build substitution rewrites `${NAME}` before
+  Helm sees the values (to an empty string when the variable is unknown), so `${…}` would have to
+  be escaped as `$${…}`.
 
   The template is checked at controller start (a broken one stops the controller with the reason).
   Objects are applied every machine round with server-side apply; failures show in the machine's
   `StorageApplied` condition and in `fleet_backup_objects_failed_total`. Objects no longer rendered
   by a changed template are not deleted: remove them with
   `kubectl delete <kind> -A -l fleet.multica-community.github.io/backup-of`.
+
+- **restic credentials** (`backup.secretRef` + `backup.repository`): a Secret in the release
+  namespace with the restic keys (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `RESTIC_PASSWORD`,
+  optional `AWS_DEFAULT_REGION`, …; e.g. SOPS-encrypted in git). For every selected PVC the
+  controller writes Secret `<pvc>-restic` into the account namespace: those keys plus
+  `RESTIC_REPOSITORY` rendered from `backup.repository` (placeholders as above). Owned by the PVC,
+  labelled `backup-of`; no credentials go into the Helm values. A missing source Secret shows in
+  `StorageApplied`.
+
+- **Mover egress** (`backup.egress`): account namespaces deny all egress but DNS. With
+  `backup.egress` set (same format as `MachineProfile` egress presets) the controller adds the
+  NetworkPolicy `allow-backup-egress` to every account namespace, for the pods selected by
+  `backup.moverPodLabels` (default `app.kubernetes.io/created-by: volsync`, VolSync's mover pods).
+  Removing the value removes the policy.
+
+- **Account namespace metadata** (`accountNamespace.labels` / `.annotations`,
+  `FLEET_ACCOUNT_NAMESPACE_*`): extra metadata on every `fleet-<account>`, e.g.
+  `volsync.backube/privileged-movers: "true"` so VolSync movers may run as root and keep file
+  owners on restore. The controller's own labels win.
+
+### VolSync with restic
+
+```yaml
+backup:
+  volumes: [home]
+  secretRef: volsync-restic
+  repository: "s3:http://garage.storage.svc.cluster.local:3900/volsync/fleet/{ACCOUNT}/{SOURCE_MACHINE}-{VOLUME}"
+  egress:
+    - {name: s3, to: [{namespaceSelector: {kubernetes.io/metadata.name: storage}}], ports: [{port: 3900, protocol: TCP}]}
+  objects: |
+    apiVersion: volsync.backube/v1alpha1
+    kind: ReplicationSource
+    metadata: {name: "{PVC}"}
+    spec:
+      sourcePVC: "{PVC}"
+      trigger: {schedule: "0 */6 * * *"}
+      restic:
+        repository: "{RESTIC_SECRET}"
+        copyMethod: Clone            # or Snapshot (+ volumeSnapshotClassName)
+        cacheCapacity: 1Gi
+        pruneIntervalDays: 7
+        retain: {daily: 7, weekly: 2, monthly: 2}
+  rbacRules:
+    - {apiGroups: [volsync.backube], resources: [replicationsources, replicationdestinations], verbs: [get, list, watch, create, patch, update, delete]}
+accountNamespace:
+  annotations: {volsync.backube/privileged-movers: "true"}
+```
+
+Without privileged movers, set `moverSecurityContext` in the template to the UID/GID of the machine
+user of the image instead; otherwise the mover cannot read every file or restore the owners.
 
 Labels, annotations and objects never restart a machine (they are not part of the pod template).
 Restores are a manual step of the backup tool: stop the machine (pause), restore into

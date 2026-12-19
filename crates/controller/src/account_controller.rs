@@ -306,6 +306,23 @@ async fn apply(account: &Account, ctx: &Ctx) -> Result<Action, Error> {
             .patch(&np.name_any(), &ssa(), &Patch::Apply(np))
             .await?;
     }
+    if !objs
+        .network_policies
+        .iter()
+        .any(|n| n.name_any() == crate::account::BACKUP_EGRESS_POLICY)
+    {
+        match np_api
+            .delete(
+                crate::account::BACKUP_EGRESS_POLICY,
+                &DeleteParams::default(),
+            )
+            .await
+        {
+            Ok(_) => {}
+            Err(kube::Error::Api(e)) if e.code == 404 => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
     Api::<ResourceQuota>::namespaced(client.clone(), &ns)
         .patch(&objs.quota.name_any(), &ssa(), &Patch::Apply(&objs.quota))
         .await?;

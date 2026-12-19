@@ -143,7 +143,7 @@ fn egress_port(port: &EgressPort) -> NetworkPolicyPort {
     }
 }
 
-fn egress_rule(preset: &EgressPreset) -> NetworkPolicyEgressRule {
+pub(crate) fn egress_rule(preset: &EgressPreset) -> NetworkPolicyEgressRule {
     NetworkPolicyEgressRule {
         to: (!preset.to.is_empty()).then(|| preset.to.iter().map(egress_peer).collect()),
         ports: (!preset.ports.is_empty()).then(|| preset.ports.iter().map(egress_port).collect()),

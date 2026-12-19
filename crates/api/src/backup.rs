@@ -9,6 +9,9 @@
 //! - **objects** rendered from a YAML template per selected PVC — for tools that need one object
 //!   per claim (VolSync `ReplicationSource`, a `VolumeSnapshot` schedule CR, …). The controller
 //!   applies them next to the PVC with the PVC as owner, so they disappear with the volume.
+//!
+//! For restic-based tools (VolSync) it can also hand out the credentials (`secret_ref` +
+//! `repository`: one Secret per PVC with `RESTIC_REPOSITORY` added) and open the mover pods' egress.
 
 use std::collections::BTreeMap;
 
@@ -19,6 +22,27 @@ pub const BACKUP_VOLUMES: [&str; 3] = ["home", "data", "docker"];
 
 /// Label on every rendered backup object: the PVC it belongs to.
 pub const BACKUP_OF_LABEL: &str = "fleet.multica-community.github.io/backup-of";
+
+/// Name of the per-PVC restic Secret (own repository, owned by the PVC).
+pub fn restic_secret(pvc: &str) -> String {
+    format!("{pvc}-restic")
+}
+
+/// Pod labels of the backup tool's mover pods (VolSync).
+pub const DEFAULT_MOVER_POD_LABELS: &str = "app.kubernetes.io/created-by=volsync";
+
+/// Placeholder names a template may use, written `{NAME}` or `${NAME}`.
+pub const PLACEHOLDERS: [&str; 9] = [
+    "NAMESPACE",
+    "PVC",
+    "MACHINE",
+    "ACCOUNT",
+    "VOLUME",
+    "SIZE",
+    "SOURCE_MACHINE",
+    "RESTIC_SECRET",
+    "STORAGE_CLASS",
+];
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BackupConfig {
@@ -32,15 +56,79 @@ pub struct BackupConfig {
     pub exclude_annotations: BTreeMap<String, String>,
     /// YAML template (one or more documents) applied per selected PVC; see [`render`].
     pub objects: Option<String>,
+    /// Secret in the system namespace with the restic credentials (`AWS_ACCESS_KEY_ID`,
+    /// `AWS_SECRET_ACCESS_KEY`, `RESTIC_PASSWORD`, …); copied per PVC with `RESTIC_REPOSITORY`.
+    pub secret_ref: Option<String>,
+    /// Template of `RESTIC_REPOSITORY` (placeholders as in [`render`]).
+    pub repository: Option<String>,
+    /// Egress of the mover pods (NetworkPolicy `allow-backup-egress` in every account namespace).
+    pub egress: Vec<crate::profile::EgressPreset>,
+    /// Labels selecting the mover pods for [`Self::egress`].
+    pub mover_pod_labels: BTreeMap<String, String>,
 }
 
 /// Placeholders a template may use.
+#[derive(Clone, Debug, Default)]
 pub struct BackupVars<'a> {
     pub namespace: &'a str,
     pub pvc: &'a str,
     pub machine: &'a str,
     pub account: &'a str,
     pub volume: &'a str,
+    /// Effective size of the volume (`20Gi`).
+    pub size: &'a str,
+    /// Machine whose repository is meant: the machine itself for backups, the restore source for
+    /// restores.
+    pub source_machine: &'a str,
+    /// Name of the restic Secret meant for this object (`<pvc>-restic` for backups).
+    pub restic_secret: &'a str,
+    /// Storage class of the volume (empty = cluster default).
+    pub storage_class: &'a str,
+}
+
+impl BackupVars<'_> {
+    fn get(&self, name: &str) -> &str {
+        match name {
+            "NAMESPACE" => self.namespace,
+            "PVC" => self.pvc,
+            "MACHINE" => self.machine,
+            "ACCOUNT" => self.account,
+            "VOLUME" => self.volume,
+            "SIZE" => self.size,
+            "SOURCE_MACHINE" => self.source_machine,
+            "RESTIC_SECRET" => self.restic_secret,
+            "STORAGE_CLASS" => self.storage_class,
+            _ => "",
+        }
+    }
+
+    /// Replaces `${NAME}` and `{NAME}` of every [`PLACEHOLDERS`] entry. `{…}` needs no escaping
+    /// under Flux post-build substitution, which rewrites `${…}` before Helm sees the values.
+    pub fn substitute(&self, text: &str) -> String {
+        let mut out = text.to_string();
+        for name in PLACEHOLDERS {
+            let v = self.get(name);
+            out = out
+                .replace(&format!("${{{name}}}"), v)
+                .replace(&format!("{{{name}}}"), v);
+        }
+        out
+    }
+
+    /// Sample values for validating templates at config load.
+    pub fn sample() -> BackupVars<'static> {
+        BackupVars {
+            namespace: "fleet-account",
+            pvc: "machine-home",
+            machine: "machine",
+            account: "account",
+            volume: "home",
+            size: "20Gi",
+            source_machine: "machine",
+            restic_secret: "machine-home-restic",
+            storage_class: "standard",
+        }
+    }
 }
 
 impl BackupConfig {
@@ -74,18 +162,22 @@ impl BackupConfig {
             None => Ok(vec![]),
         }
     }
+
+    /// Whether the controller hands out per-PVC restic Secrets.
+    pub fn restic(&self) -> bool {
+        self.secret_ref.is_some() && self.repository.is_some()
+    }
+
+    /// `RESTIC_REPOSITORY` for one PVC (`None` without `repository`).
+    pub fn repository_for(&self, vars: &BackupVars) -> Option<String> {
+        self.repository.as_ref().map(|r| vars.substitute(r))
+    }
 }
 
-/// Renders a template: replaces `${NAMESPACE}`, `${PVC}`, `${MACHINE}`, `${ACCOUNT}`, `${VOLUME}`,
-/// parses every YAML document and checks `apiVersion`, `kind` and `metadata.name`. The namespace
+/// Renders a template: replaces the [`PLACEHOLDERS`] (`{PVC}` or `${PVC}`, …), parses every YAML document and checks `apiVersion`, `kind` and `metadata.name`. The namespace
 /// is always the PVC's (an owner reference cannot cross namespaces).
 pub fn render(template: &str, v: &BackupVars) -> Result<Vec<Value>, String> {
-    let text = template
-        .replace("${NAMESPACE}", v.namespace)
-        .replace("${PVC}", v.pvc)
-        .replace("${MACHINE}", v.machine)
-        .replace("${ACCOUNT}", v.account)
-        .replace("${VOLUME}", v.volume);
+    let text = v.substitute(template);
     let mut out = vec![];
     for (i, doc) in serde_yaml::Deserializer::from_str(&text).enumerate() {
         let value: Value =
@@ -160,7 +252,42 @@ mod tests {
             machine: "web",
             account: "alice",
             volume: "home",
+            size: "20Gi",
+            source_machine: "old",
+            restic_secret: "web-home-restic",
+            storage_class: "zfs",
         }
+    }
+
+    #[test]
+    fn both_placeholder_syntaxes() {
+        let t = "apiVersion: v1\nkind: X\nmetadata: {name: \"{PVC}-r\"}\nspec: {a: \"${PVC}\", s: \"{SIZE}\", m: \"{SOURCE_MACHINE}\", r: \"{RESTIC_SECRET}\", c: \"{STORAGE_CLASS}\", n: \"{NAMESPACE}/{ACCOUNT}/{MACHINE}/{VOLUME}\"}";
+        let o = &render(t, &vars()).unwrap()[0];
+        assert_eq!(o["metadata"]["name"], "web-home-r");
+        assert_eq!(o["spec"]["a"], "web-home");
+        assert_eq!(o["spec"]["s"], "20Gi");
+        assert_eq!(o["spec"]["m"], "old");
+        assert_eq!(o["spec"]["r"], "web-home-restic");
+        assert_eq!(o["spec"]["c"], "zfs");
+        assert_eq!(o["spec"]["n"], "fleet-alice/alice/web/home");
+    }
+
+    #[test]
+    fn repository_per_pvc() {
+        let c = BackupConfig {
+            secret_ref: Some("volsync-restic".into()),
+            repository: Some(
+                "s3:http://s3:3900/volsync/fleet/{ACCOUNT}/{SOURCE_MACHINE}-{VOLUME}".into(),
+            ),
+            ..Default::default()
+        };
+        assert!(c.restic());
+        assert_eq!(
+            c.repository_for(&vars()).unwrap(),
+            "s3:http://s3:3900/volsync/fleet/alice/old-home"
+        );
+        assert!(!BackupConfig::default().restic());
+        assert_eq!(restic_secret("web-home"), "web-home-restic");
     }
 
     #[test]

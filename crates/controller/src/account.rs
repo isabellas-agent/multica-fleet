@@ -128,7 +128,9 @@ pub fn desired(account: &Account, token: Option<&[u8]>, cfg: &Config) -> Account
 
     // The namespace is deliberately not owned by the Account: deleting it is the finalizer's job
     // (drain machines, delete runtimes), never the garbage collector's.
-    let mut ns_labels = labels(&acc);
+    // Installation extras (`FLEET_ACCOUNT_NAMESPACE_*`) first, so our own labels win.
+    let mut ns_labels = cfg.account_namespace_labels.clone();
+    ns_labels.extend(labels(&acc));
     // Machines run privileged inside their Kata VM; nobody but the controller creates pods here.
     ns_labels.insert(
         "pod-security.kubernetes.io/enforce".into(),
@@ -138,6 +140,8 @@ pub fn desired(account: &Account, token: Option<&[u8]>, cfg: &Config) -> Account
         metadata: ObjectMeta {
             name: Some(ns.clone()),
             labels: Some(ns_labels),
+            annotations: (!cfg.account_namespace_annotations.is_empty())
+                .then(|| cfg.account_namespace_annotations.clone()),
             ..Default::default()
         },
         ..Default::default()
@@ -192,11 +196,47 @@ pub fn desired(account: &Account, token: Option<&[u8]>, cfg: &Config) -> Account
     AccountObjects {
         namespace,
         service_account,
-        network_policies: network_policies(account, &cfg.system_namespace),
+        network_policies: {
+            let mut nps = network_policies(account, &cfg.system_namespace);
+            nps.extend(backup_egress_policy(account, &cfg.backup));
+            nps
+        },
         quota,
         key_secret,
         handoff_pvc: handoff_pvc(account, cfg),
     }
+}
+
+/// Name of the mover pods' egress policy (`FLEET_BACKUP_EGRESS`).
+pub const BACKUP_EGRESS_POLICY: &str = "allow-backup-egress";
+
+/// Egress of the backup tool's mover pods (restic → S3), which the namespace's default deny would
+/// block otherwise. `None` without `FLEET_BACKUP_EGRESS`; the reconcile then deletes the policy.
+fn backup_egress_policy(
+    account: &Account,
+    backup: &api::backup::BackupConfig,
+) -> Option<NetworkPolicy> {
+    if backup.egress.is_empty() {
+        return None;
+    }
+    Some(NetworkPolicy {
+        metadata: meta(account, BACKUP_EGRESS_POLICY),
+        spec: Some(NetworkPolicySpec {
+            pod_selector: Some(LabelSelector {
+                match_labels: Some(backup.mover_pod_labels.clone()),
+                ..Default::default()
+            }),
+            policy_types: Some(vec!["Egress".into()]),
+            egress: Some(
+                backup
+                    .egress
+                    .iter()
+                    .map(crate::machine::egress_rule)
+                    .collect(),
+            ),
+            ..Default::default()
+        }),
+    })
 }
 
 /// Default deny in the user namespace; ingress only from the system namespace (portal, controller →
@@ -578,6 +618,87 @@ spec:
                 "{mode:?}"
             );
         }
+    }
+
+    #[test]
+    fn namespace_metadata_from_config() {
+        let cfg = Config::from_vars([
+            ("FLEET_MULTICA_SERVER_URL", "http://m"),
+            (
+                "FLEET_ACCOUNT_NAMESPACE_LABELS",
+                "team=a,pod-security.kubernetes.io/enforce=restricted",
+            ),
+            (
+                "FLEET_ACCOUNT_NAMESPACE_ANNOTATIONS",
+                "volsync.backube/privileged-movers=true",
+            ),
+        ])
+        .unwrap();
+        let o = desired(&account(None), None, &cfg);
+        let md = &o.namespace.metadata;
+        let l = md.labels.as_ref().unwrap();
+        assert_eq!(l["team"], "a");
+        assert_eq!(l["pod-security.kubernetes.io/enforce"], "privileged");
+        assert_eq!(l[ACCOUNT_LABEL], "alice");
+        assert_eq!(
+            md.annotations.as_ref().unwrap()["volsync.backube/privileged-movers"],
+            "true"
+        );
+    }
+
+    #[test]
+    fn namespace_without_extra_annotations() {
+        let o = desired(&account(None), None, &cfg());
+        assert!(o.namespace.metadata.annotations.is_none());
+    }
+
+    #[test]
+    fn backup_egress_only_when_configured() {
+        let o = desired(&account(None), None, &cfg());
+        assert!(
+            !o.network_policies
+                .iter()
+                .any(|n| n.metadata.name.as_deref() == Some(BACKUP_EGRESS_POLICY))
+        );
+        let cfg = Config::from_vars([
+            ("FLEET_MULTICA_SERVER_URL", "http://m"),
+            (
+                "FLEET_BACKUP_EGRESS",
+                r#"[{"name":"s3","to":[{"namespaceSelector":{"kubernetes.io/metadata.name":"storage"}}],"ports":[{"port":3900,"protocol":"TCP"}]}]"#,
+            ),
+        ])
+        .unwrap();
+        let o = desired(&account(None), None, &cfg);
+        let np = o
+            .network_policies
+            .iter()
+            .find(|n| n.metadata.name.as_deref() == Some(BACKUP_EGRESS_POLICY))
+            .unwrap();
+        let spec = np.spec.as_ref().unwrap();
+        assert_eq!(
+            spec.pod_selector
+                .as_ref()
+                .unwrap()
+                .match_labels
+                .as_ref()
+                .unwrap()["app.kubernetes.io/created-by"],
+            "volsync"
+        );
+        let rule = &spec.egress.as_ref().unwrap()[0];
+        assert_eq!(
+            rule.ports.as_ref().unwrap()[0].port,
+            Some(IntOrString::Int(3900))
+        );
+        assert_eq!(
+            rule.to.as_ref().unwrap()[0]
+                .namespace_selector
+                .as_ref()
+                .unwrap()
+                .match_labels
+                .as_ref()
+                .unwrap()["kubernetes.io/metadata.name"],
+            "storage"
+        );
     }
 
     #[test]

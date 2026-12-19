@@ -152,21 +152,43 @@ backup:
   excludeLabels: {}        # FLEET_BACKUP_EXCLUDE_PVC_LABELS on the other machine PVCs
   excludeAnnotations: {}   # FLEET_BACKUP_EXCLUDE_PVC_ANNOTATIONS on the other machine PVCs, e.g. {k8up.io/backup: "false"}
   # FLEET_BACKUP_OBJECTS: YAML template (one or more documents) applied per selected PVC in its
-  # namespace, owned by the PVC. Placeholders: ${NAMESPACE} ${PVC} ${MACHINE} ${ACCOUNT} ${VOLUME}.
-  # Example (VolSync + restic):
+  # namespace, owned by the PVC. Placeholders, written {NAME} (safe under Flux post-build
+  # substitution) or ${NAME}: NAMESPACE PVC MACHINE ACCOUNT VOLUME SIZE STORAGE_CLASS
+  # SOURCE_MACHINE (= MACHINE here) RESTIC_SECRET (= <pvc>-restic). Example (VolSync + restic):
   #   objects: |
   #     apiVersion: volsync.backube/v1alpha1
   #     kind: ReplicationSource
-  #     metadata: {name: "${PVC}"}
+  #     metadata: {name: "{PVC}"}
   #     spec:
-  #       sourcePVC: "${PVC}"
-  #       trigger: {schedule: "0 3 * * *"}
-  #       restic: {repository: "restic-${ACCOUNT}", copyMethod: Snapshot, pruneIntervalDays: 7,
+  #       sourcePVC: "{PVC}"
+  #       trigger: {schedule: "0 */6 * * *"}
+  #       restic: {repository: "{RESTIC_SECRET}", copyMethod: Snapshot, pruneIntervalDays: 7,
   #                retain: {daily: 7, weekly: 4}}
   objects: ""
+  # FLEET_BACKUP_SECRET_REF: Secret in the release namespace with the restic credentials
+  # (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, RESTIC_PASSWORD, ...). With `repository` set, the
+  # controller creates Secret <pvc>-restic (owned by the PVC) per selected volume: these keys plus
+  # RESTIC_REPOSITORY. Keeps credentials out of the Helm values.
+  secretRef: ""
+  # FLEET_BACKUP_REPOSITORY: RESTIC_REPOSITORY template, e.g.
+  #   "s3:http://garage.storage.svc.cluster.local:3900/volsync/fleet/{ACCOUNT}/{SOURCE_MACHINE}-{VOLUME}"
+  repository: ""
+  # FLEET_BACKUP_EGRESS: egress of the mover pods (NetworkPolicy allow-backup-egress in every account
+  # namespace; same format as MachineProfile egress presets), e.g.
+  #   - {name: s3, to: [{namespaceSelector: {kubernetes.io/metadata.name: storage}}], ports: [{port: 3900, protocol: TCP}]}
+  egress: []
+  # FLEET_BACKUP_MOVER_POD_LABELS: pods `egress` applies to (default app.kubernetes.io/created-by=volsync)
+  moverPodLabels: {}
   # Extra ClusterRole rules so the controller may apply `objects`, e.g.
   #   - {apiGroups: [volsync.backube], resources: [replicationsources], verbs: [get, list, watch, create, patch, update, delete]}
   rbacRules: []
+
+# Extra labels/annotations on every account namespace fleet-<account>
+# (FLEET_ACCOUNT_NAMESPACE_LABELS / _ANNOTATIONS), e.g. annotations: {volsync.backube/privileged-movers: "true"}.
+# The controller's own labels win.
+accountNamespace:
+  labels: {}
+  annotations: {}
 
 # Extra FLEET_* variables (name: value), applied last.
 extraConfig: {}
