@@ -136,7 +136,10 @@ fn write_atomic(target: &Path, data: &[u8]) -> std::io::Result<()> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let tmp = dir.join(format!(".{name}.fleet-upload-{}", std::process::id()));
+    // unique per upload: two concurrent uploads of one path must not share (and truncate) a file
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!(".{name}.fleet-upload-{}-{seq}", std::process::id()));
     let res = (|| {
         let mut f = std::fs::OpenOptions::new()
             .write(true)
