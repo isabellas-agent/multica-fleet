@@ -110,7 +110,6 @@
         </div>
       </div>
       <div class="actions end">
-        <a class="button secondary" href="/agents/{{ ag.id }}?ws={{ ws }}#activity">Activity</a>
         <button type="button" class="secondary" data-open-dialog="agent-edit-{{ ag.id }}">Edit</button>
         <form method="post" action="/agents/{{ ag.id }}/delete" data-confirm="Delete agent {{ ag.name }}? Its runs stay in Multica, but it can no longer be assigned work.">
           <input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="ws" value="{{ ws }}">

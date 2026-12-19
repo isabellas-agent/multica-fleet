@@ -242,10 +242,9 @@ async fn agents_on_own_machines() {
         "{body}"
     );
     assert!(body.contains(r#"id="agent-ag-1""#), "{body}");
-    // activity lives in a tab on the agent detail page, not in a dialog on the list
+    // activity lives in a tab on the agent detail page; the list has no activity button/dialog
     assert!(
-        body.contains(r#"href="/agents/ag-1?ws=ws-1#activity""#)
-            && !body.contains(r#"id="agent-activity-"#),
+        !body.contains("#activity") && !body.contains(r#"id="agent-activity-"#),
         "{body}"
     );
     // shared providers are offered for Pi/OMP agents; their API key never reaches the page
@@ -641,8 +640,7 @@ async fn agents_show_the_context_window_of_running_tasks() {
     assert_eq!(st, StatusCode::OK, "{body}");
     assert!(
         body.contains(r#"<progress class="meter meter-full" max="100" value="95">"#)
-            && body.contains("190k / 200k · 95 %")
-            && body.contains(r#"href="/agents/ag-1?ws=ws-1#activity""#),
+            && body.contains("190k / 200k · 95 %"),
         "{body}"
     );
     let (st, _, body) = call(a(), req("/agents/ag-1?ws=ws-1")).await;
