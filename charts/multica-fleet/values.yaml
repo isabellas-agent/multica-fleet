@@ -99,7 +99,9 @@ storage:
 
 # Session handoff between agents / machines (HOME-44 follow-up)
 handoff:
-  # How the machines of an account share handoff data (admins can override it per account):
+  # How the machines of an account share handoff data. Installation-wide and fixed for the
+  # deployment: there is no per-account override or mode switching. Changing it later is not a
+  # migration; redeploy and restore from backup instead.
   #   rwx   one ReadWriteMany PVC mounted in all machines (needs an RWX StorageClass)
   #   rwo   one ReadWriteOnce PVC; the controller pins all machines of the account to one node
   #   local no shared volume; each machine keeps its own ledger (handoff only within a machine)

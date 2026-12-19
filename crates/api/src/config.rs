@@ -91,8 +91,8 @@ pub struct Config {
     /// before the controller deletes their PVCs; `0` = keep them forever (and never sweep).
     pub retention_volumes: Duration,
     // Session handoff across agents and machines (HOME-44 follow-up)
-    /// Default handoff mode of accounts (`rwx`, `rwo`, `local`, `off`); `Account.spec.handoff.mode`
-    /// overrides it.
+    /// Installation-wide handoff mode (`rwx`, `rwo`, `local`, `off`). Fixed for the deployment:
+    /// changing it is not a migration and needs a fresh deployment/restore from backup.
     pub handoff_mode: crate::HandoffMode,
     /// StorageClass for the per-account ReadWriteMany handoff volume. Empty = cluster default.
     pub handoff_storage_class: Option<String>,
@@ -306,16 +306,6 @@ impl Config {
 
     /// A user's retention value (`14d`, ...), falling back to `default` and clamped to
     /// `FLEET_RETENTION_TASK_DIRS_MAX`. Invalid user values fall back to the default.
-    /// Effective handoff mode of an account (admin override, else the installation default).
-    pub fn handoff_mode(&self, account: &crate::Account) -> crate::HandoffMode {
-        account
-            .spec
-            .handoff
-            .as_ref()
-            .and_then(|h| h.mode)
-            .unwrap_or(self.handoff_mode)
-    }
-
     pub fn clamp_retention(&self, user: Option<&str>, default: Duration) -> Duration {
         user.and_then(parse_duration)
             .unwrap_or(default)

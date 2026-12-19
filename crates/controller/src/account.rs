@@ -43,7 +43,7 @@ pub struct AccountObjects {
 /// One PVC in `fleet-<account>` holding the issue run ledger, portable session bundles, repo
 /// snapshots and transcripts shared by all machines of that account (see [`HandoffMode`]).
 pub fn handoff_pvc(account: &Account, cfg: &Config) -> Option<PersistentVolumeClaim> {
-    let mode = cfg.handoff_mode(account);
+    let mode = cfg.handoff_mode;
     let name = mode.pvc()?;
     let (access, class) = match mode {
         HandoffMode::Rwo => (
@@ -560,16 +560,23 @@ spec:
             Some(&["ReadWriteOnce".to_string()][..])
         );
         assert_eq!(spec.storage_class_name.as_deref(), Some("rbd"));
-        // the admin override wins over the installation default
-        let mut a = account(None);
         for (mode, pvc) in [
             (HandoffMode::Rwx, Some(api::HANDOFF_PVC)),
+            (HandoffMode::Rwo, Some(api::HANDOFF_PVC_RWO)),
             (HandoffMode::Local, None),
             (HandoffMode::Off, None),
         ] {
-            a.spec.handoff = Some(api::HandoffSettings { mode: Some(mode) });
-            let got = desired(&a, None, &c).handoff_pvc;
-            assert_eq!(got.and_then(|p| p.metadata.name).as_deref(), pvc);
+            let c = Config::from_vars([
+                ("FLEET_MULTICA_SERVER_URL", "http://m"),
+                ("FLEET_HANDOFF_MODE", mode.as_str()),
+            ])
+            .unwrap();
+            let got = desired(&account(None), None, &c).handoff_pvc;
+            assert_eq!(
+                got.and_then(|p| p.metadata.name).as_deref(),
+                pvc,
+                "{mode:?}"
+            );
         }
     }
 

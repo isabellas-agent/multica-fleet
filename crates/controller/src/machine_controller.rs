@@ -681,7 +681,7 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
     }
     .and_then(main_container)
     .and_then(|c| c.image.clone());
-    let placement = (cfg.handoff_mode(&account) == api::HandoffMode::Rwo)
+    let placement = (cfg.handoff_mode == api::HandoffMode::Rwo)
         .then(|| pod.as_ref().and_then(unschedulable))
         .flatten()
         .map(|msg| handoff_placement_message(&msg, &account_nodes(&all, &ns, &name)));

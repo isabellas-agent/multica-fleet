@@ -12,7 +12,7 @@ pub mod pi_shared_provider;
 pub mod profile;
 pub mod shared_skillset;
 
-pub use account::{Account, AccountSpec, AccountStatus, HandoffMode, HandoffSettings};
+pub use account::{Account, AccountSpec, AccountStatus, HandoffMode};
 pub use common::*;
 pub use config::Config;
 pub use machine::{Machine, MachinePhase, MachineSpec, MachineStatus};

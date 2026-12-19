@@ -35,9 +35,6 @@ pub struct AccountSpec {
     /// Set by the user, clamped to the admin limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention: Option<Retention>,
-    /// Admin only. Empty: `FLEET_HANDOFF_MODE`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub handoff: Option<HandoffSettings>,
 }
 
 /// How the account's machines share session-handoff data (`FLEET_HANDOFF_MODE`).
@@ -79,13 +76,6 @@ impl HandoffMode {
             Self::Local | Self::Off => None,
         }
     }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct HandoffSettings {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mode: Option<HandoffMode>,
 }
 
 /// Login identity: `(issuer, subject)` is the key; email is for display and the email check.

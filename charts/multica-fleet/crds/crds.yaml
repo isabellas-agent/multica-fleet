@@ -31,20 +31,6 @@ spec:
         properties:
           spec:
             properties:
-              handoff:
-                description: 'Admin only. Empty: `FLEET_HANDOFF_MODE`.'
-                nullable: true
-                properties:
-                  mode:
-                    description: How the account's machines share session-handoff data (`FLEET_HANDOFF_MODE`).
-                    enum:
-                    - rwx
-                    - rwo
-                    - local
-                    - off
-                    nullable: true
-                    type: string
-                type: object
               limits:
                 description: 'Admin only. Empty: installation defaults (`FLEET_DEFAULT_*`).'
                 nullable: true

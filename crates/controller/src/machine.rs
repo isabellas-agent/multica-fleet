@@ -170,7 +170,7 @@ pub const HOSTNAME_LABEL: &str = "kubernetes.io/hostname";
 /// node-local volume (local-path, TopoLVM) pins all of them to its node by itself. No node name is
 /// written into the template, so moving to another node never restarts running machines.
 pub fn handoff_affinity(account: &Account, cfg: &Config) -> Option<Affinity> {
-    if cfg.handoff_mode(account) != HandoffMode::Rwo {
+    if cfg.handoff_mode != HandoffMode::Rwo {
         return None;
     }
     Some(Affinity {
@@ -204,7 +204,7 @@ pub fn desired(
     let acc = account.name_any();
     let spec = &machine.spec;
     let eff = api::profile::effective(profile, cfg);
-    let handoff = cfg.handoff_mode(account);
+    let handoff = cfg.handoff_mode;
 
     let labels = BTreeMap::from([
         (ACCOUNT_LABEL.to_string(), acc.clone()),
@@ -720,9 +720,9 @@ spec:
     #[test]
     fn rwo_handoff_keeps_machines_on_one_node() {
         let p = profile("image: img:1");
-        let mut a = account("{}");
-        let aff = |a: &Account| {
-            desired(&machine(""), &p, a, &cfg())
+        let a = account("{}");
+        let aff = |cfg: &Config| {
+            desired(&machine(""), &p, &a, cfg)
                 .statefulset
                 .spec
                 .unwrap()
@@ -731,11 +731,15 @@ spec:
                 .unwrap()
                 .affinity
         };
-        assert!(aff(&a).is_none());
-        a.spec.handoff = Some(api::HandoffSettings {
-            mode: Some(HandoffMode::Rwo),
-        });
-        let got = aff(&a).unwrap();
+        assert!(aff(&cfg()).is_none());
+        let rwo = Config::from_vars([
+            ("FLEET_MULTICA_SERVER_URL", "http://multica:8080"),
+            ("FLEET_DOCKER_STORAGE_CLASS", "zvol"),
+            ("FLEET_MACHINE_IMAGE", "img:1"),
+            ("FLEET_HANDOFF_MODE", "rwo"),
+        ])
+        .unwrap();
+        let got = aff(&rwo).unwrap();
         let term = &got
             .pod_affinity
             .unwrap()
@@ -750,7 +754,7 @@ spec:
     #[test]
     fn handoff_mode_selects_volume_and_env() {
         let p = profile("image: img:1");
-        let mut a = account("{}");
+        let a = account("{}");
         for (mode, claim, dir, off) in [
             (
                 HandoffMode::Rwx,
@@ -767,8 +771,14 @@ spec:
             (HandoffMode::Local, None, api::HANDOFF_LOCAL_DIR, None),
             (HandoffMode::Off, None, api::HANDOFF_LOCAL_DIR, Some("off")),
         ] {
-            a.spec.handoff = Some(api::HandoffSettings { mode: Some(mode) });
-            let o = desired(&machine(""), &p, &a, &cfg());
+            let c = Config::from_vars([
+                ("FLEET_MULTICA_SERVER_URL", "http://multica:8080"),
+                ("FLEET_DOCKER_STORAGE_CLASS", "zvol"),
+                ("FLEET_MACHINE_IMAGE", "img:1"),
+                ("FLEET_HANDOFF_MODE", mode.as_str()),
+            ])
+            .unwrap();
+            let o = desired(&machine(""), &p, &a, &c);
             assert_eq!(handoff_claim(&o), claim, "{mode:?}");
             assert_eq!(
                 mounts(&o).iter().any(|m| m.name == "handoff"),

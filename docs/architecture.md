@@ -142,7 +142,8 @@ Multica; the handoff below detects the predecessor run in the workspace and cont
   `storage.handoffStorageClassName`, `storage.sizes.handoff`, `handoff.*`; config
   `FLEET_HANDOFF_*`), mounted at `/mnt/fleet-handoff` in all its machines. It is not under `/data`
   and is not bind-mounted into the bubblewrap sandbox. Its shape follows the **handoff mode**
-  (`handoff.mode` / `FLEET_HANDOFF_MODE`, per account `Account.spec.handoff.mode`, admin only):
+  (`handoff.mode` / `FLEET_HANDOFF_MODE`), which is installation-wide and fixed for the
+  deployment — there is no per-account override, admin-UI setting or mode switching:
   - `rwx` (default): `ReadWriteMany` PVC `handoff`; machines run on any node.
   - `rwo`: `ReadWriteOnce` PVC `handoff-rwo` (`storage.handoffRwoStorageClassName`, empty =
     `storage.storageClassName`) for clusters without RWX storage. All machines of the account
@@ -157,13 +158,11 @@ Multica; the handoff below detects the predecessor run in the workspace and cont
   - `local`: no shared PVC; each machine keeps its ledger in `/data/handoff`
     (`AGENT_SANDBOX_HANDOFF_DIR`), so handoff works only between agents of the same machine.
   - `off`: no shared PVC and `AGENT_SANDBOX_HANDOFF=off` on the machines.
-  Machines see the mode as `FLEET_HANDOFF_MODE`. Changing it changes the pod template (restart
-  needed, shown as `podTemplate` drift). Access modes are immutable, so each mode has its own PVC
-  name; the PVC of the previous mode is annotated `…/released-at` and deleted after the volume
-  retention (`retention.volumes`); switching back before that clears the marker and reuses it.
-  Handoff records are not copied between modes. Deleting the account
-  deletes its namespace and PVC. No encryption layer is applied; the namespace boundary and
-  OmniSession's redacted bundles are the isolation.
+  Machines see the mode as `FLEET_HANDOFF_MODE`. The mode is set once at installation: there is
+  no switching or migration support between modes, and handoff records are not copied. To change
+  it later, redeploy and restore from backup. Deleting the account deletes its namespace and PVC.
+  No encryption layer is applied; the namespace boundary and OmniSession's redacted bundles are
+  the isolation.
 - **Per-run ledger**: `<handoff>/ledger/<workspace>/<issue>/<task>.json`, one immutable record per
   task (machine, agent, CLI, workdir, task root, session hints/homes, start/end timestamps, exit
   code, repo snapshots, bundle/transcript references). No cross-machine `flock`; writes are
