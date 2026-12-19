@@ -71,6 +71,69 @@ pub const MULTICA_VERSION: &str = "0.15.0";
 struct ServerConfig {
     #[serde(default)]
     server_version: Option<String>,
+    #[serde(default)]
+    google_client_id: Option<String>,
+}
+
+/// `GET /api/config` (no key needed): the OAuth client ID of Multica's own "Continue with
+/// Google/SSO" login, `None` if that login is not configured.
+pub async fn login_client_id(http: &reqwest::Client, base_url: &str) -> Result<Option<String>> {
+    let url = format!("{}/api/config", base_url.trim_end_matches('/'));
+    let resp = Client::send(http.get(url)).await?;
+    let c: ServerConfig = resp.json().await?;
+    Ok(c.google_client_id.filter(|v| !v.trim().is_empty()))
+}
+
+#[derive(Serialize)]
+struct OAuthLogin<'a> {
+    code: &'a str,
+    redirect_uri: &'a str,
+}
+
+#[derive(Deserialize)]
+struct LoginResponse {
+    token: String,
+}
+
+/// `POST /auth/google` (Multica's OAuth login, generic OAuth2 in multica-selfhosted): Multica
+/// exchanges the authorization `code` of its own OAuth client with the provider and answers with
+/// a session token (JWT) of the user. Rate limited by Multica (`RATE_LIMIT_AUTH` per minute).
+pub async fn oauth_login(
+    http: &reqwest::Client,
+    base_url: &str,
+    code: &str,
+    redirect_uri: &str,
+) -> Result<String> {
+    let url = format!("{}/auth/google", base_url.trim_end_matches('/'));
+    let rb = http.post(url).json(&OAuthLogin { code, redirect_uri });
+    let r: LoginResponse = Client::json(rb).await?;
+    if r.token.trim().is_empty() {
+        return Err(Error::Api {
+            status: StatusCode::BAD_GATEWAY,
+            message: "login answer without a token".into(),
+        });
+    }
+    Ok(r.token)
+}
+
+/// Answer of `POST /api/tokens`: the new personal access key (shown only once) and its id.
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+pub struct NewToken {
+    pub id: String,
+    pub token: String,
+}
+
+impl fmt::Debug for NewToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NewToken")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Serialize)]
+struct CreateToken<'a> {
+    name: &'a str,
 }
 
 /// `GET /api/config` (no key needed): the server's version, `None` if it does not say (dev build).
@@ -469,6 +532,22 @@ impl Client {
         Self::json(self.req(Method::GET, "/api/me", None)).await
     }
 
+    /// `POST /api/tokens`: a new personal access key of the caller without expiry and with
+    /// full scope (what a pasted key usually is). Needs a human credential (session JWT or PAT).
+    pub async fn create_token(&self, name: &str) -> Result<NewToken> {
+        Self::json(
+            self.req(Method::POST, "/api/tokens", None)
+                .json(&CreateToken { name }),
+        )
+        .await
+    }
+
+    /// `DELETE /api/tokens/{id}`: revokes one of the caller's personal access keys.
+    pub async fn revoke_token(&self, id: &str) -> Result<()> {
+        Self::send(self.req(Method::DELETE, &format!("/api/tokens/{id}"), None)).await?;
+        Ok(())
+    }
+
     pub async fn workspaces(&self) -> Result<Vec<Workspace>> {
         Self::json(self.req(Method::GET, "/api/workspaces", None)).await
     }
@@ -632,6 +711,76 @@ mod tests {
         let me = client.me().await.unwrap();
         assert_eq!(me.id, "u1");
         assert_eq!(me.email, "a@example");
+    }
+
+    #[tokio::test]
+    async fn oauth_login_and_tokens() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/config"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(
+                    json!({"server_version": "v0.17.0", "google_client_id": "multica"}),
+                ),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/auth/google"))
+            .and(body_json(
+                json!({"code": "c0de", "redirect_uri": "https://fleet/cb"}),
+            ))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"token": "jwt-1", "user": {"id": "u1"}})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/auth/google"))
+            .respond_with(
+                ResponseTemplate::new(429).set_body_json(json!({"error": "too many requests"})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/api/tokens"))
+            .and(header("authorization", "Bearer jwt-1"))
+            .and(body_json(json!({"name": "fleet"})))
+            .respond_with(ResponseTemplate::new(201).set_body_json(
+                json!({"id": "t1", "name": "fleet", "token": "mul_new", "expires_at": null}),
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path("/api/tokens/t0"))
+            .and(header("authorization", "Bearer mul_new"))
+            .respond_with(ResponseTemplate::new(204))
+            .mount(&server)
+            .await;
+        let http = http_client(CONNECT_TIMEOUT, REQUEST_TIMEOUT);
+        assert_eq!(
+            login_client_id(&http, &server.uri()).await.unwrap(),
+            Some("multica".into())
+        );
+        let jwt = oauth_login(&http, &server.uri(), "c0de", "https://fleet/cb")
+            .await
+            .unwrap();
+        assert_eq!(jwt, "jwt-1");
+        let e = oauth_login(&http, &server.uri(), "other", "https://fleet/cb")
+            .await
+            .unwrap_err();
+        assert_eq!(e.status(), Some(StatusCode::TOO_MANY_REQUESTS));
+        let t = Client::with_http(http.clone(), &server.uri(), jwt)
+            .create_token("fleet")
+            .await
+            .unwrap();
+        assert_eq!((t.id.as_str(), t.token.as_str()), ("t1", "mul_new"));
+        assert!(!format!("{t:?}").contains("mul_new"));
+        Client::with_http(http, &server.uri(), t.token)
+            .revoke_token("t0")
+            .await
+            .unwrap();
     }
 
     #[test]
