@@ -25,6 +25,8 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/admin", get(overview))
         .route("/admin/accounts/{name}", post(account_settings))
+        .route("/admin/accounts/{name}/block", post(block_account))
+        .route("/admin/accounts/{name}/unblock", post(unblock_account))
         .route("/admin/machines/{ns}/{name}/{action}", post(machine_action))
         .route("/admin/prefetch/{action}", post(prefetch_action))
 }
@@ -36,11 +38,15 @@ pub struct AccountRow {
     pub max_machines: String,
     pub shell: String,
     pub ready: String,
+    pub blocked: bool,
+    pub blocked_reason: String,
+    pub force_stop: bool,
 }
 
 pub struct MachineRow {
     pub namespace: String,
     pub account: String,
+    pub blocked: bool,
     pub row: Row,
 }
 
@@ -136,16 +142,25 @@ async fn overview(State(st): State<AppState>, User(user): User) -> Result<Respon
                     .and_then(|s| s.conditions.iter().find(|c| c.type_ == "Ready"))
                     .map(|c| c.reason.clone().unwrap_or_else(|| c.status.clone()))
                     .unwrap_or_default(),
+                blocked: a.spec.blocked,
+                blocked_reason: a.spec.blocked_reason.clone().unwrap_or_default(),
+                force_stop: a.spec.force_stop,
             }
         })
+        .collect();
+    let blocked_accounts: std::collections::HashMap<String, bool> = accounts
+        .iter()
+        .map(|a| (a.name_any(), a.spec.blocked))
         .collect();
     let shared = crate::profiles::shared(&st).await?;
     let machine_rows = machines
         .iter()
         .map(|m| {
             let ns = m.namespace().unwrap_or_default();
+            let account = ns.strip_prefix("fleet-").unwrap_or(&ns).to_string();
             MachineRow {
-                account: ns.strip_prefix("fleet-").unwrap_or(&ns).to_string(),
+                blocked: blocked_accounts.get(&account).copied().unwrap_or(false),
+                account,
                 namespace: ns,
                 row: crate::machines::row(m, &shared, &st.0.config),
             }
@@ -252,6 +267,148 @@ async fn account_settings(
 }
 
 #[derive(Deserialize)]
+struct BlockForm {
+    csrf: String,
+    #[serde(default)]
+    reason: String,
+    #[serde(default)]
+    force_stop: Option<String>,
+}
+
+fn flag(v: &Option<String>) -> bool {
+    v.as_deref().is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "on" | "true" | "yes"
+        )
+    })
+}
+
+/// Finds an account by name through the list route (same path as `account::find`).
+async fn account_named(st: &AppState, name: &str) -> Result<Option<Account>, AppError> {
+    Ok(Api::<Account>::all(st.0.kube.clone())
+        .list(&ListParams::default())
+        .await
+        .map_err(AppError::kube)?
+        .items
+        .into_iter()
+        .find(|a| a.name_any() == name))
+}
+
+async fn block_account(
+    State(st): State<AppState>,
+    User(user): User,
+    Path(name): Path<String>,
+    Form(f): Form<BlockForm>,
+) -> Result<Response, AppError> {
+    require_admin(&user)?;
+    csrf_check(&user, &f.csrf)?;
+    let Some(target) = account_named(&st, &name).await? else {
+        return Err(AppError(StatusCode::NOT_FOUND, "unknown account".into()));
+    };
+    // An admin cannot block the account they are logged in as (another admin must do it).
+    if let Some(mine) = st.0.account_of(&user).await?
+        && mine.name_any() == target.name_any()
+    {
+        return Err(AppError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "You cannot block your own account; ask another admin.".into(),
+        ));
+    }
+    let force = flag(&f.force_stop);
+    let reason = f.reason.trim();
+    let reason = if !reason.is_empty() {
+        Some(reason.chars().take(200).collect::<String>())
+    } else if target.spec.blocked {
+        target.spec.blocked_reason.clone()
+    } else {
+        None
+    };
+    let patch = json!({"spec": {
+        "blocked": true,
+        "blockedReason": reason,
+        "forceStop": force,
+    }});
+    Api::<Account>::all(st.0.kube.clone())
+        .patch(
+            &target.name_any(),
+            &PatchParams::default(),
+            &Patch::Merge(&patch),
+        )
+        .await
+        .map_err(AppError::kube)?;
+    // Also set each machine's own `paused` so they stay stopped after unblock; the controller
+    // enforces `account.spec.blocked` on its own, so a partial failure here still stops them.
+    let ns = api::account_namespace(&target.name_any());
+    let machines = Api::<Machine>::namespaced(st.0.kube.clone(), &ns);
+    let items = match machines.list(&ListParams::default()).await {
+        Ok(l) => l.items,
+        Err(kube::Error::Api(e)) if e.code == 404 => vec![],
+        Err(e) => return Err(AppError::kube(e)),
+    };
+    for m in items.iter().filter(|m| !m.spec.paused) {
+        machines
+            .patch(
+                &m.name_any(),
+                &PatchParams::default(),
+                &Patch::Merge(json!({"spec": {"paused": true}})),
+            )
+            .await
+            .map_err(AppError::kube)?;
+    }
+    st.0.audit
+        .record(Audit::event(
+            &user,
+            "admin.account.block",
+            &target.name_any(),
+            format!(
+                "{}{}",
+                reason.clone().unwrap_or_default(),
+                if force { " [force stop]" } else { "" }
+            )
+            .trim()
+            .to_string(),
+        ))
+        .await;
+    Ok(Redirect::to("/admin").into_response())
+}
+
+async fn unblock_account(
+    State(st): State<AppState>,
+    User(user): User,
+    Path(name): Path<String>,
+    Form(f): Form<CsrfOnly>,
+) -> Result<Response, AppError> {
+    require_admin(&user)?;
+    csrf_check(&user, &f.csrf)?;
+    let Some(target) = account_named(&st, &name).await? else {
+        return Err(AppError(StatusCode::NOT_FOUND, "unknown account".into()));
+    };
+    let patch = json!({"spec": {
+        "blocked": false,
+        "blockedReason": null,
+        "forceStop": false,
+    }});
+    Api::<Account>::all(st.0.kube.clone())
+        .patch(
+            &target.name_any(),
+            &PatchParams::default(),
+            &Patch::Merge(&patch),
+        )
+        .await
+        .map_err(AppError::kube)?;
+    st.0.audit
+        .record(Audit::event(
+            &user,
+            "admin.account.unblock",
+            &target.name_any(),
+            "",
+        ))
+        .await;
+    Ok(Redirect::to("/admin").into_response())
+}
+
+#[derive(Deserialize)]
 struct CsrfOnly {
     csrf: String,
 }
@@ -325,6 +482,18 @@ async fn machine_action(
             StatusCode::BAD_REQUEST,
             "not a fleet namespace".into(),
         ));
+    }
+    if action == "resume" {
+        let account = ns.strip_prefix("fleet-").unwrap_or_default().to_string();
+        if account_named(&st, &account)
+            .await?
+            .is_some_and(|a| a.spec.blocked)
+        {
+            return Err(AppError(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "This account is blocked; unblock it before resuming machines.".into(),
+            ));
+        }
     }
     let api = Api::<Machine>::namespaced(st.0.kube.clone(), &ns);
     let res = match action.as_str() {

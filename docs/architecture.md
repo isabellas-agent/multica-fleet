@@ -58,7 +58,9 @@ a `<machine>-fleet-agent` token Secret and the StatefulSet `<machine>`.
    the wait timed out) and when the parallel update limit leaves a slot; there is no other update
    policy. It drains the daemon first (`POST /v1/drain` → daemon
    `/shutdown`) and never restarts a pod whose drain was refused.
-4. **Pause.** `spec.paused` sets the StatefulSet replicas to 0. Volumes stay.
+4. **Pause.** `spec.paused` sets the StatefulSet replicas to 0. Volumes stay. A blocked account
+   (`Account.spec.blocked`) forces every machine to be treated as paused regardless of its own
+   flag; `Account.spec.forceStop` skips drain and force-deletes the pod with grace period 0.
 5. **Delete.** The finalizer runs three steps: drain and delete the StatefulSet, wait until the pod
    is gone (a still running daemon would register its runtimes again), then delete the machine's
    runtimes in Multica with the account's key (the recorded `status.runtimes` *plus* every runtime

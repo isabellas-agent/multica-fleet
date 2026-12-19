@@ -20,6 +20,7 @@ use k8s_openapi::api::core::v1::{Container, PersistentVolumeClaim, Pod, Secret, 
 use k8s_openapi::api::networking::v1::NetworkPolicy;
 use k8s_openapi::jiff::Timestamp;
 use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams, PostParams};
+use kube::runtime::WatchStreamExt;
 use kube::runtime::controller::{Action, Controller};
 use kube::runtime::finalizer::{Event, finalizer};
 use kube::runtime::watcher;
@@ -82,7 +83,14 @@ pub async fn run(ctx: Arc<Ctx>) {
         Api::<Machine>::all(client.clone()),
         watcher::Config::default(),
     )
-    .owns(Api::<StatefulSet>::all(client), owned)
+    .owns(Api::<StatefulSet>::all(client.clone()), owned)
+    // blocking/unblocking an account changes how its machines are reconciled (effective pause
+    // and force stop); account writes are rare, so reconcile all machines when one changes
+    .reconcile_all_on(
+        watcher(Api::<Account>::all(client), watcher::Config::default())
+            .touched_objects()
+            .filter_map(|r| async move { r.ok().map(|_| ()) }),
+    )
     .with_config(crate::controller_config())
     .shutdown_on_signal()
     .run(reconcile, error_policy, ctx)
@@ -630,9 +638,11 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
         slot_free,
         now,
     );
+    let force_stop = account.spec.blocked && account.spec.force_stop;
     let wanted = Wanted {
         hash: objs.hash.clone(),
-        paused: machine.spec.paused,
+        paused: machine.spec.paused || account.spec.blocked,
+        force_stop,
         update_wait: cfg.machine_update_wait,
         start_timeout: cfg.machine_start_timeout,
     };
@@ -668,6 +678,25 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
             .patch(&name, &ssa(), &Patch::Apply(&objs.statefulset))
             .await?;
     }
+    // Force stop (blocked account with forceStop): after scaling the StatefulSet to 0, delete the
+    // pod with grace period 0 instead of waiting `machine_drain_timeout`. The StatefulSet stays at
+    // 0 replicas, so it is not recreated.
+    if force_stop && pod.is_some() {
+        match Api::<Pod>::namespaced(ctx.client.clone(), &ns)
+            .delete(
+                &format!("{name}-0"),
+                &DeleteParams {
+                    grace_period_seconds: Some(0),
+                    ..Default::default()
+                },
+            )
+            .await
+        {
+            Ok(_) => {}
+            Err(kube::Error::Api(e)) if e.code == 404 => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
 
     let waiting_pending = plan.pending && !applied;
     let pod_terminating = pod
@@ -692,6 +721,18 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
             false,
             "HandoffPlacement",
             placement.clone().unwrap_or_default(),
+        ),
+        (None, _) if account.spec.blocked => Condition::new(
+            "Ready",
+            false,
+            "AccountBlocked",
+            account
+                .spec
+                .blocked_reason
+                .clone()
+                .filter(|r| !r.trim().is_empty())
+                .map(|r| format!("account blocked: {r}"))
+                .unwrap_or_else(|| "account blocked".into()),
         ),
         (None, MachinePhase::Online) => Condition::new("Ready", true, "Online", "daemon online"),
         (None, MachinePhase::Failed) => Condition::new(

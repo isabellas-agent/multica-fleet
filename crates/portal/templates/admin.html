@@ -31,7 +31,7 @@
   <div class="card-header"><div><h2>Accounts</h2><p class="hint">Empty limit = installation default ({{ default_max }}); shell "default" = {% if shell_users %}on{% else %}off{% endif %} for users, admins per installation setting.</p></div></div>
   <div class="table-wrap">
   <table class="machines">
-    <thead><tr><th>Account</th><th>Email</th><th>Machines</th><th>State</th><th>Limit · Shell</th></tr></thead>
+    <thead><tr><th>Account</th><th>Email</th><th>Machines</th><th>State</th><th>Limit · Shell</th><th>Block</th></tr></thead>
     <tbody>
     {% for a in accounts %}
     <tr><td><code>{{ a.name }}</code></td><td>{{ a.email }}</td><td>{{ a.machines }}</td><td>{{ a.ready }}</td>
@@ -40,8 +40,22 @@
         <input class="narrow" name="max_machines" value="{{ a.max_machines }}" size="3" inputmode="numeric" placeholder="{{ default_max }}">
         <select name="shell">{% for v in ["default", "on", "off"] %}<option value="{{ v }}"{% if a.shell == *v %} selected{% endif %}>{{ v }}</option>{% endfor %}</select>
         <button class="secondary" type="submit">Save</button>
-      </form></td></tr>
-    {% else %}<tr><td colspan="5" class="empty">No accounts.</td></tr>{% endfor %}
+      </form></td>
+      <td>{% if a.blocked %}
+        <span class="badge bad">blocked</span>{% if !a.blocked_reason.is_empty() %} <small class="cell-sub">{{ a.blocked_reason }}</small>{% endif %}{% if a.force_stop %} <small class="cell-sub">force stopped</small>{% endif %}
+        <div class="actions">
+          <form method="post" action="/admin/accounts/{{ a.name }}/unblock"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary" type="submit">Unblock</button></form>
+          {% if !a.force_stop %}<form method="post" action="/admin/accounts/{{ a.name }}/block"><input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="force_stop" value="1"><button class="secondary danger" type="submit">Force stop now</button></form>{% endif %}
+        </div>
+      {% else %}
+        <form method="post" action="/admin/accounts/{{ a.name }}/block" class="actions">
+          <input type="hidden" name="csrf" value="{{ user.csrf }}">
+          <input name="reason" placeholder="Reason" size="12" maxlength="200">
+          <label title="Skip the graceful drain and stop the machines immediately"><input type="checkbox" name="force_stop" value="1"> Force stop now</label>
+          <button class="secondary danger" type="submit">Block</button>
+        </form>
+      {% endif %}</td></tr>
+    {% else %}<tr><td colspan="6" class="empty">No accounts.</td></tr>{% endfor %}
     </tbody>
   </table>
   </div>
@@ -55,10 +69,10 @@
     <tbody>
     {% for m in machines %}
     <tr><td><code>{{ m.account }}</code></td><td><span class="cell-title">{{ m.row.display_name }}</span><small class="cell-sub"><code>{{ m.row.name }}</code></small></td>
-      <td><span class="phase phase-{{ m.row.phase }}">{{ m.row.phase }}</span>{% if let Some(p) = m.row.problem %}<small class="cell-sub error">{{ p }}</small>{% endif %}</td>
+      <td><span class="phase phase-{{ m.row.phase }}">{{ m.row.phase }}</span>{% if m.blocked %} <span class="badge bad">account blocked</span>{% endif %}{% if let Some(p) = m.row.problem %}<small class="cell-sub error">{{ p }}</small>{% endif %}</td>
       <td>{{ m.row.node }}</td><td>{{ m.row.tasks }}</td><td>{{ m.row.resources }}</td>
       <td><div class="actions end">
-        <form method="post" action="/admin/machines/{{ m.namespace }}/{{ m.row.name }}/{% if m.row.paused %}resume{% else %}pause{% endif %}"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary" type="submit">{% if m.row.paused %}Resume{% else %}Pause{% endif %}</button></form>
+        {% if !m.blocked %}<form method="post" action="/admin/machines/{{ m.namespace }}/{{ m.row.name }}/{% if m.row.paused %}resume{% else %}pause{% endif %}"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary" type="submit">{% if m.row.paused %}Resume{% else %}Pause{% endif %}</button></form>{% endif %}
         <form method="post" action="/admin/machines/{{ m.namespace }}/{{ m.row.name }}/delete"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary danger" type="submit">Delete</button></form>
       </div></td></tr>
     {% else %}<tr><td colspan="7" class="empty">No machines.</td></tr>{% endfor %}
