@@ -15,6 +15,17 @@ next run resumes cheaply.
   changes. An unfinished step is simply redone; never leave half a step committed.
 - Steps are small (≈20–30 min); keep a multi-step plan in the issue, not in the repository.
 - Keep tool output short: `cargo ... 2>&1 | tail -30`, `grep -n`, line ranges.
+- **Save tokens** (every output line costs budget):
+  - Prefer `nix develop -c dev/check.sh [fmt|clippy|test|all] [test-filter]`: prints `OK <step>` on
+    success, only the error lines (max 40) on failure; full logs go to `$TMPDIR/fleet-check/<step>.log`
+    for a targeted `grep -n`/`sed -n` — never `cat` a whole log.
+  - Raw cargo: always `--quiet` and filter progress, e.g. `cargo test --workspace --quiet 2>&1 | grep -E 'FAILED|panicked|error|test result: F' -A5 | head -40`.
+    Successful tests, `Compiling`/`Downloaded` lines and warnings you did not touch are noise.
+  - Use `git diff --stat`, `git status -s`, `git log --oneline -n 5`; `grep -n`/`rg -n` with `| head`; read files by
+    line range, not whole. Do not re-read a file you just edited.
+  - Quiet flags for other tools: `curl -sS`, `git push -q`, `helm lint --quiet`, `npm --silent`; send
+    stdout to a file and show only `tail`/`grep` of stderr when only failures matter.
+  - Run the cheapest check that proves the step (test filter by name) while iterating; the full set once before the commit.
 - Before committing: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`,
   `cargo test --workspace` (output tailed).
 - Builds are slow, see `docs/development.md`. Never run a separate `cargo build`: clippy and test

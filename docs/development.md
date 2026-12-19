@@ -17,6 +17,9 @@ Always pass `--workspace` (not `-p <crate>`) for clippy/tests: a single-crate se
 different dependency features and recompile dozens of crates. Never run a separate `cargo build`
 just to check a change; clippy and tests compile what they need.
 
+`dev/check.sh [fmt|clippy|test|all] [test-filter]` runs the same checks with minimal output (`OK <step>`
+or the first error lines; full logs in `$TMPDIR/fleet-check/`). Agents should use it to save tokens.
+
 ## Build setup
 
 - `[profile.dev]` uses `debug = "line-tables-only"` for this workspace and no debug info for
