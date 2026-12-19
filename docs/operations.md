@@ -479,6 +479,18 @@ backup:
           cleanupCachePVC: true
 ```
 
+### Forget on delete
+
+The restic repositories stay in the bucket after their volumes are gone — that is what a new
+machine restores from (`restoreFrom: <old machine>`). With `backup.forgetOnDelete: true`
+(`FLEET_BACKUP_FORGET_ON_DELETE`, needs `secretRef`/`repository`) the controller instead starts Job
+`<pvc>-forget` in the account namespace once a backed-up volume is deleted — with the Machine under
+`storage.reclaimPolicy: Delete`, when a kept volume expires under `Retain`. It runs
+`restic forget --prune` over every snapshot of the volume's repository (image `backup.forgetImage`,
+default `docker.io/restic/restic:0.18.0`; credentials in Secret `<pvc>-restic-forget`, owned by the
+Job; pod labels `backup.moverPodLabels`, so `allow-backup-egress` applies) and is removed a week
+after it finished. Deleting a whole account deletes its namespace and starts no Jobs.
+
 Labels, annotations and objects never restart a machine (they are not part of the pod template).
 What lives where:
 

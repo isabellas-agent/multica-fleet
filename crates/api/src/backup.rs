@@ -88,7 +88,25 @@ pub struct BackupConfig {
     /// `copyMethod: Direct`, `destinationPVC: {PVC}` and `trigger.manual: {REQUEST}`. Done when
     /// every object's `status.lastManualSync` equals the request id.
     pub restore_in_place_objects: Option<String>,
+    /// Forget and prune a volume's restic repository once the volume is gone (machine deleted
+    /// under `Delete`, kept volume expired under `Retain`). Off by default: the repository is what
+    /// a new machine restores from.
+    pub forget_on_delete: bool,
+    /// Image of the forget Job (needs `restic` and `sh`).
+    pub forget_image: String,
 }
+
+/// Default image of the forget Job.
+pub const DEFAULT_FORGET_IMAGE: &str = "docker.io/restic/restic:0.18.0";
+
+/// Name of the forget Job of a volume.
+pub fn forget_job(pvc: &str) -> String {
+    format!("{pvc}-forget")
+}
+
+/// Shell script of the forget Job: forget every snapshot, prune; an empty or missing repository is
+/// fine.
+pub const FORGET_SCRIPT: &str = "restic cat config >/dev/null 2>&1 || { echo 'no repository'; exit 0; }; ids=$(restic list snapshots) || exit 1; if [ -n \"$ids\" ]; then restic forget --prune $ids; else echo 'no snapshots'; fi";
 
 /// Placeholders a template may use.
 #[derive(Clone, Debug, Default)]

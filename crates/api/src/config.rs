@@ -497,6 +497,11 @@ impl Reader<'_> {
             });
         }
         Ok(crate::backup::BackupConfig {
+            forget_on_delete: self.bool("FLEET_BACKUP_FORGET_ON_DELETE", false)?,
+            forget_image: self
+                .opt("FLEET_BACKUP_FORGET_IMAGE")
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| crate::backup::DEFAULT_FORGET_IMAGE.into()),
             restore_in_place_objects,
             restore_objects,
             restore_data_source_ref,
@@ -805,6 +810,8 @@ mod tests {
         ])
         .unwrap();
         assert!(c.backup.restore_enabled());
+        assert!(!c.backup.forget_on_delete);
+        assert_eq!(c.backup.forget_image, crate::backup::DEFAULT_FORGET_IMAGE);
         for (var, bad) in [
             ("FLEET_BACKUP_RESTORE_OBJECTS", "kind: X"),
             ("FLEET_BACKUP_RESTORE_IN_PLACE_OBJECTS", "kind: X"),

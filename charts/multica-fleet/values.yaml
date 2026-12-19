@@ -213,6 +213,12 @@ backup:
     #       restic: {repository: "{RESTIC_SECRET}", copyMethod: Direct, destinationPVC: "{PVC}",
     #                restoreAsOf: "{RESTORE_AS_OF}", enableFileDeletion: true, cleanupCachePVC: true}
     inPlaceObjects: ""
+  # FLEET_BACKUP_FORGET_ON_DELETE: once a backed-up volume is gone (machine deleted under
+  # reclaimPolicy Delete, kept volume expired under Retain), run Job <pvc>-forget in the account
+  # namespace: `restic forget --prune` of every snapshot of its repository. Needs secretRef +
+  # repository. Off: repositories stay, so a new machine can still restore from them.
+  forgetOnDelete: false
+  forgetImage: ""          # FLEET_BACKUP_FORGET_IMAGE (default docker.io/restic/restic:0.18.0)
   # Extra ClusterRole rules so the controller may apply `objects`, e.g.
   #   - {apiGroups: [volsync.backube], resources: [replicationsources], verbs: [get, list, watch, create, patch, update, delete]}
   rbacRules: []

@@ -39,6 +39,12 @@ rules:
   - apiGroups: ["", events.k8s.io]
     resources: [events]
     verbs: [create, patch]
+  {{- if .Values.backup.forgetOnDelete }}
+  # forget Jobs (backup.forgetOnDelete)
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, watch, create, patch, update, delete]
+  {{- end }}
   {{- with .Values.backup.rbacRules }}
   # backup objects (backup.objects)
   {{- toYaml . | nindent 2 }}

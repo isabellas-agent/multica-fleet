@@ -427,6 +427,138 @@ pub async fn delete_in_place(ctx: &Ctx, machine: &api::Machine, account: &str, v
     }
 }
 
+/// The forget Job of a volume (`FLEET_BACKUP_FORGET_ON_DELETE`): restic with the credentials of
+/// Secret `<pvc>-restic-forget`, labelled like the mover pods so `allow-backup-egress` applies.
+pub fn forget_job(
+    backup: &api::backup::BackupConfig,
+    ns: &str,
+    pvc: &str,
+) -> k8s_openapi::api::batch::v1::Job {
+    use k8s_openapi::api::batch::v1::{Job, JobSpec};
+    use k8s_openapi::api::core::v1::{
+        Container, EnvFromSource, EnvVar, PodSpec, PodTemplateSpec, SecretEnvSource,
+        SecurityContext,
+    };
+    let mut labels = backup.mover_pod_labels.clone();
+    labels.insert(BACKUP_OF_LABEL.into(), pvc.into());
+    Job {
+        metadata: ObjectMeta {
+            name: Some(api::backup::forget_job(pvc)),
+            namespace: Some(ns.into()),
+            labels: Some(BTreeMap::from([
+                (BACKUP_OF_LABEL.to_string(), pvc.to_string()),
+                (
+                    "app.kubernetes.io/managed-by".to_string(),
+                    MANAGER.to_string(),
+                ),
+            ])),
+            ..Default::default()
+        },
+        spec: Some(JobSpec {
+            backoff_limit: Some(6),
+            ttl_seconds_after_finished: Some(7 * 24 * 3600),
+            template: PodTemplateSpec {
+                metadata: Some(ObjectMeta {
+                    labels: Some(labels),
+                    ..Default::default()
+                }),
+                spec: Some(PodSpec {
+                    restart_policy: Some("OnFailure".into()),
+                    automount_service_account_token: Some(false),
+                    containers: vec![Container {
+                        name: "forget".into(),
+                        image: Some(backup.forget_image.clone()),
+                        command: Some(vec![
+                            "/bin/sh".into(),
+                            "-c".into(),
+                            api::backup::FORGET_SCRIPT.into(),
+                        ]),
+                        env: Some(vec![EnvVar {
+                            name: "RESTIC_CACHE_DIR".into(),
+                            value: Some("/tmp/restic-cache".into()),
+                            ..Default::default()
+                        }]),
+                        env_from: Some(vec![EnvFromSource {
+                            secret_ref: Some(SecretEnvSource {
+                                name: forget_secret(pvc),
+                                optional: Some(false),
+                            }),
+                            ..Default::default()
+                        }]),
+                        security_context: Some(SecurityContext {
+                            run_as_non_root: Some(true),
+                            run_as_user: Some(65534),
+                            allow_privilege_escalation: Some(false),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }),
+            },
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+/// Secret of the forget Job (owned by the Job, so it goes with it).
+pub fn forget_secret(pvc: &str) -> String {
+    format!("{pvc}-restic-forget")
+}
+
+/// Starts the forget Job of a volume whose PVC is gone (no-op unless `forgetOnDelete` and
+/// `secretRef`/`repository` are set). Errors are logged; the repository then simply stays.
+pub async fn start_forget(ctx: &Ctx, ns: &str, account: &str, machine: &str, volume: &str) {
+    use k8s_openapi::api::batch::v1::Job;
+    let cfg = &ctx.config.backup;
+    if !cfg.forget_on_delete || !cfg.restic() || !cfg.selects(volume) {
+        return;
+    }
+    let pvc = format!("{machine}-{volume}");
+    let res = async {
+        let src = source_secret(ctx)
+            .await?
+            .ok_or_else(|| "backup secret missing".to_string())?;
+        let vars = BackupVars {
+            namespace: ns,
+            pvc: &pvc,
+            machine,
+            account,
+            volume,
+            source_machine: machine,
+            ..Default::default()
+        };
+        let repo = cfg.repository_for(&vars).unwrap_or_default();
+        let job = Api::<Job>::namespaced(ctx.client.clone(), ns)
+            .patch(
+                &api::backup::forget_job(&pvc),
+                &PatchParams::apply(MANAGER).force(),
+                &Patch::Apply(&forget_job(cfg, ns, &pvc)),
+            )
+            .await
+            .map_err(|e| format!("forget job: {e}"))?;
+        let owner = OwnerReference {
+            api_version: "batch/v1".into(),
+            kind: "Job".into(),
+            name: job.name_any(),
+            uid: job.meta().uid.clone().unwrap_or_default(),
+            ..Default::default()
+        };
+        apply_secret(
+            ctx,
+            &restic_secret(&src, &forget_secret(&pvc), ns, &pvc, &repo, owner),
+        )
+        .await?;
+        tracing::info!(%ns, %pvc, %repo, "forgetting the restic repository of a deleted volume");
+        Ok::<(), String>(())
+    }
+    .await;
+    if let Err(e) = res {
+        tracing::warn!(%ns, %pvc, error = %e, "starting the forget job failed");
+    }
+}
+
 /// Applies rendered objects with `owner`; returns the applied objects (as the API server returned
 /// them, with status) and the errors.
 async fn apply_rendered(
@@ -537,6 +669,34 @@ mod tests {
             (r["name"].as_str(), r["uid"].as_str()),
             (Some("web"), Some("u2"))
         );
+    }
+
+    #[test]
+    fn forget_job_uses_its_secret_and_mover_labels() {
+        let cfg = api::Config::from_vars([
+            ("FLEET_MULTICA_SERVER_URL", "http://m"),
+            ("FLEET_BACKUP_VOLUMES", "home"),
+            ("FLEET_BACKUP_FORGET_ON_DELETE", "true"),
+        ])
+        .unwrap();
+        let j = forget_job(&cfg.backup, "fleet-alice", "web-home");
+        assert_eq!(j.metadata.name.as_deref(), Some("web-home-forget"));
+        let t = j.spec.unwrap().template;
+        assert_eq!(
+            t.metadata.unwrap().labels.unwrap()["app.kubernetes.io/created-by"],
+            "volsync"
+        );
+        let c = &t.spec.unwrap().containers[0];
+        assert_eq!(c.image.as_deref(), Some(api::backup::DEFAULT_FORGET_IMAGE));
+        assert_eq!(
+            c.env_from.as_ref().unwrap()[0]
+                .secret_ref
+                .as_ref()
+                .unwrap()
+                .name,
+            "web-home-restic-forget"
+        );
+        assert!(c.command.as_ref().unwrap()[2].contains("restic forget --prune"));
     }
 
     #[test]

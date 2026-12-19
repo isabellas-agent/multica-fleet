@@ -997,7 +997,12 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
 /// sweep deletes them after the retention, and the portal lists them as kept volumes (R4).
 async fn release_volumes(ctx: &Ctx, ns: &str, machine: &str) -> Result<(), Error> {
     if ctx.config.storage_reclaim_policy != api::config::ReclaimPolicy::Retain {
-        return Ok(()); // ownerReferences take the volumes with the Machine
+        // ownerReferences take the volumes with the Machine; their repositories may go too
+        let account = account_of_namespace(ns).unwrap_or_default();
+        for volume in crate::machine::VOLUMES {
+            crate::backup::start_forget(ctx, ns, account, machine, volume).await;
+        }
+        return Ok(());
     }
     let now = Timestamp::now().to_string();
     let api = Api::<PersistentVolumeClaim>::namespaced(ctx.client.clone(), ns);
@@ -1083,7 +1088,14 @@ pub async fn sweep_volumes(account: &Account, ctx: &Ctx, ns: &str) -> Result<(),
             _ => continue,
         }
         match api.delete(&name, &DeleteParams::default()).await {
-            Ok(_) => info!(pvc = %name, %ns, "kept volume deleted (retention expired)"),
+            Ok(_) => {
+                info!(pvc = %name, %ns, "kept volume deleted (retention expired)");
+                let volume = name
+                    .strip_prefix(machine.as_str())
+                    .and_then(|v| v.strip_prefix('-'))
+                    .unwrap_or_default();
+                crate::backup::start_forget(ctx, ns, &account.name_any(), &machine, volume).await;
+            }
             Err(kube::Error::Api(e)) if e.code == 404 => {}
             Err(e) => warn!(pvc = %name, %ns, error = %e, "deleting a kept volume failed"),
         }
