@@ -179,6 +179,26 @@ backup:
   egress: []
   # FLEET_BACKUP_MOVER_POD_LABELS: pods `egress` applies to (default app.kubernetes.io/created-by=volsync)
   moverPodLabels: {}
+  # Restore on create (docs/operations.md → Restore). For a selected volume whose PVC does not exist
+  # yet, the controller applies `objects` (owner: the Machine) and creates the PVC with
+  # `dataSourceRef` pointing at them; existing PVCs are never changed. Machine.spec.restoreFrom picks
+  # the source: absent/self = own backup, none = empty, <machine> = another machine of the account.
+  # Placeholders as above; SOURCE_MACHINE = the restore source, RESTIC_SECRET = <pvc>-restic-restore
+  # (source repository) when secretRef/repository are set.
+  restore:
+    # FLEET_BACKUP_RESTORE_OBJECTS, e.g.
+    #   objects: |
+    #     apiVersion: volsync.backube/v1alpha1
+    #     kind: ReplicationDestination
+    #     metadata: {name: "{PVC}-restore"}
+    #     spec:
+    #       trigger: {manual: restore-once}
+    #       restic: {repository: "{RESTIC_SECRET}", copyMethod: Snapshot, capacity: "{SIZE}",
+    #                storageClassName: "{STORAGE_CLASS}", accessModes: [ReadWriteOnce],
+    #                enableFileDeletion: true, cleanupTempPVC: true, cleanupCachePVC: true}
+    objects: ""
+    # FLEET_BACKUP_RESTORE_DATA_SOURCE_REF: {apiGroup, kind, name}; {} = the first restore object
+    dataSourceRef: {}
   # Extra ClusterRole rules so the controller may apply `objects`, e.g.
   #   - {apiGroups: [volsync.backube], resources: [replicationsources], verbs: [get, list, watch, create, patch, update, delete]}
   rbacRules: []

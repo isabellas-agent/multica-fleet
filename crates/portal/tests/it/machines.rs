@@ -190,6 +190,42 @@ async fn create_validates_and_applies() {
 }
 
 #[tokio::test]
+async fn create_with_restore_source() {
+    let restore = [
+        ("FLEET_BACKUP_VOLUMES", "home"),
+        (
+            "FLEET_BACKUP_RESTORE_OBJECTS",
+            "apiVersion: volsync.backube/v1alpha1\nkind: ReplicationDestination\nmetadata: {name: \"{PVC}-restore\"}",
+        ),
+    ];
+    let k = kube(vec![common::machine("web", "Online", false, &[])]).await;
+    let s = alice();
+    let (st, _, body) = call(app_cfg(&k.uri(), None, &restore), get("/machines/new", &s)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        body.contains(r#"name="restore_from" value="self""#),
+        "{body}"
+    );
+    assert!(body.contains(r#"<option value="web">"#), "{body}");
+    // without restore on create there is no choice
+    let (_, _, body) = call(app(&k.uri()), get("/machines/new", &s)).await;
+    assert!(!body.contains("restore_from"));
+
+    let (st, _, _) = call(
+        app_cfg(&k.uri(), None, &restore),
+        post(
+            "/machines/new",
+            &s,
+            &format!("name=dev&restore_from=web&{FORM}"),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    let applied = common::applied(&k).await;
+    assert_eq!(applied[0].1["spec"]["restoreFrom"], "web");
+}
+
+#[tokio::test]
 async fn limit_blocks_create() {
     let k = kube(vec![
         common::machine("a", "Online", false, &[]),

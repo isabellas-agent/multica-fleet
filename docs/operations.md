@@ -373,9 +373,64 @@ accountNamespace:
 Without privileged movers, set `moverSecurityContext` in the template to the UID/GID of the machine
 user of the image instead; otherwise the mover cannot read every file or restore the owners.
 
-Labels, annotations and objects never restart a machine (they are not part of the pod template).
-Restores are a manual step of the backup tool: stop the machine (pause), restore into
-`<machine>-home` / `<machine>-data`, resume. What lives where:
+### Restore
+
+Restore on create (`backup.restore`, `FLEET_BACKUP_RESTORE_*`): when a selected volume's PVC does
+not exist yet — a new machine, a machine recreated after its volumes were deleted, a kept volume
+that expired — the controller
+
+1. resolves the source from `Machine.spec.restoreFrom`: absent or `self` = the machine's own
+   backup, `none` (or empty) = start empty, another name = that machine of the same account, alive
+   or deleted (its repository stays in the bucket);
+2. with `secretRef`/`repository`: writes Secret `<pvc>-restic-restore` with the *source's*
+   repository;
+3. applies `backup.restore.objects` (placeholders as above, `SOURCE_MACHINE` = the source,
+   `RESTIC_SECRET` = `<pvc>-restic-restore`) with the **Machine** as owner;
+4. creates the PVC with `dataSourceRef` = `backup.restore.dataSourceRef` (default: the first
+   restore object), so a volume populator fills it before the pod can start.
+
+If a step fails the PVC is **not** created (reason in `StorageApplied`), the next round retries: an
+empty volume created by mistake would never be restored afterwards. An existing PVC is never
+changed (`dataSourceRef` is immutable), so turning restore on does nothing to running machines.
+After the restore the machine backs up into its **own** repository (`<pvc>-restic`), also when it
+restored from another machine — two machines never write the same repository. With VolSync an empty
+or missing repository gives an empty volume, so `self` is safe for brand-new machines.
+
+The portal's *New machine* form asks for the source (`self`, `none`, or a machine name, with the
+account's machines and kept volumes offered). A large restore keeps the machine starting until the
+volume is populated.
+
+```yaml
+backup:
+  # … as above
+  restore:
+    objects: |
+      apiVersion: volsync.backube/v1alpha1
+      kind: ReplicationDestination
+      metadata: {name: "{PVC}-restore"}
+      spec:
+        trigger: {manual: restore-once}
+        restic:
+          repository: "{RESTIC_SECRET}"
+          copyMethod: Snapshot
+          volumeSnapshotClassName: zfspv-snapclass
+          storageClassName: "{STORAGE_CLASS}"
+          cacheStorageClassName: "{STORAGE_CLASS}"
+          accessModes: [ReadWriteOnce]
+          capacity: "{SIZE}"
+          enableFileDeletion: true
+          cleanupTempPVC: true
+          cleanupCachePVC: true
+```
+
+Needs the `AnyVolumeDataSource` feature (GA since Kubernetes 1.33) and, for `copyMethod: Snapshot`,
+a CSI driver with snapshots. The restore objects stay after the population and are deleted with the
+Machine; the restic repository is never deleted by multica-fleet.
+
+Restoring an existing volume in place stays a step of the backup tool: pause the machine, restore
+into `<machine>-home` (VolSync: a `ReplicationDestination` with `copyMethod: Direct` and
+`destinationPVC`), resume. Labels, annotations and objects never restart a machine (they are not part
+of the pod template). What lives where:
 
 - Machine `home` volume: the daemon's identity and logins, agent homes and the repo cache.
   Losing it means new runtimes and fresh logins for the CLIs.

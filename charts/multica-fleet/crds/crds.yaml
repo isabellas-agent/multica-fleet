@@ -231,6 +231,14 @@ spec:
                   `MachineProfile` name in `fleet-system`. The profile decides everything else: image, VM,
                   CLIs, parallel tasks, CPU/memory and volume sizes.
                 type: string
+              restoreFrom:
+                description: |-
+                  Where a *new* home (and other backed-up) volume is restored from when the installation
+                  restores on create (`backup.restore`): absent or `self` = this machine's own backup,
+                  `none` = start empty, another machine name of the same account (also a deleted one) =
+                  take over its backup. Existing volumes are never touched.
+                nullable: true
+                type: string
             required:
             - displayName
             type: object

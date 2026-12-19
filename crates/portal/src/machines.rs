@@ -383,6 +383,9 @@ pub struct MachineForm {
     #[serde(default)]
     pub name: String,
     pub profile: String,
+    /// New machines with restore on create: `self`, `none` or another machine's name.
+    #[serde(default)]
+    pub restore_from: String,
 }
 
 impl MachineForm {
@@ -391,6 +394,7 @@ impl MachineForm {
             csrf: String::new(),
             name: m.name_any(),
             profile: m.spec.profile.clone(),
+            restore_from: m.spec.restore_from.clone().unwrap_or_default(),
         }
     }
 }
@@ -416,6 +420,7 @@ pub fn spec_from_form(
     f: &MachineForm,
     current: Option<&MachineSpec>,
     profiles: &[String],
+    restore: bool,
 ) -> Result<MachineSpec, String> {
     if !profiles.iter().any(|p| p == f.profile.trim()) {
         return Err("Pick one of the listed machine profiles.".into());
@@ -423,6 +428,23 @@ pub fn spec_from_form(
     let mut spec = current.cloned().unwrap_or_default();
     if current.is_none() || spec.display_name.is_empty() {
         spec.display_name = f.name.trim().to_string();
+    }
+    // Only a new machine picks its restore source; the controller reads it once, when it creates
+    // the volumes.
+    if current.is_none() && restore {
+        let from = f.restore_from.trim();
+        let from = if from.is_empty() || from == f.name.trim() {
+            api::backup::RESTORE_SELF
+        } else {
+            from
+        };
+        if from != api::backup::RESTORE_SELF
+            && from != api::backup::RESTORE_NONE
+            && !valid_name(from)
+        {
+            return Err("Restore home from: this machine, none, or a machine name.".into());
+        }
+        spec.restore_from = Some(from.to_string());
     }
     spec.profile = f.profile.trim().to_string();
     Ok(spec)
@@ -465,6 +487,10 @@ struct FormPage {
     profiles: Vec<ProfileChoice>,
     editing: bool,
     error: Option<String>,
+    /// Restore on create is configured: show the restore choice (new machines only).
+    restore: bool,
+    /// Machine names to offer as a restore source (other machines, kept volumes).
+    restore_choices: Vec<String>,
 }
 
 /// Profiles a machine may use: the declarative ones in the system namespace.
@@ -485,7 +511,15 @@ async fn form_page(
     error: Option<String>,
 ) -> Result<Html<String>, AppError> {
     let machine_usage = nav_usage(st, &user).await?;
+    let restore = !editing && st.0.config.backup.restore_enabled();
+    let restore_choices = if restore {
+        restore_choices(st, &user).await?
+    } else {
+        vec![]
+    };
     page(FormPage {
+        restore,
+        restore_choices,
         csrf: Some(user.csrf.clone()),
         user,
         machine_usage,
@@ -494,6 +528,25 @@ async fn form_page(
         error,
         form,
     })
+}
+
+/// Restore sources the form offers: the account's machines and the machines of kept volumes (the
+/// field also accepts any other name, e.g. a machine whose volumes are gone but whose backup is not).
+async fn restore_choices(st: &AppState, user: &Session) -> Result<Vec<String>, AppError> {
+    let Ok(a) = account(st, user).await? else {
+        return Ok(vec![]);
+    };
+    let live = machines(st, &a).await?;
+    let mut out: Vec<String> = live.iter().map(|m| m.name_any()).collect();
+    out.extend(
+        kept_volumes(st, &a, &live)
+            .await?
+            .into_iter()
+            .map(|k| k.machine),
+    );
+    out.sort();
+    out.dedup();
+    Ok(out)
 }
 
 async fn new_form(State(st): State<AppState>, User(user): User) -> Result<Response, AppError> {
@@ -550,10 +603,14 @@ async fn create(
     } else {
         None
     };
-    let spec = match error
-        .map(Err)
-        .unwrap_or_else(|| spec_from_form(&f, None, &names(&profiles)))
-    {
+    let spec = match error.map(Err).unwrap_or_else(|| {
+        spec_from_form(
+            &f,
+            None,
+            &names(&profiles),
+            st.0.config.backup.restore_enabled(),
+        )
+    }) {
         Ok(s) => s,
         Err(e) => {
             return Ok((
@@ -620,7 +677,7 @@ async fn update(
     let m = get_machine(&st, &a, &name).await?.ok_or_else(not_found)?;
     let profiles = profiles(&st).await?;
     f.name = name.clone();
-    let spec = match spec_from_form(&f, Some(&m.spec), &names(&profiles)) {
+    let spec = match spec_from_form(&f, Some(&m.spec), &names(&profiles), false) {
         Ok(s) => s,
         Err(e) => {
             return Ok((
@@ -885,7 +942,32 @@ mod tests {
             csrf: "x".into(),
             name: "web".into(),
             profile: "default".into(),
+            restore_from: String::new(),
         }
+    }
+
+    #[test]
+    fn spec_from_form_restore_source() {
+        let p = ["default".to_string()];
+        let with = |from: &str| MachineForm {
+            restore_from: from.into(),
+            ..form()
+        };
+        let from = |f: MachineForm, restore: bool| {
+            spec_from_form(&f, None, &p, restore).map(|s| s.restore_from)
+        };
+        assert_eq!(from(with(""), true), Ok(Some("self".into())));
+        assert_eq!(from(with("web"), true), Ok(Some("self".into())));
+        assert_eq!(from(with("none"), true), Ok(Some("none".into())));
+        assert_eq!(from(with("old"), true), Ok(Some("old".into())));
+        assert!(from(with("Bad_Name"), true).is_err());
+        assert_eq!(from(with("old"), false), Ok(None), "restore off: not set");
+        let cur = MachineSpec {
+            restore_from: Some("old".into()),
+            ..Default::default()
+        };
+        let s = spec_from_form(&with("none"), Some(&cur), &p, true).unwrap();
+        assert_eq!(s.restore_from.as_deref(), Some("old"), "kept when editing");
     }
 
     #[test]
@@ -937,7 +1019,7 @@ spec:
             paused: true,
             ..Default::default()
         };
-        let s = spec_from_form(&form(), None, &p).unwrap();
+        let s = spec_from_form(&form(), None, &p, false).unwrap();
         assert_eq!(
             s.display_name, "web",
             "a new machine's runtime name is its name"
@@ -946,11 +1028,11 @@ spec:
             display_name: "Web box".into(),
             ..cur
         };
-        let s = spec_from_form(&form(), Some(&cur), &p).unwrap();
+        let s = spec_from_form(&form(), Some(&cur), &p, true).unwrap();
         assert_eq!(s.display_name, "Web box", "kept when editing");
         assert_eq!(s.profile, "default");
         assert!(s.paused);
-        let err = |f: MachineForm| spec_from_form(&f, None, &p).unwrap_err();
+        let err = |f: MachineForm| spec_from_form(&f, None, &p, false).unwrap_err();
         assert!(
             err(MachineForm {
                 profile: "other".into(),

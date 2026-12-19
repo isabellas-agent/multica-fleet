@@ -453,7 +453,38 @@ impl Reader<'_> {
                 expected: "YAML documents with apiVersion, kind and metadata.name",
             });
         }
+        let restore_objects = self
+            .0
+            .get("FLEET_BACKUP_RESTORE_OBJECTS")
+            .filter(|t| !t.trim().is_empty())
+            .cloned();
+        let restore_data_source_ref = self
+            .opt("FLEET_BACKUP_RESTORE_DATA_SOURCE_REF")
+            .filter(|v| !v.is_empty());
+        let check = crate::backup::BackupConfig {
+            restore_objects: restore_objects.clone(),
+            restore_data_source_ref: restore_data_source_ref.clone(),
+            ..Default::default()
+        };
+        if restore_objects.is_some() {
+            if let Err(e) = check.render_restore(&BackupVars::sample()) {
+                return Err(ConfigError::Invalid {
+                    var: "FLEET_BACKUP_RESTORE_OBJECTS",
+                    value: e,
+                    expected: "YAML documents with apiVersion, kind and metadata.name",
+                });
+            }
+            if let Err(e) = check.data_source_ref(&BackupVars::sample()) {
+                return Err(ConfigError::Invalid {
+                    var: "FLEET_BACKUP_RESTORE_DATA_SOURCE_REF",
+                    value: e,
+                    expected: "a mapping {apiGroup, kind, name}",
+                });
+            }
+        }
         Ok(crate::backup::BackupConfig {
+            restore_objects,
+            restore_data_source_ref,
             volumes,
             labels: self.string_map("FLEET_BACKUP_PVC_LABELS")?,
             annotations: self.string_map("FLEET_BACKUP_PVC_ANNOTATIONS")?,
@@ -749,7 +780,18 @@ mod tests {
             c.account_namespace_annotations["volsync.backube/privileged-movers"],
             "true"
         );
+        let c = Config::from_vars([
+            ("FLEET_MULTICA_SERVER_URL", "http://m"),
+            ("FLEET_BACKUP_VOLUMES", "home"),
+            (
+                "FLEET_BACKUP_RESTORE_OBJECTS",
+                "apiVersion: volsync.backube/v1alpha1\nkind: ReplicationDestination\nmetadata: {name: \"{PVC}-restore\"}",
+            ),
+        ])
+        .unwrap();
+        assert!(c.backup.restore_enabled());
         for (var, bad) in [
+            ("FLEET_BACKUP_RESTORE_OBJECTS", "kind: X"),
             ("FLEET_BACKUP_EGRESS", "[{\"name\": 1}]"),
             ("FLEET_BACKUP_EGRESS", r#"[{"name":"a"},{"name":"a"}]"#),
         ] {

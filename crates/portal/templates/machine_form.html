@@ -36,6 +36,17 @@
       {% else %}<p class="hint">No machine profiles yet; ask an admin to add one.</p>{% endfor %}
     </div>
   </section>
+  {% if restore %}
+  <section class="card">
+    <div class="card-header"><div><h2>Restore home</h2><p class="hint">The new home volume is filled from a backup before the machine starts. The repository is kept per machine name, also after a machine is deleted.</p></div></div>
+    <div class="card-body form-grid">
+      <label class="full">Restore home from <small><code>self</code> = this machine's own backup (an empty home if there is none), <code>none</code> = start empty, or the name of another (also deleted) machine of yours</small>
+        <input name="restore_from" value="{% if form.restore_from.is_empty() %}self{% else %}{{ form.restore_from }}{% endif %}" list="restore-sources" maxlength="30" pattern="[a-z]([a-z0-9-]*[a-z0-9])?">
+        <datalist id="restore-sources"><option value="self"><option value="none">{% for m in restore_choices %}<option value="{{ m }}">{% endfor %}</datalist>
+      </label>
+    </div>
+  </section>
+  {% endif %}
   <div class="form-actions"><button type="submit">{% if editing %}Save changes{% else %}Create machine{% endif %}</button> <a href="/">Cancel</a></div>
 </form>
 {% endblock %}

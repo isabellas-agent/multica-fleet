@@ -28,6 +28,16 @@ pub fn restic_secret(pvc: &str) -> String {
     format!("{pvc}-restic")
 }
 
+/// Name of the per-PVC restic Secret a restore reads (restore source's repository, owned by the
+/// Machine).
+pub fn restore_secret(pvc: &str) -> String {
+    format!("{pvc}-restic-restore")
+}
+
+/// `Machine.spec.restoreFrom` values with a fixed meaning.
+pub const RESTORE_SELF: &str = "self";
+pub const RESTORE_NONE: &str = "none";
+
 /// Pod labels of the backup tool's mover pods (VolSync).
 pub const DEFAULT_MOVER_POD_LABELS: &str = "app.kubernetes.io/created-by=volsync";
 
@@ -65,6 +75,12 @@ pub struct BackupConfig {
     pub egress: Vec<crate::profile::EgressPreset>,
     /// Labels selecting the mover pods for [`Self::egress`].
     pub mover_pod_labels: BTreeMap<String, String>,
+    /// Restore on create: YAML template applied per selected volume *before* its PVC is created
+    /// (owner: the Machine), e.g. a VolSync `ReplicationDestination`.
+    pub restore_objects: Option<String>,
+    /// `dataSourceRef` template of a new PVC (`{apiGroup, kind, name}`); `None` = the first
+    /// restore object.
+    pub restore_data_source_ref: Option<String>,
 }
 
 /// Placeholders a template may use.
@@ -163,6 +179,67 @@ impl BackupConfig {
         }
     }
 
+    /// Whether new volumes are populated from a backup.
+    pub fn restore_enabled(&self) -> bool {
+        self.enabled() && self.restore_objects.is_some()
+    }
+
+    /// The restore objects for one new PVC (empty without a restore template).
+    pub fn render_restore(&self, vars: &BackupVars) -> Result<Vec<Value>, String> {
+        match &self.restore_objects {
+            Some(t) => render(t, vars),
+            None => Ok(vec![]),
+        }
+    }
+
+    /// `dataSourceRef` of a new PVC: the configured template, or the first restore object.
+    pub fn data_source_ref(&self, vars: &BackupVars) -> Result<Option<Value>, String> {
+        if let Some(t) = &self.restore_data_source_ref {
+            let v: Value = serde_yaml::from_str(&vars.substitute(t))
+                .map_err(|e| format!("restore dataSourceRef: {e}"))?;
+            for field in ["kind", "name"] {
+                if !v.get(field).is_some_and(Value::is_string) {
+                    return Err(format!("restore dataSourceRef: {field} missing"));
+                }
+            }
+            return Ok(Some(v));
+        }
+        let objs = self.render_restore(vars)?;
+        Ok(objs.first().map(|o| {
+            let api_version = o["apiVersion"].as_str().unwrap_or_default();
+            let mut r = serde_json::json!({
+                "kind": o["kind"],
+                "name": o["metadata"]["name"],
+            });
+            if let Some((group, _)) = api_version.split_once('/') {
+                r["apiGroup"] = Value::String(group.into());
+            }
+            r
+        }))
+    }
+
+    /// Whose repository a new volume of `machine` is restored from: `restoreFrom` absent or
+    /// `self` → the machine itself, `none` or empty → nobody (fresh volume), another name → that
+    /// machine of the same account (alive or deleted). `Ok(None)` also when restore is off.
+    pub fn restore_source(
+        &self,
+        machine: &str,
+        restore_from: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        if !self.restore_enabled() {
+            return Ok(None);
+        }
+        match restore_from.map(str::trim) {
+            None => Ok(Some(machine.to_string())),
+            Some(RESTORE_SELF) => Ok(Some(machine.to_string())),
+            Some("") | Some(RESTORE_NONE) => Ok(None),
+            Some(other) if valid_machine_name(other) => Ok(Some(other.to_string())),
+            Some(other) => Err(format!(
+                "restoreFrom {other:?}: not self, none or a machine name"
+            )),
+        }
+    }
+
     /// Whether the controller hands out per-PVC restic Secrets.
     pub fn restic(&self) -> bool {
         self.secret_ref.is_some() && self.repository.is_some()
@@ -172,6 +249,15 @@ impl BackupConfig {
     pub fn repository_for(&self, vars: &BackupVars) -> Option<String> {
         self.repository.as_ref().map(|r| vars.substitute(r))
     }
+}
+
+/// A machine name as the portal allows it (DNS label, at most 30 characters).
+pub fn valid_machine_name(n: &str) -> bool {
+    (1..=30).contains(&n.len())
+        && n.starts_with(|c: char| c.is_ascii_lowercase())
+        && !n.ends_with('-')
+        && n.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// Renders a template: replaces the [`PLACEHOLDERS`] (`{PVC}` or `${PVC}`, …), parses every YAML document and checks `apiVersion`, `kind` and `metadata.name`. The namespace
@@ -270,6 +356,56 @@ mod tests {
         assert_eq!(o["spec"]["r"], "web-home-restic");
         assert_eq!(o["spec"]["c"], "zfs");
         assert_eq!(o["spec"]["n"], "fleet-alice/alice/web/home");
+    }
+
+    const RD: &str = "apiVersion: volsync.backube/v1alpha1\nkind: ReplicationDestination\nmetadata: {name: \"{PVC}-restore\"}\nspec:\n  trigger: {manual: restore-once}\n  restic: {repository: \"{RESTIC_SECRET}\", capacity: \"{SIZE}\"}\n";
+
+    fn restore_cfg() -> BackupConfig {
+        BackupConfig {
+            volumes: vec!["home".into()],
+            restore_objects: Some(RD.into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn restore_source_resolution() {
+        let c = restore_cfg();
+        assert_eq!(c.restore_source("web", None), Ok(Some("web".into())));
+        assert_eq!(
+            c.restore_source("web", Some("self")),
+            Ok(Some("web".into()))
+        );
+        assert_eq!(c.restore_source("web", Some("old")), Ok(Some("old".into())));
+        assert_eq!(c.restore_source("web", Some("none")), Ok(None));
+        assert_eq!(c.restore_source("web", Some("")), Ok(None));
+        assert!(c.restore_source("web", Some("../x")).is_err());
+        assert_eq!(
+            BackupConfig::default().restore_source("web", Some("old")),
+            Ok(None)
+        );
+    }
+
+    #[test]
+    fn data_source_ref_from_first_restore_object_or_template() {
+        let mut c = restore_cfg();
+        let r = c.data_source_ref(&vars()).unwrap().unwrap();
+        assert_eq!(r["apiGroup"], "volsync.backube");
+        assert_eq!(r["kind"], "ReplicationDestination");
+        assert_eq!(r["name"], "web-home-restore");
+        let o = &c.render_restore(&vars()).unwrap()[0];
+        assert_eq!(o["spec"]["restic"]["capacity"], "20Gi");
+        assert_eq!(o["spec"]["restic"]["repository"], "web-home-restic");
+        c.restore_data_source_ref = Some(
+            "{apiGroup: volsync.backube, kind: ReplicationDestination, name: \"{PVC}-x\"}".into(),
+        );
+        assert_eq!(
+            c.data_source_ref(&vars()).unwrap().unwrap()["name"],
+            "web-home-x"
+        );
+        c.restore_data_source_ref = Some("{apiGroup: a}".into());
+        assert!(c.data_source_ref(&vars()).is_err());
+        assert_eq!(BackupConfig::default().data_source_ref(&vars()), Ok(None));
     }
 
     #[test]

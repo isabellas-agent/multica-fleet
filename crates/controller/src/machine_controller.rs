@@ -430,13 +430,29 @@ pub fn keep_larger(
     wanted
 }
 
+/// A volume's `dataSource` / `dataSourceRef` are immutable and set only on create: keep what the
+/// existing claim has, so server-side apply never tries to drop them.
+pub fn keep_data_source(
+    mut wanted: PersistentVolumeClaim,
+    existing: Option<&PersistentVolumeClaim>,
+) -> PersistentVolumeClaim {
+    let have = existing.and_then(|e| e.spec.as_ref());
+    if let Some(spec) = wanted.spec.as_mut() {
+        spec.data_source = have.and_then(|h| h.data_source.clone());
+        spec.data_source_ref = have.and_then(|h| h.data_source_ref.clone());
+    }
+    wanted
+}
+
 async fn apply_volumes(
     ctx: &Ctx,
     ns: &str,
     account: &str,
-    machine: &str,
+    machine_obj: &Machine,
     pvcs: &[PersistentVolumeClaim],
 ) -> Condition {
+    let machine_name = machine_obj.name_any();
+    let machine = machine_name.as_str();
     let api = Api::<PersistentVolumeClaim>::namespaced(ctx.client.clone(), ns);
     let mut errors = vec![];
     // restic credentials (`FLEET_BACKUP_SECRET_REF`), read once per round
@@ -471,7 +487,45 @@ async fn apply_volumes(
             p.annotations().contains_key(RELEASED_ANNOTATION)
                 || p.labels().get(RELEASED_LABEL).map(String::as_str) == Some("true")
         });
-        let pvc = &keep_larger(pvc.clone(), existing.as_ref());
+        let mut pvc = keep_data_source(
+            keep_larger(pvc.clone(), existing.as_ref()),
+            existing.as_ref(),
+        );
+        if existing.is_none() && ctx.config.backup.selects(&volume) {
+            let size = requested(&pvc).map(|q| q.0.clone()).unwrap_or_default();
+            let class = pvc
+                .spec
+                .as_ref()
+                .and_then(|s| s.storage_class_name.clone())
+                .unwrap_or_default();
+            let secret_name = api::backup::restic_secret(&name);
+            let vars = api::backup::BackupVars {
+                namespace: ns,
+                pvc: &name,
+                machine,
+                account,
+                volume: &volume,
+                size: &size,
+                source_machine: machine,
+                restic_secret: &secret_name,
+                storage_class: &class,
+            };
+            match crate::backup::prepare_restore(ctx, machine_obj, vars, backup_source.as_ref())
+                .await
+            {
+                Ok(r) => {
+                    if let Some(spec) = pvc.spec.as_mut() {
+                        spec.data_source_ref = r;
+                    }
+                }
+                Err(e) => {
+                    warn!(pvc = %name, %ns, error = %e, "preparing restore failed; volume not created");
+                    errors.push(format!("{name}: {e} (volume not created)"));
+                    continue;
+                }
+            }
+        }
+        let pvc = &pvc;
         let applied = match api.patch(&name, &ssa(), &Patch::Apply(pvc)).await {
             Ok(p) => p,
             Err(e) => {
@@ -715,7 +769,7 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
 
     // Volumes are applied every round too: growing a PVC needs no restart (the storage class must
     // allow expansion). Shrinking or changing the class is refused by Kubernetes → condition.
-    let storage = apply_volumes(ctx, &ns, account_name, &name, &objs.pvcs).await;
+    let storage = apply_volumes(ctx, &ns, account_name, &machine, &objs.pvcs).await;
 
     let mut drain_error = None;
     if plan.drain {
@@ -1212,6 +1266,36 @@ mod tests {
             "300Gi"
         );
         assert_eq!(size(&keep_larger(claim("100Gi"), None)), "100Gi");
+    }
+
+    #[test]
+    fn data_source_only_from_the_existing_claim() {
+        let restored: PersistentVolumeClaim = serde_json::from_value(serde_json::json!({
+            "metadata": {"name": "web-home"},
+            "spec": {"dataSourceRef": {"apiGroup": "volsync.backube",
+                "kind": "ReplicationDestination", "name": "web-home-restore"}}
+        }))
+        .unwrap();
+        let mut wanted = claim("10Gi");
+        wanted.spec.as_mut().unwrap().data_source_ref =
+            restored.spec.clone().unwrap().data_source_ref;
+        // an existing claim without a source is never given one
+        let w = keep_data_source(wanted.clone(), Some(&claim("10Gi")));
+        assert!(w.spec.unwrap().data_source_ref.is_none());
+        // an existing restored claim keeps its (immutable) source
+        let w = keep_data_source(claim("10Gi"), Some(&restored));
+        assert_eq!(
+            w.spec.unwrap().data_source_ref.unwrap().name,
+            "web-home-restore"
+        );
+        // a new claim starts without one (the restore sets it afterwards)
+        assert!(
+            keep_data_source(wanted, None)
+                .spec
+                .unwrap()
+                .data_source_ref
+                .is_none()
+        );
     }
 
     use super::*;

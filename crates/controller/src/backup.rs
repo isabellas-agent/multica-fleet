@@ -4,6 +4,11 @@
 //! (machine deleted with `Delete`, or a kept volume expired). Objects are applied with server-side
 //! apply every round; objects a changed template no longer renders are not pruned — they carry the
 //! label `fleet.multica-community.github.io/backup-of=<pvc>` for a manual cleanup.
+//!
+//! Restore on create (`FLEET_BACKUP_RESTORE_*`): before a selected volume's PVC is created, the
+//! restore objects (and the restore restic Secret) are applied with the *Machine* as owner, and the
+//! new PVC points at them through `dataSourceRef` (volume populator). An existing PVC is never
+//! touched.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -12,7 +17,7 @@ use std::collections::BTreeMap;
 
 use api::backup::{BACKUP_OF_LABEL, BackupVars};
 use k8s_openapi::ByteString;
-use k8s_openapi::api::core::v1::{PersistentVolumeClaim, Secret};
+use k8s_openapi::api::core::v1::{PersistentVolumeClaim, Secret, TypedObjectReference};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, OwnerReference};
 use kube::api::{Api, ApiResource, DynamicObject, GroupVersionKind, Patch, PatchParams};
 use kube::{Resource, ResourceExt};
@@ -33,18 +38,23 @@ pub fn gvk(api_version: &str, kind: &str) -> GroupVersionKind {
     }
 }
 
-/// Adds the PVC as owner (no controller flag: the backup tool may own the object as well).
-pub fn with_owner(mut obj: Value, pvc: &PersistentVolumeClaim) -> Value {
-    let owner = json!({
-        "apiVersion": "v1",
-        "kind": "PersistentVolumeClaim",
-        "name": pvc.name_any(),
-        "uid": pvc.meta().uid.clone().unwrap_or_default(),
-    });
+/// Adds the owner (no controller flag: the backup tool may own the object as well).
+pub fn with_owner(mut obj: Value, owner: &OwnerReference) -> Value {
     if let Some(meta) = obj.get_mut("metadata").and_then(Value::as_object_mut) {
         meta.insert("ownerReferences".into(), json!([owner]));
     }
     obj
+}
+
+/// Owner reference to a Machine (no controller flag).
+pub fn machine_owner(m: &api::Machine) -> OwnerReference {
+    OwnerReference {
+        api_version: "fleet.multica-community.github.io/v1alpha1".into(),
+        kind: "Machine".into(),
+        name: m.name_any(),
+        uid: m.meta().uid.clone().unwrap_or_default(),
+        ..Default::default()
+    }
 }
 
 /// Key of the repository URL in a restic Secret.
@@ -157,6 +167,71 @@ pub async fn apply_objects(
             return vec![format!("backup template: {e}")];
         }
     };
+    apply_rendered(ctx, vars, objs, &pvc_owner(pvc)).await
+}
+
+/// Prepares the restore of a selected volume whose PVC does not exist yet: resolves the source
+/// (`Machine.spec.restoreFrom`), applies the restore restic Secret and the restore objects (owner:
+/// the Machine) and returns the `dataSourceRef` for the new PVC. `Ok(None)`: no restore (off, or
+/// `restoreFrom: none`). An error means the PVC must not be created yet — an empty volume would
+/// never be restored afterwards.
+pub async fn prepare_restore(
+    ctx: &Ctx,
+    machine: &api::Machine,
+    vars: BackupVars<'_>,
+    source: Option<&Secret>,
+) -> Result<Option<TypedObjectReference>, String> {
+    let cfg = &ctx.config.backup;
+    let Some(from) = cfg.restore_source(vars.machine, machine.spec.restore_from.as_deref())? else {
+        return Ok(None);
+    };
+    let secret_name = if cfg.restic() {
+        api::backup::restore_secret(vars.pvc)
+    } else {
+        vars.restic_secret.to_string()
+    };
+    let vars = BackupVars {
+        source_machine: &from,
+        restic_secret: &secret_name,
+        ..vars
+    };
+    let owner = machine_owner(machine);
+    if cfg.restic() {
+        let src = source.ok_or_else(|| "restore: backup secret missing".to_string())?;
+        let repo = cfg.repository_for(&vars).unwrap_or_default();
+        apply_secret(
+            ctx,
+            &restic_secret(
+                src,
+                &secret_name,
+                vars.namespace,
+                vars.pvc,
+                &repo,
+                owner.clone(),
+            ),
+        )
+        .await?;
+    }
+    let objs = cfg
+        .render_restore(&vars)
+        .map_err(|e| format!("restore template: {e}"))?;
+    let errors = apply_rendered(ctx, &vars, objs, &owner).await;
+    if !errors.is_empty() {
+        return Err(errors.join("; "));
+    }
+    let r = cfg.data_source_ref(&vars)?;
+    tracing::info!(pvc = %vars.pvc, ns = %vars.namespace, source = %from, "volume restored from backup on create");
+    r.map(|v| serde_json::from_value(v).map_err(|e| format!("restore dataSourceRef: {e}")))
+        .transpose()
+}
+
+/// Applies rendered objects with `owner`; returns the errors.
+async fn apply_rendered(
+    ctx: &Ctx,
+    vars: &BackupVars<'_>,
+    objs: Vec<Value>,
+    owner: &OwnerReference,
+) -> Vec<String> {
     let mut errors = vec![];
     for obj in objs {
         let (Some(api_version), Some(kind), Some(name)) = (
@@ -171,7 +246,7 @@ pub async fn apply_objects(
             let api =
                 Api::<DynamicObject>::namespaced_with(ctx.client.clone(), vars.namespace, &ar);
             let params = PatchParams::apply(MANAGER).force();
-            api.patch(&name, &params, &Patch::Apply(&with_owner(obj, pvc)))
+            api.patch(&name, &params, &Patch::Apply(&with_owner(obj, owner)))
                 .await
                 .map_err(|e| e.to_string())
         }
@@ -186,7 +261,7 @@ pub async fn apply_objects(
                 ctx.metrics
                     .backup_objects_failed
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                tracing::warn!(pvc = %pvc.name_any(), %kind, %name, error = %e, "applying backup object failed");
+                tracing::warn!(pvc = %vars.pvc, %kind, %name, error = %e, "applying backup object failed");
                 errors.push(format!("backup {kind} {name}: {e}"));
             }
         }
@@ -240,10 +315,27 @@ mod tests {
     }
 
     #[test]
+    fn machine_owner_reference() {
+        let mut m = api::Machine::new("web", Default::default());
+        m.metadata.uid = Some("u2".into());
+        let o = with_owner(json!({"metadata": {"name": "x"}}), &machine_owner(&m));
+        let r = &o["metadata"]["ownerReferences"][0];
+        assert_eq!(r["kind"], "Machine");
+        assert_eq!(
+            r["apiVersion"],
+            "fleet.multica-community.github.io/v1alpha1"
+        );
+        assert_eq!(
+            (r["name"].as_str(), r["uid"].as_str()),
+            (Some("web"), Some("u2"))
+        );
+    }
+
+    #[test]
     fn owner_is_the_pvc() {
         let pvc: PersistentVolumeClaim =
             serde_json::from_value(json!({"metadata": {"name": "web-home", "uid": "u1"}})).unwrap();
-        let o = with_owner(json!({"metadata": {"name": "x"}}), &pvc);
+        let o = with_owner(json!({"metadata": {"name": "x"}}), &pvc_owner(&pvc));
         assert_eq!(
             o["metadata"]["ownerReferences"][0]["kind"],
             "PersistentVolumeClaim"

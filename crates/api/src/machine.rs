@@ -42,6 +42,12 @@ pub struct MachineSpec {
     /// `true`: 0 replicas, runtimes offline, volumes kept.
     #[serde(default)]
     pub paused: bool,
+    /// Where a *new* home (and other backed-up) volume is restored from when the installation
+    /// restores on create (`backup.restore`): absent or `self` = this machine's own backup,
+    /// `none` = start empty, another machine name of the same account (also a deleted one) =
+    /// take over its backup. Existing volumes are never touched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_from: Option<String>,
 }
 
 fn default_profile() -> String {
