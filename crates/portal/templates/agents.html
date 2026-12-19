@@ -40,6 +40,9 @@
       <label class="full">Direct handoff threshold <small>tokens; empty = installation default. Sessions above it continue with a digest instead of a native session. Passed as HANDOFF_DIRECT_MAX_TOKENS to this agent's tasks.</small>
         <input name="handoff_direct_max_tokens" type="number" min="1" step="1" inputmode="numeric" value="{{ ag.handoff_direct_max_tokens }}" placeholder="installation default">
       </label>
+      <label class="full">Auto-compact threshold <small>auto compact is always on; this only moves when it starts. A share of the context window (e.g. <code>80%</code>) or a token count (e.g. <code>150000</code>); empty = the CLI's default. Codex and Pi take tokens, so a percentage is converted with the model's window (unknown window: CLI default).</small>
+        <input name="auto_compact_threshold" type="text" inputmode="numeric" pattern="\s*[0-9][0-9_,]*\s*%?\s*" value="{{ ag.auto_compact_threshold }}" placeholder="CLI default">
+      </label>
       {% if !editing %}<label class="full">Instructions <textarea name="instructions" rows="3"></textarea></label>{% endif %}
     </div>
     <fieldset>

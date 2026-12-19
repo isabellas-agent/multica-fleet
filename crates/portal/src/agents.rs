@@ -85,6 +85,13 @@ pub fn split_choice(raw: &str) -> (String, String) {
     }
 }
 
+/// Agent-map keys edited by their own form fields, kept when the assignment changes.
+const DEDICATED_AGENT_KEYS: [&str; 3] = [
+    "handoffDirectMaxTokens",
+    "autoCompactThreshold",
+    "fallbackAgents",
+];
+
 fn assignment_entry(subscription: &str, shared: &str, profiles: &[String]) -> Value {
     let mut entry = json!({"subscription": subscription, "profiles": profiles});
     if !shared.is_empty() {
@@ -122,8 +129,60 @@ pub fn set_handoff_threshold(
             .ok_or(
                 "Handoff threshold must be a whole number of tokens between 1 and 10,000,000.",
             )?;
-        Some(n)
+        Some(json!(n))
     };
+    set_agent_field(stored, agent, "handoffDirectMaxTokens", value);
+    Ok(())
+}
+
+/// Auto-compact threshold of one agent: `"80%"` or a token count (empty = the CLI's default).
+pub fn auto_compact_threshold_of(stored: &BTreeMap<String, Value>, agent: &str) -> String {
+    stored
+        .get(crate::secrets::AGENTS_ENTRY)
+        .and_then(|m| m.get(agent))
+        .and_then(|e| e.get("autoCompactThreshold"))
+        .and_then(Value::as_str)
+        .and_then(normalize_auto_compact)
+        .unwrap_or_default()
+}
+
+/// `"80%"` (1–99 %) or a token count (1,000–10,000,000), normalized; anything else is `None`.
+pub fn normalize_auto_compact(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if let Some(pct) = raw.strip_suffix('%') {
+        let n: u64 = pct.trim().parse().ok()?;
+        return (1..=99).contains(&n).then(|| format!("{n}%"));
+    }
+    let n: u64 = raw.replace(['_', ','], "").parse().ok()?;
+    (1_000..=10_000_000).contains(&n).then(|| n.to_string())
+}
+
+/// Validates and stores the dedicated auto-compact threshold; empty removes it (CLI default).
+/// Auto compact itself stays on: there is deliberately no field to turn it off.
+pub fn set_auto_compact_threshold(
+    stored: &mut BTreeMap<String, Value>,
+    agent: &str,
+    raw: &str,
+) -> Result<(), String> {
+    let value = if raw.trim().is_empty() {
+        None
+    } else {
+        Some(json!(normalize_auto_compact(raw).ok_or(
+            "Auto-compact threshold must be a percentage of the context window from 1% to 99% \
+             (e.g. 80%) or a token count between 1,000 and 10,000,000.",
+        )?))
+    };
+    set_agent_field(stored, agent, "autoCompactThreshold", value);
+    Ok(())
+}
+
+/// Sets (or with `None` removes) one dedicated key of an agent's map entry, dropping empty entries.
+fn set_agent_field(
+    stored: &mut BTreeMap<String, Value>,
+    agent: &str,
+    key: &str,
+    value: Option<Value>,
+) {
     let map = stored
         .entry(crate::secrets::AGENTS_ENTRY.to_string())
         .or_insert_with(|| json!({}));
@@ -132,19 +191,16 @@ pub fn set_handoff_threshold(
     }
     let obj = map.as_object_mut().expect("object");
     match value {
-        Some(n) => {
+        Some(v) => {
             let entry = obj.entry(agent.to_string()).or_insert_with(|| json!({}));
             if !entry.is_object() {
                 *entry = json!({});
             }
-            entry
-                .as_object_mut()
-                .expect("object")
-                .insert("handoffDirectMaxTokens".into(), json!(n));
+            entry.as_object_mut().expect("object").insert(key.into(), v);
         }
         None => {
             if let Some(entry) = obj.get_mut(agent).and_then(Value::as_object_mut) {
-                entry.remove("handoffDirectMaxTokens");
+                entry.remove(key);
                 if entry.is_empty() {
                     obj.remove(agent);
                 }
@@ -154,7 +210,6 @@ pub fn set_handoff_threshold(
     if obj.is_empty() {
         stored.remove(crate::secrets::AGENTS_ENTRY);
     }
-    Ok(())
 }
 
 /// Multica agent ids allowed in the dedicated fallback chain.
@@ -245,27 +300,15 @@ pub fn set_assignment(
         *map = json!({});
     }
     let obj = map.as_object_mut().expect("object");
-    let threshold = obj
-        .get(agent)
-        .and_then(|e| e.get("handoffDirectMaxTokens"))
-        .cloned();
-    let fallback = obj
-        .get(agent)
-        .and_then(|e| e.get("fallbackAgents"))
-        .cloned();
     let mut entry = assignment_entry(subscription, shared, profiles);
-    if let Some(t) = threshold {
-        entry["handoffDirectMaxTokens"] = t;
+    let mut dedicated = false;
+    for key in DEDICATED_AGENT_KEYS {
+        if let Some(v) = obj.get(agent).and_then(|e| e.get(key)) {
+            entry[key] = v.clone();
+            dedicated = true;
+        }
     }
-    if let Some(f) = fallback {
-        entry["fallbackAgents"] = f;
-    }
-    if subscription.is_empty()
-        && shared.is_empty()
-        && profiles.is_empty()
-        && entry.get("handoffDirectMaxTokens").is_none()
-        && entry.get("fallbackAgents").is_none()
-    {
+    if subscription.is_empty() && shared.is_empty() && profiles.is_empty() && !dedicated {
         obj.remove(agent);
     } else {
         obj.insert(agent.to_string(), entry);
@@ -440,6 +483,8 @@ pub struct AgentRow {
     pub thinking_level: String,
     /// Dedicated per-agent direct-handoff threshold in tokens (empty: installation default).
     pub handoff_direct_max_tokens: String,
+    /// Dedicated per-agent auto-compact threshold, `80%` or tokens (empty: the CLI's default).
+    pub auto_compact_threshold: String,
     /// Ordered handoff fallback agents (Multica agent ids) stored on this agent's map entry.
     pub fallback_agents: Vec<String>,
     /// Its subscription (empty: the machine's own login of the CLI).
@@ -575,6 +620,7 @@ impl AgentsPage {
             model: String::new(),
             thinking_level: String::new(),
             handoff_direct_max_tokens: String::new(),
+            auto_compact_threshold: String::new(),
             fallback_agents: Vec::new(),
             subscription: String::new(),
             subscription_missing: false,
@@ -893,6 +939,7 @@ async fn list(
             provider: rt.map(|r| r.provider.clone()).unwrap_or_default(),
             machine: machines.get(&ag.runtime_id).cloned().unwrap_or_default(),
             handoff_direct_max_tokens: handoff_threshold_of(&stored, &ag.id),
+            auto_compact_threshold: auto_compact_threshold_of(&stored, &ag.id),
             fallback_agents: fallback_agents_of(&stored, &ag.id),
             id: ag.id,
             name: ag.name,
@@ -1018,6 +1065,9 @@ struct AgentForm {
     /// Dedicated agent field, not an env-profile variable.
     #[serde(default)]
     handoff_direct_max_tokens: String,
+    /// Dedicated agent field: `80%` or tokens, empty = the CLI's default.
+    #[serde(default)]
+    auto_compact_threshold: String,
     /// Comma list of the fallback option ids in the form's displayed order.
     #[serde(default)]
     fallback_order: String,
@@ -1252,7 +1302,11 @@ async fn create(
     let mut stored = crate::secrets::load_profiles(&st, &acc).await?;
     let provider = provider_of(&c, &server, &f.ws, &f.runtime_id).await?;
     if let Err(e) =
-        set_handoff_threshold(&mut stored, "__validated__", &f.handoff_direct_max_tokens)
+        set_handoff_threshold(&mut stored, "__validated__", &f.handoff_direct_max_tokens).and_then(
+            |()| {
+                set_auto_compact_threshold(&mut stored, "__validated__", &f.auto_compact_threshold)
+            },
+        )
     {
         // validate without leaving a placeholder entry
         return Ok(back(&f.ws, Some(&e)));
@@ -1309,6 +1363,8 @@ async fn create(
             }
             set_assignment(&mut stored, &ag.id, &subscription, &shared, &picked);
             set_handoff_threshold(&mut stored, &ag.id, &f.handoff_direct_max_tokens)
+                .map_err(|e| AppError(StatusCode::BAD_REQUEST, e))?;
+            set_auto_compact_threshold(&mut stored, &ag.id, &f.auto_compact_threshold)
                 .map_err(|e| AppError(StatusCode::BAD_REQUEST, e))?;
             set_fallback_agents(&mut stored, &ag.id, &fallbacks)
                 .map_err(|e| AppError(StatusCode::BAD_REQUEST, e))?;
@@ -1369,7 +1425,11 @@ async fn update(
     let (subscription, shared) = split_choice(&f.subscription);
     let shared_provider = shared_resource(&shared_all, &shared);
     if let Err(e) =
-        set_handoff_threshold(&mut stored, "__validated__", &f.handoff_direct_max_tokens)
+        set_handoff_threshold(&mut stored, "__validated__", &f.handoff_direct_max_tokens).and_then(
+            |()| {
+                set_auto_compact_threshold(&mut stored, "__validated__", &f.auto_compact_threshold)
+            },
+        )
     {
         return Ok(back(&f.ws, Some(&e)));
     }
@@ -1409,6 +1469,8 @@ async fn update(
     }
     set_assignment(&mut stored, &id, &subscription, &shared, &profiles);
     set_handoff_threshold(&mut stored, &id, &f.handoff_direct_max_tokens)
+        .map_err(|e| AppError(StatusCode::BAD_REQUEST, e))?;
+    set_auto_compact_threshold(&mut stored, &id, &f.auto_compact_threshold)
         .map_err(|e| AppError(StatusCode::BAD_REQUEST, e))?;
     set_fallback_agents(&mut stored, &id, &fallbacks)
         .map_err(|e| AppError(StatusCode::BAD_REQUEST, e))?;
@@ -2406,6 +2468,31 @@ models:
             ("Bash", "cargo test")
         );
     }
+    #[test]
+    fn auto_compact_threshold_is_dedicated_and_validated() {
+        let mut st = BTreeMap::new();
+        assert_eq!(auto_compact_threshold_of(&st, "ag-1"), "");
+        set_auto_compact_threshold(&mut st, "ag-1", " 80 % ").unwrap();
+        assert_eq!(auto_compact_threshold_of(&st, "ag-1"), "80%");
+        set_auto_compact_threshold(&mut st, "ag-2", "150_000").unwrap();
+        assert_eq!(auto_compact_threshold_of(&st, "ag-2"), "150000");
+        for bad in ["0%", "100%", "999", "abc", "-5", "20000000"] {
+            assert!(
+                set_auto_compact_threshold(&mut st, "ag-1", bad).is_err(),
+                "{bad}"
+            );
+        }
+        set_assignment(&mut st, "ag-1", "sub", "", &[]);
+        assert_eq!(auto_compact_threshold_of(&st, "ag-1"), "80%");
+        set_assignment(&mut st, "ag-2", "", "", &[]);
+        assert_eq!(auto_compact_threshold_of(&st, "ag-2"), "150000");
+        set_auto_compact_threshold(&mut st, "ag-2", "").unwrap();
+        assert_eq!(auto_compact_threshold_of(&st, "ag-2"), "");
+        set_auto_compact_threshold(&mut st, "ag-3", "90%").unwrap();
+        set_auto_compact_threshold(&mut st, "ag-3", "").unwrap();
+        assert!(st[crate::secrets::AGENTS_ENTRY].get("ag-3").is_none());
+    }
+
     #[test]
     fn handoff_threshold_is_dedicated_in_agents_map() {
         let mut st = BTreeMap::new();

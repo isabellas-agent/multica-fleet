@@ -27,22 +27,22 @@ const BLOCK_BEGIN: &str = "# BEGIN agent-env-profile mcp_servers (regenerated fo
 const BLOCK_END: &str = "# END agent-env-profile mcp_servers";
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-fn warn(message: &str) {
+pub(crate) fn warn(message: &str) {
     eprintln!("agent-env-profile: WARN: {message}");
 }
 
-fn info(message: &str) {
+pub(crate) fn info(message: &str) {
     eprintln!("agent-env-profile: {message}");
 }
 
-fn make_dirs(dir: &Path, mode: u32) -> std::io::Result<()> {
+pub(crate) fn make_dirs(dir: &Path, mode: u32) -> std::io::Result<()> {
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(mode)
         .create(dir)
 }
 
-fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".{}.tmp", std::process::id()));
     let tmp = PathBuf::from(tmp);
@@ -352,7 +352,7 @@ const LOGIN_FILES: [(&str, &str, &str); 3] = [
     ("CODEX_AUTH_JSON", "codex", ".codex/auth.json"),
 ];
 
-fn agent_home(env: &EnvMap) -> Option<PathBuf> {
+pub(crate) fn agent_home(env: &EnvMap) -> Option<PathBuf> {
     let agent = env.get("MULTICA_AGENT_ID")?;
     if agent.is_empty()
         || agent.len() > 128
@@ -643,7 +643,7 @@ fn read_mcp_source(value: &str) -> Option<ProfileMap> {
     data.as_object()?.get("mcpServers")?.as_object().cloned()
 }
 
-fn files_dir() -> PathBuf {
+pub(crate) fn files_dir() -> PathBuf {
     if let Ok(cwd) = std::env::current_dir()
         && cwd.file_name().and_then(|n| n.to_str()) == Some("workdir")
         && let Some(parent) = cwd.parent()
@@ -1125,6 +1125,15 @@ pub fn apply(env: &mut EnvMap, cli: &str, mut args: Vec<String>) -> Result<Vec<S
         profiles::agent_handoff_direct_max_tokens(&agent_id, &profiles::declarative_dir(env))?
     {
         env.insert("HANDOFF_DIRECT_MAX_TOKENS".into(), tokens.to_string());
+    }
+    if task {
+        let threshold =
+            profiles::agent_auto_compact_threshold(&agent_id, &profiles::declarative_dir(env))
+                .unwrap_or_else(|e| {
+                    warn(&format!("auto-compact threshold not read: {e}"));
+                    None
+                });
+        args = crate::compact::apply(env, cli, args, threshold.as_deref());
     }
     let mut probe_shared = false;
     if requested.is_empty() && !task && (cli == "pi" || cli == "omp") {

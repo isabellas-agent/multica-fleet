@@ -26,6 +26,7 @@
 
 pub mod clock;
 pub mod cold_resume;
+pub mod compact;
 pub mod context;
 pub mod env_profile;
 pub mod files;

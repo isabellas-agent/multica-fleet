@@ -412,11 +412,8 @@ pub fn declarative_dir(env: &EnvMap) -> String {
         .unwrap_or_else(|| DEFAULT_DIR.into())
 }
 
-/// Dedicated per-agent direct-handoff threshold (tokens) from the agents map.
-pub fn agent_handoff_direct_max_tokens(
-    agent_id: &str,
-    directory: &str,
-) -> Result<Option<u64>, String> {
+/// One agent's entry of the agents map (`None`: no map, no entry or an invalid agent id).
+fn agent_entry(agent_id: &str, directory: &str) -> Result<Option<Value>, String> {
     if agent_id.is_empty() || !AGENT_ID.is_match(agent_id) {
         return Ok(None);
     }
@@ -427,12 +424,29 @@ pub fn agent_handoff_direct_max_tokens(
         Err(e) => return Err(e.to_string()),
     };
     let data: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    Ok(data
-        .as_object()
-        .and_then(|o| o.get(agent_id))
-        .and_then(|e| e.get("handoffDirectMaxTokens"))
-        .and_then(Value::as_u64)
+    Ok(data.as_object().and_then(|o| o.get(agent_id)).cloned())
+}
+
+/// Dedicated per-agent direct-handoff threshold (tokens) from the agents map.
+pub fn agent_handoff_direct_max_tokens(
+    agent_id: &str,
+    directory: &str,
+) -> Result<Option<u64>, String> {
+    Ok(agent_entry(agent_id, directory)?
+        .and_then(|e| e.get("handoffDirectMaxTokens").and_then(Value::as_u64))
         .filter(|n| *n > 0))
+}
+
+/// Dedicated per-agent auto-compact threshold (`"80%"` or tokens) from the agents map.
+pub fn agent_auto_compact_threshold(
+    agent_id: &str,
+    directory: &str,
+) -> Result<Option<String>, String> {
+    Ok(agent_entry(agent_id, directory)?.and_then(|e| {
+        e.get("autoCompactThreshold")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    }))
 }
 
 pub fn agent_chain(agent_id: &str, directory: &str) -> Result<Vec<String>, String> {

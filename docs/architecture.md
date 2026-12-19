@@ -180,6 +180,21 @@ the new run would start cold: other workdir, own per-agent home. `agent-sandbox`
   agent's `agents.map` entry, rendered as its own numeric input) is exported by
   `fleet-agent env-profile` as `HANDOFF_DIRECT_MAX_TOKENS`; the installation default is
   `FLEET_HANDOFF_DIRECT_MAX_TOKENS`. It is not a generic env-profile variable.
+- **Auto-compact threshold**: a second dedicated Agents-page field (`autoCompactThreshold` in the
+  `agents.map` entry: `"80%"` of the context window, 1–99 %, or a token count, 1,000–10,000,000;
+  empty = the CLI's default, no installation default). Auto compact is always on: there is no
+  field to turn it off, and where fleet writes the threshold it also enables compaction.
+  `fleet-agent env-profile` (`crates/fleet-agent/src/compact.rs`) translates it per task:
+  Claude Code `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` (percent) / `CLAUDE_CODE_AUTO_COMPACT_WINDOW`
+  (tokens, clamped to 100k–1M) and drops `DISABLE_AUTO_COMPACT`; Codex
+  `-c model_auto_compact_token_limit=N`; OpenCode `compaction.auto`/`compaction.buffer` merged into
+  `OPENCODE_CONFIG_CONTENT`; Pi `compaction.enabled`/`reserveTokens` merged into the task
+  workdir's `.pi/settings.json` (previous values kept in `.agent-env-profile/pi-auto-compact.json`
+  and restored when the field is cleared); Oh My Pi a `--config=` overlay with
+  `compaction.thresholdPercent`/`thresholdTokens`. A percentage for Codex and any value for Pi
+  (and tokens for OpenCode) need the model's window (`--model` argument, Codex `config.toml`,
+  the CLI's model catalog, else the `window_of_model` table); when it is unknown the task keeps
+  the CLI's default and the env-profile log says so.
 - **Fallback trigger**: a portal background loop (`crates/portal/src/trigger.rs`,
   `FLEET_PORTAL_FALLBACK_CHECK`, default 60 s) checks Claude/OpenCode Go limits with the
   `plan-limits` checker. It normally avoids the paid Claude Messages API probe, but for
