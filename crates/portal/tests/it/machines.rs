@@ -285,7 +285,9 @@ async fn machine_page_and_upload_use_the_derived_token() {
         .and(hdr("authorization", auth.as_str()))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"tasks": [
             {"cli": "claude", "model": "opus", "running_seconds": 750.0, "cpu": 42.4,
-             "rss": 536870912u64, "children": ["cargo", "rustc"]}
+             "rss": 536870912u64, "children": ["cargo", "rustc"],
+             "context": {"used": 84000, "window": 200000, "model": "claude-opus-4-5", "compactions": 1,
+                         "history": [{"t": 0.0, "used": 10000}, {"t": 10.0, "used": 84000}]}}
         ]})))
         .mount(&agent)
         .await;
@@ -341,6 +343,14 @@ async fn machine_page_and_upload_use_the_derived_token() {
     );
     assert!(
         body.contains("memory 512.0 MiB") && body.contains("runs cargo, rustc"),
+        "{body}"
+    );
+    // context window meter with the run's sparkline and the handoff threshold (HOME-56)
+    assert!(
+        body.contains("84k / 200k · 42 %")
+            && body.contains(r#"<progress class="meter " max="100" value="42">"#)
+            && body.contains(r#"class="ctx-threshold""#)
+            && body.contains("handoff threshold 150k · compacted 1×"),
         "{body}"
     );
     // usage charts (HOME-43): polled fragment with current values and sparklines

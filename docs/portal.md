@@ -9,7 +9,7 @@ the browser never talks to Kubernetes, and no page needs inline JavaScript or st
 | Page | Path | Who | What |
 |---|---|---|---|
 | Machines | `/` | user | list with live phase (SSE), create/edit (one name field — also the runtime name in Multica — + machine profile), pause/resume, delete, kept volumes |
-| Machine detail | `/machines/{name}` | user | header with actions, then tabs: Overview (usage charts — CPU, memory, processes, network in — polled every 5 s, key-value summary + "Running now"), Workspaces (workspace/task data on the machine with sizes and deletion; scanned when the tab is first opened), Storage & files (disk meters, Docker prune / Nix GC, file upload); forms return to the tab they were sent from; "Open shell" is a button in the header next to Edit/Pause/Delete (only if shells are enabled for the user; CLI logins are on Subscriptions) |
+| Machine detail | `/machines/{name}` | user | header with actions, then tabs: Overview (usage charts — CPU, memory, processes, network in — polled every 5 s, key-value summary + "Running now" with each task's context window), Workspaces (workspace/task data on the machine with sizes and deletion; scanned when the tab is first opened), Storage & files (disk meters, Docker prune / Nix GC, file upload); forms return to the tab they were sent from; "Open shell" is a button in the header next to Edit/Pause/Delete (only if shells are enabled for the user; CLI logins are on Subscriptions) |
 | Terminal | `/machines/{name}/terminal` | user (shell: per account/admin setting; login: allow-list, opened from Subscriptions) | xterm.js over a WebSocket proxied to `fleet-agent` |
 | Agents | `/agents` | user | list of agents with what each is doing right now; create/edit in a dialog (machine, then the CLI of that machine — both only at creation —, subscription of that CLI or a shared Pi/Oh My Pi provider, model, agent profiles with live collision check, a dedicated "Direct handoff threshold" numeric input in tokens — empty = installation default; stored as `handoffDirectMaxTokens` in the agents map and passed per task as `HANDOFF_DIRECT_MAX_TOKENS`, not as a generic env-profile variable — and a "Handoff fallback chain" checkbox list of the user's other agents, stored as `fallbackAgents` in the same entry); the agent's Multica description is generated and points back to its page here; activity dialog (current task + its latest steps) |
 | Usage | `/usage` | user | used percent and reset of the 5-hour / week (OpenCode Go also month) windows: each subscription once (asked by the portal itself, no machine needed), then the machines' own CLI logins (see below); loaded with a spinner |
@@ -216,6 +216,32 @@ is 1–2 s and a long tool call shows up when it finishes. `GET /agents/{id}/act
 non-streaming snapshot used for dialogs. The machine page shows active tasks from `fleet-agent`'s
 `GET /v1/tasks` (`crates/fleet-agent/src/tasks.rs`, from the newest sample of the stats sampler
 below: no extra `/proc` pass per request).
+
+### Context window usage
+
+Every running task shows how full its CLI's context window is (HOME-56): `fleet-agent` reads the
+newest model call's token usage from the CLI's own session store (Claude Code transcript, Codex
+rollout, OpenCode 2 `opencode.db`, Pi / Oh My Pi session) and reports it in `GET /v1/tasks` as
+`context` (`used`, `window`, `model`, `compactions`, `history`), see `crates/fleet-agent/src/context.rs`.
+The window comes from the session (Codex), the CLI's model catalog (OpenCode models.dev cache, Pi
+`models.json`, OMP `models.yml`) or a small table by model name; Claude is 200k, or 1M for `[1m]`
+models or once more is used. Without a known window only the absolute value is shown. A
+background loop records a point every `FLEET_AGENT_CONTEXT_SECONDS` (10 s) per task; the history
+ends with the task and is lost on a fleet-agent restart.
+
+The portal (`crates/portal/src/context.rs`, `_context.html`) shows it in three places:
+
+- machine Overview, "Running now": `84k / 200k · 42 %`, a meter (warning from 70 %, critical from
+  90 %), a sparkline of the run with the agent's direct-handoff threshold as a dashed line (its own
+  `handoffDirectMaxTokens`, else `FLEET_HANDOFF_DIRECT_MAX_TOKENS`) and a note (threshold,
+  compactions — drops by more than a third);
+- Agents list: an inline meter for working agents (their machines' `/v1/tasks`, 3 s timeout, in
+  parallel; an unreachable machine just shows no meter);
+- Activity dialog: the full meter above the stream, sent as a `context` SSE event every 5 s when
+  it changed (`null` hides it); `portal.js` builds the markup from the JSON.
+
+Session formats change with CLI updates; the parsers return nothing instead of failing, so a
+changed format shows no meter rather than an error.
 
 ### Machine usage charts
 

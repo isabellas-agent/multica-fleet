@@ -1100,6 +1100,7 @@ pub struct RunningView {
     pub cpu: String,
     pub memory: String,
     pub children: String,
+    pub context: Option<crate::context::ContextView>,
 }
 
 #[derive(Template)]
@@ -1131,7 +1132,13 @@ async fn running(
         )
         .into_response());
     }
-    let found = st.0.agent_tasks(&ns(&a), &name).await;
+    let (namespace, account_name) = (ns(&a), a.name_any());
+    let (found, stored) = tokio::join!(
+        st.0.agent_tasks(&namespace, &name),
+        crate::secrets::load_profiles(&st, &account_name)
+    );
+    let stored = stored.unwrap_or_default();
+    let default_threshold = st.0.config.handoff_direct_max_tokens;
     let (raw, error) = match found {
         Ok(t) => (t.tasks, t.error),
         Err(e) => (vec![], Some(e)),
@@ -1180,6 +1187,10 @@ async fn running(
             cpu: format!("{:.0}%", t.cpu),
             memory: crate::agent::human(&t.rss),
             children: t.children.join(", "),
+            context: crate::context::of_task(
+                t,
+                crate::context::threshold_of(&stored, &t.agent_id, default_threshold),
+            ),
         })
         .collect();
     Ok(Html(RunningPartial { tasks, error }.render()?).into_response())

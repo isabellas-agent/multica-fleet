@@ -619,3 +619,17 @@ details.ws[open] .ws-title::before { transform: rotate(90deg); }
 .spark-line { fill: none; stroke: var(--accent); stroke-width: 1.75; stroke-linejoin: round; stroke-linecap: round; }
 .spark-area { fill: var(--accent); fill-opacity: .12; stroke: none; }
 .chart-note { margin: .5rem 0 0; }
+
+/* context window usage of running tasks (HOME-56) */
+.ctx { margin-top: .5rem; max-width: 28rem; }
+.ctx-head { display: flex; justify-content: space-between; gap: .5rem; font-size: .85rem; }
+.ctx-label { color: var(--muted); }
+.ctx-value { font-variant-numeric: tabular-nums; }
+.ctx progress.meter { margin-top: .25rem; }
+.ctx-spark { height: 2rem; margin-top: .4rem; }
+.ctx-threshold { stroke: var(--warn); stroke-width: 1; stroke-dasharray: 4 3; }
+.ctx-note { font-size: .8rem; margin-top: .2rem; }
+.ctx-inline { display: flex; align-items: center; gap: .5rem; margin-top: .25rem; font-size: .85rem; }
+.ctx-inline progress.meter { width: 6rem; margin: 0; }
+.live-context { padding: 0 1rem .5rem; }
+.live-context .ctx { max-width: none; }

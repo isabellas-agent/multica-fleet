@@ -46,6 +46,9 @@ pub struct RunningTask {
     /// Commands running below the CLI (`cargo`, `node`, …).
     #[serde(default)]
     pub children: Vec<String>,
+    /// Context window usage from the CLI's session (HOME-56); `None` = unknown.
+    #[serde(default)]
+    pub context: Option<crate::context::TaskContext>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -239,7 +242,18 @@ impl Portal {
         namespace: &str,
         machine: &str,
     ) -> Result<RunningTasks, String> {
-        self.agent_get_within(namespace, machine, "/v1/tasks", Duration::from_secs(15))
+        self.agent_tasks_within(namespace, machine, Duration::from_secs(15))
+            .await
+    }
+
+    /// [`Self::agent_tasks`] with another timeout (lists that must not stall on one machine).
+    pub async fn agent_tasks_within(
+        &self,
+        namespace: &str,
+        machine: &str,
+        timeout: Duration,
+    ) -> Result<RunningTasks, String> {
+        self.agent_get_within(namespace, machine, "/v1/tasks", timeout)
             .await
     }
 

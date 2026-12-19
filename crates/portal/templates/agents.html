@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% import "_context.html" as ctx %}
 {% block title %}Agents · {{ crate::app_name() }}{% endblock %}
 {% block page %}agents{% endblock %}
 {% block nav %}{% include "_nav.html" %}{% endblock %}
@@ -107,6 +108,7 @@
       <div class="item-main">
         <div class="item-title"><strong>{{ ag.name }}</strong> <span class="state state-{{ ag.activity.state }}">{{ ag.activity.state }}</span></div>
         <div class="agent-doing">{{ ag.activity.what }}{% if !ag.activity.when.is_empty() %} <span class="hint">· {{ ag.activity.when }}</span>{% endif %}</div>
+        {% if let Some(c) = ag.context %}{% call ctx::inline(c) %}{% endcall %}{% endif %}
         <div class="item-meta">
           <span class="meta">{{ ag.provider }}{% if !ag.model.is_empty() %} · {{ ag.model }}{% endif %}{% if !ag.thinking_level.is_empty() %} · thinking {{ ag.thinking_level }}{% endif %}</span>
           <span class="meta">on <a href="/machines/{{ ag.machine }}">{{ ag.machine }}</a></span>
@@ -130,6 +132,7 @@
         <div class="modal-card">
           <header class="modal-head"><h2>{{ ag.name }} <span class="hint">live view</span></h2><button type="button" class="icon-button" data-close-dialog aria-label="Close">×</button></header>
           <div class="live-head activity-head" data-live-head><span class="state state-unknown">connecting</span></div>
+          <div class="live-context" data-live-context hidden></div>
           <div class="modal-body activity live-console" data-live-body role="log" aria-live="off"><p class="hint" data-live-empty>Connecting…</p></div>
           <footer class="modal-foot"><span class="hint" data-live-status>Read-only. Streams while open.</span><label class="hint"><input type="checkbox" data-live-follow checked> Follow</label><button type="button" class="secondary" data-close-dialog>Close</button></footer>
         </div>

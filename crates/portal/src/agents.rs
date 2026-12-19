@@ -457,6 +457,8 @@ pub struct AgentRow {
     /// Effective skill sets (from its profiles).
     pub skillsets: Vec<String>,
     pub activity: Activity,
+    /// Context window of its running task (from its machine's fleet-agent).
+    pub context: Option<crate::context::ContextView>,
 }
 
 impl AgentsPage {
@@ -582,6 +584,7 @@ impl AgentsPage {
             missing_profiles: vec![],
             skillsets: vec![],
             activity: Activity::default(),
+            context: None,
         }
     }
 }
@@ -647,6 +650,49 @@ fn multica_err(server: &str, e: multica_client::Error) -> AppError {
         _ => crate::multica_unreachable(server, &e),
     };
     AppError(StatusCode::BAD_GATEWAY, msg)
+}
+
+/// Context window usage of the working agents, from their machines' `/v1/tasks` (in parallel,
+/// short timeout: an unreachable machine only leaves its agents without a meter).
+async fn attach_contexts(
+    st: &AppState,
+    a: &Account,
+    stored: &BTreeMap<String, Value>,
+    agents: &mut [AgentRow],
+) {
+    let mut machines: Vec<String> = agents
+        .iter()
+        .filter(|ag| ag.activity.state == "working" && !ag.machine.is_empty())
+        .map(|ag| ag.machine.clone())
+        .collect();
+    machines.sort();
+    machines.dedup();
+    if machines.is_empty() {
+        return;
+    }
+    let ns = api::account_namespace(&a.name_any());
+    let found = join_all(
+        machines
+            .iter()
+            .map(|m| st.0.agent_tasks_within(&ns, m, crate::context::LOOKUP)),
+    )
+    .await;
+    let mut running: HashMap<String, crate::agent::RunningTask> = HashMap::new();
+    for t in found.into_iter().flatten().flat_map(|r| r.tasks) {
+        if !t.agent_id.is_empty() {
+            running.entry(t.agent_id.clone()).or_insert(t);
+        }
+    }
+    let default = st.0.config.handoff_direct_max_tokens;
+    for ag in agents
+        .iter_mut()
+        .filter(|ag| ag.activity.state == "working")
+    {
+        if let Some(t) = running.get(&ag.id) {
+            ag.context =
+                crate::context::of_task(t, crate::context::threshold_of(stored, &ag.id, default));
+        }
+    }
 }
 
 /// Runtime id → machine name, from the machines' status.
@@ -853,9 +899,11 @@ async fn list(
             runtime_id: ag.runtime_id,
             model: ag.model,
             thinking_level: ag.thinking_level,
+            context: None,
         });
     }
     agents.sort_by_key(|a| a.name.to_lowercase());
+    attach_contexts(&st, &a, &stored, &mut agents).await;
     let mut fallback_options: Vec<(String, String)> = agents
         .iter()
         .map(|a| {
@@ -1576,7 +1624,17 @@ struct LiveState {
     seq: i64,
     head: String,
     first: bool,
+    /// The agent's machine (namespace, name) for its context window, and its handoff threshold.
+    portal: std::sync::Arc<crate::Portal>,
+    machine: Option<(String, String)>,
+    threshold: Option<u64>,
+    /// Polls so far (the context is read every [`LIVE_CONTEXT_EVERY`]th) and the last one sent.
+    ticks: u64,
+    context: String,
 }
+
+/// The live dialog reads the context window every this many polls (seconds).
+const LIVE_CONTEXT_EVERY: u64 = 5;
 
 /// Read-only live view of an agent's work (Server-Sent Events). The portal polls Multica's run
 /// messages every second and sends only the new ones; `head` carries the state, `reset` marks a
@@ -1594,18 +1652,24 @@ async fn live(
     let server = st.0.config.multica_server_url.clone();
     let c = client(&st, &a).await?;
     let fleet = fleet_runtimes(&st, &a).await?;
-    let own = c
+    let machine = c
         .agents(&q.ws)
         .await
         .map_err(|e| multica_err(&server, e))?
         .into_iter()
-        .any(|ag| ag.id == id && fleet.contains_key(&ag.runtime_id));
-    if !own {
+        .find(|ag| ag.id == id)
+        .and_then(|ag| fleet.get(&ag.runtime_id).cloned());
+    if machine.is_none() {
         return Err(AppError(
             StatusCode::NOT_FOUND,
             "No such agent on your machines.".into(),
         ));
     }
+    let stored = crate::secrets::load_profiles(&st, &a.name_any())
+        .await
+        .unwrap_or_default();
+    let threshold =
+        crate::context::threshold_of(&stored, &id, st.0.config.handoff_direct_max_tokens);
     let init = LiveState {
         c,
         ws: q.ws,
@@ -1614,6 +1678,11 @@ async fn live(
         seq: -1,
         head: String::new(),
         first: true,
+        portal: st.0.clone(),
+        machine: machine.map(|m| (api::account_namespace(&a.name_any()), m)),
+        threshold,
+        ticks: 0,
+        context: String::new(),
     };
     let s = futures_util::stream::unfold(init, |mut s| async move {
         if !s.first {
@@ -1659,6 +1728,25 @@ async fn live(
                     s.head = key;
                     out.push(live_event("head", &head));
                 }
+                // context window of the running task: every few polls, only when it changed
+                if s.ticks.is_multiple_of(LIVE_CONTEXT_EVERY) || head.state != "working" {
+                    let view = match (&s.machine, head.state == "working") {
+                        (Some((ns, m)), true) => s
+                            .portal
+                            .agent_tasks_within(ns, m, crate::context::LOOKUP)
+                            .await
+                            .ok()
+                            .and_then(|r| r.tasks.into_iter().find(|t| t.agent_id == s.id))
+                            .and_then(|t| crate::context::of_task(&t, s.threshold)),
+                        _ => None,
+                    };
+                    let key = serde_json::to_string(&view).unwrap_or_default();
+                    if key != s.context {
+                        s.context = key;
+                        out.push(live_event("context", &view));
+                    }
+                }
+                s.ticks += 1;
             }
             Err(e) => out.push(live_event(
                 "problem",

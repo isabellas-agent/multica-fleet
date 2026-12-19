@@ -6,6 +6,7 @@ pub mod admin;
 pub mod agent;
 pub mod agents;
 pub mod audit;
+pub mod context;
 pub mod limits;
 pub mod machine_stats;
 pub mod machines;

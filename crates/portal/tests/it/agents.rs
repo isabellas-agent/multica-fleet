@@ -27,6 +27,10 @@ fn cookie_cfg() -> CookieConfig {
 }
 
 fn app(kube: &str, multica: &str) -> axum::Router {
+    app_with_agent(kube, multica, None)
+}
+
+fn app_with_agent(kube: &str, multica: &str, agent: Option<String>) -> axum::Router {
     let providers = format!(
         "providers: [{{id: kanidm, displayName: Kanidm, issuer: '{ISSUER}', clientID: c, clientSecretRef: {{name: s, key: k}}}}]"
     );
@@ -42,7 +46,7 @@ fn app(kube: &str, multica: &str) -> axum::Router {
         kube: portal::test_kube_client(kube),
         http: common::http(),
         agent_key: b"k".to_vec(),
-        agent_url_override: None,
+        agent_url_override: agent,
         audit: portal::audit::Audit::new(None, Default::default()),
     })
 }
@@ -540,4 +544,79 @@ async fn agents_on_own_machines() {
     )
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+}
+
+/// The working agent's context window from its machine's fleet-agent: an inline meter in the
+/// list and a `context` event in the live dialog (HOME-56).
+#[tokio::test]
+async fn agents_show_the_context_window_of_running_tasks() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let (k, m) = (kube().await, multica().await);
+    let agent = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/tasks"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"tasks": [
+            {"cli": "claude", "agent_id": "ag-1", "task_id": "t-1",
+             "context": {"used": 190000, "window": 200000, "history": [
+                 {"t": 0.0, "used": 50000}, {"t": 10.0, "used": 190000}]}}
+        ]})))
+        .mount(&agent)
+        .await;
+    let s = Session::new(
+        "kanidm",
+        "sub-1",
+        "a@x",
+        "Alice",
+        false,
+        Duration::from_secs(600),
+    );
+    let req = |uri: &str| {
+        Request::get(uri)
+            .header(header::COOKIE, cookie(&s))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let a = || app_with_agent(&k.uri(), &m.uri(), Some(agent.uri()));
+    let (st, _, body) = call(a(), req("/agents")).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(
+        body.contains(r#"<progress class="meter meter-full" max="100" value="95">"#)
+            && body.contains("190k / 200k · 95 %")
+            && body.contains("data-live-context"),
+        "{body}"
+    );
+
+    // the live stream sends the meter as JSON (read until it arrives)
+    let resp = a()
+        .oneshot(req("/agents/ag-1/stream?ws=ws-1"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let mut body = resp.into_body();
+    let mut text = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !text.contains("event: context") && tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout_at(deadline, body.frame()).await {
+            Ok(Some(Ok(f))) => {
+                if let Some(d) = f.data_ref() {
+                    text.push_str(&String::from_utf8_lossy(d));
+                }
+            }
+            _ => break,
+        }
+    }
+    let line = text
+        .lines()
+        .skip_while(|l| *l != "event: context")
+        .nth(1)
+        .unwrap_or_default();
+    let v: serde_json::Value =
+        serde_json::from_str(line.strip_prefix("data: ").unwrap_or_default()).expect(&text);
+    assert_eq!(v["value"], "190k / 200k");
+    assert_eq!(
+        (v["percent"].as_u64(), v["level"].as_str()),
+        (Some(95), Some("meter-full"))
+    );
+    assert_eq!(v["note"], "handoff threshold 150k");
 }

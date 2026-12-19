@@ -180,6 +180,46 @@
       if (h.when) head.appendChild(span('hint', h.when));
       if (h.status) head.appendChild(span('tag', h.status));
     });
+    // context window meter of the running task (null hides it): the markup of _context.html
+    var ctxBox = d.querySelector('[data-live-context]');
+    var svg = function (tag, attrs) {
+      var e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+      Object.keys(attrs).forEach(function (k) { e.setAttribute(k, attrs[k]); });
+      return e;
+    };
+    es.addEventListener('context', function (e) {
+      if (!ctxBox) return;
+      var c = JSON.parse(e.data);
+      ctxBox.textContent = '';
+      ctxBox.hidden = !c;
+      if (!c) return;
+      var box = document.createElement('div');
+      box.className = 'ctx';
+      var top = document.createElement('div');
+      top.className = 'ctx-head';
+      top.appendChild(span('ctx-label', 'Context'));
+      top.appendChild(span('ctx-value', c.value + (c.percent != null ? ' · ' + c.percent + ' %' : '')));
+      box.appendChild(top);
+      if (c.percent != null) {
+        var m = document.createElement('progress');
+        m.className = 'meter' + (c.level ? ' ' + c.level : '');
+        m.max = 100; m.value = c.percent; m.textContent = c.percent + ' %';
+        box.appendChild(m);
+      }
+      if (c.line) {
+        var g = svg('svg', { 'class': 'sparkline ctx-spark', viewBox: '0 0 200 40', preserveAspectRatio: 'none', role: 'img', 'aria-label': 'Context over this run' });
+        g.appendChild(svg('path', { 'class': 'spark-area', d: c.area }));
+        g.appendChild(svg('path', { 'class': 'spark-line', d: c.line, 'vector-effect': 'non-scaling-stroke' }));
+        if (c.threshold_y) g.appendChild(svg('line', { 'class': 'ctx-threshold', x1: 0, x2: 200, y1: c.threshold_y, y2: c.threshold_y, 'vector-effect': 'non-scaling-stroke' }));
+        box.appendChild(g);
+      }
+      if (c.note) {
+        var n = document.createElement('div');
+        n.className = 'hint ctx-note'; n.textContent = c.note;
+        box.appendChild(n);
+      }
+      ctxBox.appendChild(box);
+    });
     es.addEventListener('step', function (e) {
       var s = JSON.parse(e.data);
       var empty = body.querySelector('[data-live-empty]');
@@ -195,6 +235,7 @@
     d.addEventListener('close', function () {
       es.close(); d._live = null;
       clear();
+      if (ctxBox) { ctxBox.textContent = ''; ctxBox.hidden = true; }
       var p = document.createElement('p');
       p.className = 'hint'; p.setAttribute('data-live-empty', ''); p.textContent = 'Connecting…';
       body.appendChild(p);
