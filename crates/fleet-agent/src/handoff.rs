@@ -2033,6 +2033,66 @@ mod tests {
     }
 
     #[test]
+    fn another_cli_harness_continues_the_issues_workspace() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("handoff");
+        let ws = t.path().join("ws1/task1/workdir");
+        std::fs::create_dir_all(ws.join(".multica")).unwrap();
+        std::fs::write(
+            ws.join(".multica/daemon_task_context.json"),
+            r#"{"issue_id":"issue1"}"#,
+        )
+        .unwrap();
+        let mut a = Args {
+            mode: "summary".into(),
+            dir: dir.to_string_lossy().into(),
+            workspace: "ws1".into(),
+            agent: "agent1".into(),
+            agent_name: "Claude agent".into(),
+            cli: "claude".into(),
+            task: "task1".into(),
+            task_root: t.path().join("ws1/task1").to_string_lossy().into(),
+            workdir: ws.to_string_lossy().into(),
+            home: "/nonexistent".into(),
+            machine: "machine-a".into(),
+            ..Default::default()
+        };
+        run_start(&a);
+        // make the predecessor older even when both runs start in the same clock tick
+        let rec = issue_dir(&a, "issue1").join("task1.json");
+        let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&rec).unwrap()).unwrap();
+        v["started_epoch"] = json!(clock::now() - 100.0);
+        std::fs::write(&rec, serde_json::to_vec_pretty(&v).unwrap()).unwrap();
+
+        let ws2 = t.path().join("ws1/task2/workdir");
+        std::fs::create_dir_all(ws2.join(".multica")).unwrap();
+        std::fs::write(
+            ws2.join(".multica/daemon_task_context.json"),
+            r#"{"issue_id":"issue1"}"#,
+        )
+        .unwrap();
+        a.mode = "indirect".into();
+        a.agent = "agent2".into();
+        a.agent_name = "Codex agent".into();
+        a.cli = "codex".into();
+        a.task = "task2".into();
+        a.task_root = t.path().join("ws1/task2").to_string_lossy().into();
+        a.workdir = ws2.to_string_lossy().into();
+        run_start(&a);
+        let md = t.path().join("ws1/task2/handoff/HANDOFF.md");
+        let text = std::fs::read_to_string(&md).unwrap();
+        assert!(
+            text.contains("Claude agent") && text.contains("CLI `claude`"),
+            "{text}"
+        );
+        assert!(text.contains("Mounted **read-only** at"), "{text}");
+        let rec2 = issue_dir(&a, "issue1").join("task2.json");
+        let v2: Value = serde_json::from_str(&std::fs::read_to_string(&rec2).unwrap()).unwrap();
+        assert_eq!(v2["cli"], "codex");
+        assert_eq!(v2["agent_id"], "agent2");
+    }
+
+    #[test]
     fn reject_stale_resume_is_scoped_to_resume_method() {
         let stale =
             r#"{"jsonrpc":"2.0","id":7,"method":"thread/resume","params":{"threadId":"old"}}"#;

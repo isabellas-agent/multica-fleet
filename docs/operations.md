@@ -25,7 +25,7 @@ operation:
 | `multica.appUrl` | Multica web app URL, passed to machines as `MULTICA_APP_URL` |
 | `portal.appName` | `FLEET_APP_NAME`: the name users see in the portal (page titles, brand and its initials mark, login-denied message, the "do not edit" note in Multica agent descriptions); unset = `multica-fleet`. Display only: chart, labels, images, CRD group, field managers and paths keep `multica-fleet` |
 | `portal.claudeLimitsUrl`, `portal.opencodeGoUrl` | endpoints the portal asks for subscription plan limits (defaults: Anthropic's OAuth usage, OpenCode Go usage); the portal needs HTTPS egress to them; `off` disables one |
-| `portal.claudeProbeUrl`, `portal.claudeProbeModel` | Claude plan-limit fallback when the OAuth usage endpoint refuses (429, or 403 for `claude setup-token` tokens): a 1-token Messages API request whose `anthropic-ratelimit-unified-*` headers carry the 5-hour and weekly windows (defaults: `https://api.anthropic.com/v1/messages`, `claude-haiku-5-5`); at most one request per subscription per 5 minutes while the Usage page is open and per 30 minutes for the background fallback trigger; `off` disables it |
+| `portal.claudeProbeUrl`, `portal.claudeProbeModel` | Claude plan-limit fallback when the OAuth usage endpoint refuses (429, or 403 for `claude setup-token` tokens): a 1-token Messages API request whose `anthropic-ratelimit-unified-*` headers carry the 5-hour and weekly windows (defaults: `https://api.anthropic.com/v1/messages`, `claude-haiku-5-5`); at most one request per subscription per 5 minutes while the Usage page is open; `off` disables it |
 | `machine.maxMachinesPerUser` | `pods` quota per account and the portal's machine limit |
 | `machine.maximums.*` | per-machine CPU/memory/data maximum a user may pick |
 | `storage.reclaimPolicy` | `Retain` (default) keeps volumes of deleted machines, `Delete` removes them with the machine |
@@ -35,7 +35,6 @@ operation:
 | `retention.taskDirs*` | daemon GC of task directories (`MULTICA_GC_*`), clamped by `taskDirsMax` |
 | `retention.auditLog` | audit JSONL retention |
 | machine profile env | `fleet-agent`: `FLEET_AGENT_USAGE_CACHE_SECONDS` (plan limits per credential, 300), `FLEET_AGENT_CLAUDE_LIMITS_URL` / `FLEET_AGENT_OPENCODE_GO_URL` (`off` disables), `FLEET_AGENT_CLAUDE_PROBE_URL` (Messages API fallback, `off` by default), `FLEET_AGENT_PROFILE_SYNC_SECONDS` (5); workspace scan: `WEBUI_PROTECT_WORKSPACES`, `WEBUI_ACTIVITY_GRACE`, `WEBUI_BLIND_GRACE`, `WEBUI_TRASH`, … |
-| `portal.fallbackCheck` | `FLEET_PORTAL_FALLBACK_CHECK` (default `60s`, `0` disables): how often the portal asks subscription plan limits and reassigns open issues through each agent's handoff fallback chain |
 | machine handoff env | `AGENT_SANDBOX_HANDOFF=auto\|indirect\|off`; `AGENT_SANDBOX_HANDOFF_TIMEOUT` (60 s, task start), `AGENT_SANDBOX_HANDOFF_PUSH_TIMEOUT` (300 s, task end), `AGENT_SANDBOX_HANDOFF_DIR` (`/mnt/fleet-handoff`), `HANDOFF_DIRECT_MAX_TOKENS` (per-agent field), `FLEET_HANDOFF_DIRECT_MAX_TOKENS` (installation default 150000). Handoff errors go to `<handoff>/errors.jsonl`. |
 | `portal.auditLog.enabled` | audit log on a PVC; off = log output only |
 | `portal.auditLog.maxFileSize`, `portal.auditLog.maxTotalSize` | audit JSONL segment rotation size (`64Mi`) and directory cap (`512Mi`, `0` = no cap); keep the cap below the PVC size |

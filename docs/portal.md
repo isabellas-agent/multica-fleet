@@ -11,7 +11,7 @@ the browser never talks to Kubernetes, and no page needs inline JavaScript or st
 | Machines | `/` | user | list with live phase (SSE), create/edit (one name field — also the runtime name in Multica — + machine profile), pause/resume, delete, kept volumes |
 | Machine detail | `/machines/{name}` | user | header with actions, then tabs: Overview (usage charts — CPU, memory, processes, network in — polled every 5 s, key-value summary + "Running now" with each task's context window), Workspaces (workspace/task data on the machine with sizes and deletion; scanned when the tab is first opened), Storage & files (disk meters, Docker prune / Nix GC, file upload); forms return to the tab they were sent from; "Open shell" is a button in the header next to Edit/Pause/Delete (only if shells are enabled for the user; CLI logins are on Subscriptions) |
 | Terminal | `/machines/{name}/terminal` | user (shell: per account/admin setting; login: allow-list, opened from Subscriptions) | xterm.js over a WebSocket proxied to `fleet-agent` |
-| Agents | `/agents` | user | list of agents with what each is doing right now; create/edit in a dialog (machine, then the CLI of that machine — both only at creation —, subscription of that CLI or a shared Pi/Oh My Pi provider, model, agent profiles with live collision check, a dedicated "Direct handoff threshold" numeric input in tokens — empty = installation default; stored as `handoffDirectMaxTokens` in the agents map and passed per task as `HANDOFF_DIRECT_MAX_TOKENS`, not as a generic env-profile variable —, a dedicated "Auto-compact threshold" input — `80%` of the context window or a token count, empty = the CLI's default; auto compact itself is always on (no switch to turn it off); stored as `autoCompactThreshold` and translated per CLI at task start, see `architecture.md` — and a "Handoff fallback chain" checkbox list of the user's other agents, stored as `fallbackAgents` in the same entry); the agent's Multica description is generated and points back to its page here; activity dialog (current task + its latest steps) |
+| Agents | `/agents` | user | list of agents with what each is doing right now; create/edit in a dialog (machine, then the CLI of that machine — both only at creation —, subscription of that CLI or a shared Pi/Oh My Pi provider, model, agent profiles with live collision check, a dedicated "Direct handoff threshold" numeric input in tokens — empty = installation default; stored as `handoffDirectMaxTokens` in the agents map and passed per task as `HANDOFF_DIRECT_MAX_TOKENS`, not as a generic env-profile variable —, a dedicated "Auto-compact threshold" input — `80%` of the context window or a token count, empty = the CLI's default; auto compact itself is always on (no switch to turn it off); stored as `autoCompactThreshold` and translated per CLI at task start, see `architecture.md`); the agent's Multica description is generated and points back to its page here; activity dialog (current task + its latest steps) |
 | Usage | `/usage` | user | used percent and reset of the 5-hour / week (OpenCode Go also month) windows: each subscription once (asked by the portal itself, no machine needed), then the machines' own CLI logins (see below); loaded with a spinner |
 | Machine profiles | `/profiles` | user | read-only list of the admin-managed `MachineProfile`s, including egress preset names (or "allow all"), validity, "your machines" on each profile with their Multica runtimes (provider + online/offline) |
 | MCP servers | `/mcp` | user | own streamable-HTTP MCP servers (URL, headers) and a read-only table of the admin-configured ones (users see those available to them, admins all) |
@@ -75,20 +75,6 @@ tabs, only one is shown: "List" (one row per variable: name, value, remove) and 
 with one `KEY=value` per line, `#` comments allowed there); without JavaScript only the text box is
 shown. The web UI shows
 no example credentials or example manifests (those are in `operations.md`).
-
-## Plan-limit fallback
-
-The portal runs a background check every `FLEET_PORTAL_FALLBACK_CHECK` (default 60 s, `0` disables):
-for each account it asks the configured Claude/OpenCode Go plan-limit endpoints for its
-subscriptions; when a fresh, non-stale answer shows a subscription is rate-limited, every open
-issue assigned to an agent using it (`status_category` not `done`/`cancelled`/`in_review`) is
-reassigned through the Multica API to the first available agent in that agent's `fallbackAgents`
-chain (its own subscription must not also be exhausted). For `claude setup-token` credentials the
-usage endpoint refuses with `403 NO_SCOPE`, so the trigger uses the Messages API probe with a
-30-minute cache. Manual reassignment works without the loop. Reassignment triggers the normal task
-handoff on the target agent's machine (direct or indirect, see `architecture.md`). Codex
-plan-limit polling is still an open point; Codex can be a fallback target and can be reassigned
-manually.
 
 ## Skills
 

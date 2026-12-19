@@ -32,7 +32,7 @@ One Multica *machine* is one permanently running pod: the stock `multica daemon`
 Kata VM, plus `fleet-agent` for terminal, health, usage, handoff and disk. Users get their own machines
 and manage them in a web portal (OIDC login, their own Multica key): create/edit/pause/delete,
 subscriptions (CLI logins), agent profiles (variables, MCP servers, skill sets), agents with model
-picker, live activity, direct-handoff threshold and fallback chain, usage, terminal. Agent CLI sessions
+picker, live activity, direct-handoff threshold, usage, terminal. Agent CLI sessions
 can continue on another CLI or another machine of the same account through the shared handoff store.
 Machine profiles (image, VM, Docker, CLIs, parallel tasks, resources, placement) and MCP servers are
 declarative Kubernetes resources maintained by the admins. multica-fleet never speaks the daemon
@@ -54,7 +54,7 @@ design and a few copied rootfs scripts is
 
 | Component | Runs as | Role |
 |---|---|---|
-| **portal** (`crates/portal`) | Deployment in `fleet-system` | OIDC login, links a user to their Multica key, all UI (machines + kept volumes, machine profiles read-only, agent profiles, subscriptions, agents with model picker, activity, direct-handoff threshold and fallback chain, usage, audit log, admin, terminal). Writes `Account`/`Machine` CRs and Secrets, never pods or profiles. Also runs the plan-limit fallback loop that reassigns open issues. |
+| **portal** (`crates/portal`) | Deployment in `fleet-system` | OIDC login, links a user to their Multica key, all UI (machines + kept volumes, machine profiles read-only, agent profiles, subscriptions, agents with model picker, activity, direct-handoff threshold, usage, audit log, admin, terminal). Writes `Account`/`Machine` CRs and Secrets, never pods or profiles. |
 | **controller** (`crates/controller`) | Deployment in `fleet-system` | Reconciles `Account` (namespace, ServiceAccount, NetworkPolicies, quota, key Secret copy, shared RWX handoff PVC, kept-volume expiry) and `Machine` (PVCs with optional backup labels/objects, Service, egress policy, StatefulSet, token Secret, status, drain/update, deletion). Validates `MachineProfile`. Serves `/healthz`, `/readyz` and Prometheus `/metrics` on `:8081`. |
 | **machine** (`images/machine`) | StatefulSet, 1 replica | Multica daemon with a user key in a Kata VM: CLIs, OmniSession, rootful or rootless Docker, Nix, Chrome/Playwright, `fleet-agent`. |
 | **fleet-agent** (`crates/fleet-agent`) | process inside the machine pod | Bearer-token HTTP on `:8443`: `GET /healthz`, `/v1/status` (daemon `/health`), `/v1/disk`, `/v1/stats` (CPU/memory/processes/network history), `/v1/usage` (machine CLI plan limits), `/v1/tasks` (running CLIs, context window usage), `POST /v1/drain`, `GET /v1/terminal` (WebSocket PTY), `PUT /v1/files`, `GET /v1/login-file`, `GET /v1/login-files`, `/v1/workspaces`, `/v1/workspaces/delete`, `POST /v1/maintenance`; task-start subcommands (`env-profile`, `cold-resume`, `handoff`, `history`, `cli-proxy`, `profiles-summary`, `sync-profiles`). |
@@ -329,12 +329,11 @@ manual.
 ```
 crates/api            CRDs (Account, Machine, MachineProfile, McpServer, PiSharedProvider,
                       SharedSkillset), FLEET_* config, backup hooks, token/URL helpers, crdgen
-crates/multica-client Multica API client (me, workspaces, runtimes, agents, tasks, issues)
+crates/multica-client Multica API client (me, workspaces, runtimes, agents, tasks)
 crates/plan-limits    plan-limit windows of Claude and OpenCode Go (portal + fleet-agent)
 crates/controller     Account + Machine reconcilers (pure desired-object builders + kube-runtime loops)
 crates/portal         axum + askama + htmx portal (OIDC, machines, profiles read-only, agent profiles,
-                      subscriptions, MCP/shared skillsets, agents, handoff fallback, usage, audit,
-                      admin, terminal)
+                      subscriptions, MCP/shared skillsets, agents, usage, audit, admin, terminal)
 crates/fleet-agent    in-pod server (status, drain, disk, stats, usage, tasks, terminal, files,
                       workspaces, maintenance) + Rust task-start shims (env-profile, cold-resume,
                       handoff, history, cli-proxy, profiles-summary, sync-profiles)

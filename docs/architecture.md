@@ -130,10 +130,13 @@ and any `$VAR` key placeholders present in the pod env are passed so the CLI lis
 ### Session handoff between agents and machines
 
 Multica resumes a session (and reuses the workdir) only for the same agent on the same issue and
-machine. When an issue moves to another agent/CLI, or the same agent continues on another machine,
-the new run would start cold: other workdir, own per-agent home. `agent-sandbox` therefore runs
-`fleet-agent handoff` as the runner before bubblewrap and once more after the CLI exits
-(`--mode=push`) for every task with an issue (`workdir/.multica/daemon_task_context.json`).
+machine. When the user continues an issue from another agent or CLI harness in Multica, or the same
+agent continues on another machine, the new run would start cold: other workdir, own per-agent home.
+`agent-sandbox` therefore runs `fleet-agent handoff` as the runner before bubblewrap and once more
+after the CLI exits (`--mode=push`) for every task with an issue
+(`workdir/.multica/daemon_task_context.json`). There is no automatic fallback/reassignment when an
+agent reaches its plan limit: it reports the limit normally and the user selects another agent in
+Multica; the handoff below detects the predecessor run in the workspace and continues from it.
 
 - **Shared store**: every account gets one controller-created PVC in `fleet-<account>` (chart:
   `storage.handoffStorageClassName`, `storage.sizes.handoff`, `handoff.*`; config
@@ -216,15 +219,6 @@ the new run would start cold: other workdir, own per-agent home. `agent-sandbox`
   (and tokens for OpenCode) need the model's window (`--model` argument, Codex `config.toml`,
   the CLI's model catalog, else the `window_of_model` table); when it is unknown the task keeps
   the CLI's default and the env-profile log says so.
-- **Fallback trigger**: a portal background loop (`crates/portal/src/trigger.rs`,
-  `FLEET_PORTAL_FALLBACK_CHECK`, default 60 s) checks Claude/OpenCode Go limits with the
-  `plan-limits` checker. It normally avoids the paid Claude Messages API probe, but for
-  `claude setup-token` credentials whose usage endpoint refuses (`403 NO_SCOPE`) it falls back to
-  a Messages API probe cached for up to 30 minutes; stale last-good windows never trigger a
-  reassignment. When an agent's subscription is at its limit, its open issues (fetched with the
-  server's `open_only=true`, no page cap) are reassigned through the Multica API to the first
-  available agent in the entry's `fallbackAgents` chain, which then runs the normal handoff above.
-  Codex limit polling remains an open point.
 - `AGENT_SANDBOX_HANDOFF=off` disables records/handoff. Task results never fail on handoff errors;
   issue comments remain the authoritative history. Tool results, approvals, reasoning and MCP
   runtime state are not carried by OmniSession.

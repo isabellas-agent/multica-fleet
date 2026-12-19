@@ -21,7 +21,6 @@ pub mod shared_skillsets;
 pub mod skills;
 pub mod subscriptions;
 pub mod terminal;
-pub mod trigger;
 pub mod usage;
 pub mod user_mcp;
 

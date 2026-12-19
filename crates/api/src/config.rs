@@ -50,9 +50,6 @@ pub struct Config {
     /// `anthropic-ratelimit-unified-*` response headers carry the windows (`off` disables it).
     pub portal_claude_probe_url: String,
     pub portal_claude_probe_model: String,
-    /// How often the portal checks plan limits and reassigns open issues along each agent's
-    /// handoff fallback chain; `0s` disables the loop.
-    pub portal_fallback_check: Duration,
     // Machines
     pub machine_image: String,
     pub machine_runtime_class: String,
@@ -232,7 +229,6 @@ impl Config {
             ),
             portal_claude_probe_model: r
                 .string("FLEET_PORTAL_CLAUDE_PROBE_MODEL", "claude-haiku-5-5"),
-            portal_fallback_check: r.duration("FLEET_PORTAL_FALLBACK_CHECK", "60s")?,
             machine_image,
             machine_kata_runtime_classes: r.list(
                 "FLEET_MACHINE_KATA_RUNTIME_CLASSES",
@@ -617,7 +613,6 @@ mod tests {
         assert_eq!(c.handoff_max_runs, 50);
         assert_eq!(c.handoff_direct_max_tokens, 150_000);
         assert!(c.handoff_storage_class.is_none());
-        assert_eq!(c.portal_fallback_check, Duration::from_secs(60));
         assert_eq!(c.controller_listen, "0.0.0.0:8081");
         assert!(!c.backup.enabled());
     }

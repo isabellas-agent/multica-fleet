@@ -19,7 +19,6 @@ portal:
   # request whose rate-limit headers carry the 5-hour and weekly windows.
   claudeProbeUrl: ""       # FLEET_PORTAL_CLAUDE_PROBE_URL, default https://api.anthropic.com/v1/messages
   claudeProbeModel: ""     # FLEET_PORTAL_CLAUDE_PROBE_MODEL, default claude-haiku-5-5
-  fallbackCheck: ""        # FLEET_PORTAL_FALLBACK_CHECK, default 60s (0s disables the limit fallback loop)
   # OIDC providers (plan: OIDC in the portal). clientSecretRef = Secret in the release namespace.
   providers: []
   #  - id: kanidm
