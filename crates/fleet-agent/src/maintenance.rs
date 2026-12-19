@@ -104,11 +104,20 @@ async fn blocking<T: Send + 'static>(
     let cfg = st.workspaces.clone();
     match tokio::time::timeout(timeout, tokio::task::spawn_blocking(move || f(&cfg))).await {
         Ok(Ok(v)) => Ok(v),
-        Ok(Err(e)) => Err(err(StatusCode::INTERNAL_SERVER_ERROR, e)),
-        Err(_) => Err(err(
-            StatusCode::GATEWAY_TIMEOUT,
-            format!("timed out after {}s", timeout.as_secs()),
-        )),
+        Ok(Err(e)) => {
+            tracing::warn!(error = %e, "workspace worker failed");
+            Err(err(StatusCode::INTERNAL_SERVER_ERROR, e))
+        }
+        Err(_) => {
+            tracing::warn!(
+                timeout_secs = timeout.as_secs(),
+                "workspace operation timed out"
+            );
+            Err(err(
+                StatusCode::GATEWAY_TIMEOUT,
+                format!("timed out after {}s", timeout.as_secs()),
+            ))
+        }
     }
 }
 
@@ -132,11 +141,19 @@ pub async fn delete(State(st): State<Arc<AgentState>>, Json(body): Json<Value>) 
     .await
     {
         Ok(Ok(v)) => Json(v).into_response(),
-        Ok(Err(e)) => (
-            StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_REQUEST),
-            Json(json!({"error": e.message, "deleted": [], "failed": [], "skipped": []})),
-        )
-            .into_response(),
+        Ok(Err(e)) => {
+            let status = StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_REQUEST);
+            if status.is_server_error() {
+                tracing::warn!(%status, error = %e.message, "workspace deletion failed");
+            } else {
+                tracing::debug!(%status, error = %e.message, "workspace deletion refused");
+            }
+            (
+                status,
+                Json(json!({"error": e.message, "deleted": [], "failed": [], "skipped": []})),
+            )
+                .into_response()
+        }
         Err(r) => r,
     }
 }
@@ -149,8 +166,12 @@ fn tail(text: &[u8], lines: usize) -> String {
 }
 
 pub async fn maintenance(State(st): State<Arc<AgentState>>, Json(body): Json<Value>) -> Response {
-    let Ok(action) = serde_json::from_value::<Maintenance>(body) else {
-        return err(StatusCode::BAD_REQUEST, "unknown or invalid action");
+    let action = match serde_json::from_value::<Maintenance>(body) {
+        Ok(action) => action,
+        Err(e) => {
+            tracing::debug!(error = %e, "invalid maintenance request");
+            return err(StatusCode::BAD_REQUEST, "unknown or invalid action");
+        }
     };
     let (program, args) = match &st.maintenance_programs {
         Some(dir) => {
@@ -170,17 +191,28 @@ pub async fn maintenance(State(st): State<Arc<AgentState>>, Json(body): Json<Val
     match tokio::time::timeout(MAINTENANCE_TIMEOUT, run).await {
         Ok(Ok(o)) => {
             let ok = o.status.success();
-            tracing::info!(%program, ?args, ok, "maintenance run");
+            let error = tail(&o.stderr, 20);
+            if ok {
+                tracing::info!(%program, ?args, "maintenance run");
+            } else {
+                tracing::warn!(%program, ?args, status = %o.status, error = %error, "maintenance run failed");
+            }
             Json(json!({
                 "ok": ok,
                 "command": format!("{program} {}", args.join(" ")).trim().to_string(),
                 "output": tail(&o.stdout, 40),
-                "error": tail(&o.stderr, 20),
+                "error": error,
             }))
             .into_response()
         }
-        Ok(Err(e)) => err(StatusCode::BAD_GATEWAY, format!("{program}: {e}")),
-        Err(_) => err(StatusCode::GATEWAY_TIMEOUT, "timed out"),
+        Ok(Err(e)) => {
+            tracing::warn!(%program, error = %e, "maintenance command failed to start");
+            err(StatusCode::BAD_GATEWAY, format!("{program}: {e}"))
+        }
+        Err(_) => {
+            tracing::warn!(%program, "maintenance command timed out");
+            err(StatusCode::GATEWAY_TIMEOUT, "timed out")
+        }
     }
 }
 

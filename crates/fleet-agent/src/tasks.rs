@@ -252,10 +252,13 @@ pub fn spawn_context_loop(st: Arc<AgentState>, every: Duration) {
                 continue;
             };
             let state = st.clone();
-            let _ = tokio::task::spawn_blocking(move || {
+            if let Err(e) = tokio::task::spawn_blocking(move || {
                 observed_tasks(&state, &procs, sampler.proc_root(), plan_limits::now_secs())
             })
-            .await;
+            .await
+            {
+                tracing::warn!(error = %e, "context sampler worker failed");
+            }
         }
     });
 }
@@ -273,19 +276,29 @@ pub async fn tasks(State(st): State<Arc<AgentState>>) -> Json<Tasks> {
         None => {
             let s = Arc::new(Sampler::new(Duration::from_secs(1), 2));
             let first = s.clone();
-            let _ = tokio::task::spawn_blocking(move || first.sample()).await;
+            if let Err(e) = tokio::task::spawn_blocking(move || first.sample()).await {
+                tracing::warn!(error = %e, "tasks sampler worker failed");
+            }
             tokio::time::sleep(Duration::from_secs(1)).await;
             let second = s.clone();
-            let _ = tokio::task::spawn_blocking(move || second.sample()).await;
+            if let Err(e) = tokio::task::spawn_blocking(move || second.sample()).await {
+                tracing::warn!(error = %e, "tasks sampler worker failed");
+            }
             (s.processes().unwrap_or_default(), PathBuf::from("/proc"))
         }
     };
     let now = plan_limits::now_secs();
     let state = st.clone();
     let tasks =
-        tokio::task::spawn_blocking(move || observed_tasks(&state, &procs, &proc_root, now))
+        match tokio::task::spawn_blocking(move || observed_tasks(&state, &procs, &proc_root, now))
             .await
-            .unwrap_or_default();
+        {
+            Ok(tasks) => tasks,
+            Err(e) => {
+                tracing::warn!(error = %e, "listing running tasks failed");
+                vec![]
+            }
+        };
     Json(Tasks {
         generated_at: now,
         tasks,

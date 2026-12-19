@@ -99,15 +99,23 @@ fn modified_secs(meta: &std::fs::Metadata) -> Option<f64> {
 
 pub async fn list_login_files(st: &Arc<AgentState>) -> Vec<LoginFileInfo> {
     let dir = st.subscriptions_dir.clone();
-    tokio::task::spawn_blocking(move || scan(&dir))
-        .await
-        .unwrap_or_default()
+    match tokio::task::spawn_blocking(move || scan(&dir)).await {
+        Ok(logins) => logins,
+        Err(e) => {
+            tracing::warn!(error = %e, "login-file scan worker failed");
+            vec![]
+        }
+    }
 }
 
 pub fn scan(dir: &Path) -> Vec<LoginFileInfo> {
     let mut out = vec![];
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return out;
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            tracing::warn!(path = %dir.display(), error = %e, "reading subscription login directory failed");
+            return out;
+        }
     };
     for entry in entries.flatten() {
         if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
@@ -139,14 +147,23 @@ pub fn scan(dir: &Path) -> Vec<LoginFileInfo> {
                             info.expires_at = exp;
                             info.expired = expired;
                         }
-                        Err(e) => info.error = Some(format!("not JSON: {e}")),
+                        Err(e) => {
+                            tracing::warn!(subscription = %info.subscription, path = %path.display(), error = %e, "login file is not valid JSON");
+                            info.error = Some(format!("not JSON: {e}"));
+                        }
                     },
-                    Err(e) => info.error = Some(e.to_string()),
+                    Err(e) => {
+                        tracing::warn!(subscription = %info.subscription, path = %path.display(), error = %e, "reading login file failed");
+                        info.error = Some(e.to_string());
+                    }
                 }
             }
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => info.error = Some(e.to_string()),
+            Err(e) => {
+                tracing::warn!(subscription = %info.subscription, path = %path.display(), error = %e, "reading login file metadata failed");
+                info.error = Some(e.to_string());
+            }
         }
         out.push(info);
     }

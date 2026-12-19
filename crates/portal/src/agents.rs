@@ -703,6 +703,7 @@ pub async fn discover_models(
     let mut req = match c.list_runtime_models(ws, runtime_id, false).await {
         Ok(r) => r,
         Err(e) => {
+            tracing::warn!(ws, runtime = runtime_id, error = %e, "listing runtime models failed");
             return ModelDiscovery {
                 error: e.reason(),
                 ..Default::default()
@@ -716,6 +717,7 @@ pub async fn discover_models(
         match c.model_list_request(ws, runtime_id, &req.id).await {
             Ok(r) => req = r,
             Err(e) => {
+                tracing::warn!(ws, runtime = runtime_id, request = %req.id, error = %e, "polling runtime model discovery failed");
                 return ModelDiscovery {
                     error: e.reason(),
                     ..Default::default()
@@ -827,11 +829,14 @@ async fn list(
         let (subscription, shared, profiles) = assignment_of(&stored, &ag.id);
         let activity = match &tasks {
             Ok(t) => activity_of(t.first(), now),
-            Err(e) => Activity {
-                state: "unknown".into(),
-                what: format!("status unavailable ({})", e.reason()),
-                when: String::new(),
-            },
+            Err(e) => {
+                tracing::warn!(agent = %ag.id, ws = %ws, error = %e.reason(), "reading agent tasks failed");
+                Activity {
+                    state: "unknown".into(),
+                    what: format!("status unavailable ({})", e.reason()),
+                    when: String::new(),
+                }
+            }
         };
         let rt = runtimes.iter().find(|r| r.id == ag.runtime_id);
         let skillsets = effective_skillsets(&stored, &profiles);
@@ -1515,10 +1520,13 @@ async fn activity(
             let (steps, error) = match latest {
                 Some(t) => match c.task_messages(&q.ws, &t.id).await {
                     Ok(m) => (steps(&m, 40), None),
-                    Err(e) => (
-                        vec![],
-                        Some(format!("Transcript unavailable: {}", e.reason())),
-                    ),
+                    Err(e) => {
+                        tracing::warn!(ws = %q.ws, agent = %id, task = %t.id, error = %e, "reading task transcript failed");
+                        (
+                            vec![],
+                            Some(format!("Transcript unavailable: {}", e.reason())),
+                        )
+                    }
                 },
                 None => (vec![], None),
             };
@@ -1529,12 +1537,15 @@ async fn activity(
                 error,
             }
         }
-        Err(e) => ActivityPartial {
-            activity: Activity::default(),
-            status: String::new(),
-            steps: vec![],
-            error: Some(format!("Status unavailable: {}", e.reason())),
-        },
+        Err(e) => {
+            tracing::warn!(ws = %q.ws, agent = %id, error = %e, "reading agent activity failed");
+            ActivityPartial {
+                activity: Activity::default(),
+                status: String::new(),
+                steps: vec![],
+                error: Some(format!("Status unavailable: {}", e.reason())),
+            }
+        }
     };
     Ok(Html(partial.render()?).into_response())
 }
@@ -1655,10 +1666,13 @@ async fn live(
                                 ));
                             }
                         }
-                        Err(e) => out.push(live_event(
-                            "problem",
-                            &format!("Transcript unavailable: {}", e.reason()),
-                        )),
+                        Err(e) => {
+                            tracing::warn!(ws = %s.ws, agent = %s.id, task = %t.id, error = %e, "live transcript request failed");
+                            out.push(live_event(
+                                "problem",
+                                &format!("Transcript unavailable: {}", e.reason()),
+                            ))
+                        }
                     }
                 }
                 let key = serde_json::to_string(&head).unwrap_or_default();
@@ -1686,10 +1700,13 @@ async fn live(
                 }
                 s.ticks += 1;
             }
-            Err(e) => out.push(live_event(
-                "problem",
-                &format!("Status unavailable: {}", e.reason()),
-            )),
+            Err(e) => {
+                tracing::warn!(ws = %s.ws, agent = %s.id, error = %e, "live agent task request failed");
+                out.push(live_event(
+                    "problem",
+                    &format!("Status unavailable: {}", e.reason()),
+                ))
+            }
         }
         Some((futures_util::stream::iter(out), s))
     })

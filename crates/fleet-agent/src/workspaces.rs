@@ -146,16 +146,45 @@ impl Names {
                 .stdin(std::process::Stdio::null())
                 .kill_on_drop(true)
                 .output();
-            if let Ok(Ok(o)) = tokio::time::timeout(Duration::from_secs(15), run).await
-                && o.status.success()
-                && let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&o.stdout)
-            {
-                for i in items {
-                    if let Some(id) = i["id"].as_str().filter(|id| !id.is_empty()) {
-                        let s = |k: &str| i[k].as_str().unwrap_or_default().to_string();
-                        names.insert(id.to_string(), (s("name"), s("slug")));
+            match tokio::time::timeout(Duration::from_secs(15), run).await {
+                Ok(Ok(o)) if o.status.success() => {
+                    match serde_json::from_slice::<Value>(&o.stdout) {
+                        Ok(Value::Array(items)) => {
+                            for i in items {
+                                if let Some(id) = i["id"].as_str().filter(|id| !id.is_empty()) {
+                                    let s = |k: &str| i[k].as_str().unwrap_or_default().to_string();
+                                    names.insert(id.to_string(), (s("name"), s("slug")));
+                                }
+                            }
+                        }
+                        Ok(other) => tracing::warn!(
+                            command = %cfg.multica,
+                            output = %other,
+                            "workspace name lookup returned unexpected JSON"
+                        ),
+                        Err(e) => tracing::warn!(
+                            command = %cfg.multica,
+                            error = %e,
+                            "parsing workspace name lookup JSON failed"
+                        ),
                     }
                 }
+                Ok(Ok(o)) => tracing::warn!(
+                    command = %cfg.multica,
+                    status = %o.status,
+                    stderr = %String::from_utf8_lossy(&o.stderr).trim(),
+                    "workspace name lookup failed"
+                ),
+                Ok(Err(e)) => tracing::warn!(
+                    command = %cfg.multica,
+                    error = %e,
+                    "running workspace name lookup failed"
+                ),
+                Err(_) => tracing::warn!(
+                    command = %cfg.multica,
+                    timeout_secs = 15,
+                    "workspace name lookup timed out"
+                ),
             }
         }
         *c = Some((Instant::now(), names.clone()));
@@ -178,10 +207,19 @@ pub async fn daemon_status(http: &reqwest::Client, url: &str) -> Value {
                 "running_task_count": v["running_task_count"],
                 "active_task_count": v["active_task_count"],
             }),
-            _ => json!({"reachable": false, "error": "unexpected answer"}),
+            Ok(_) => {
+                tracing::warn!(url, "daemon health returned unexpected JSON");
+                json!({"reachable": false, "error": "unexpected answer"})
+            }
+            Err(e) => {
+                tracing::warn!(url, error = %e, "daemon health returned unreadable JSON");
+                json!({"reachable": false, "error": "unexpected answer"})
+            }
         },
         Err(e) => {
-            json!({"reachable": false, "error": e.to_string().chars().take(200).collect::<String>()})
+            let error: String = e.to_string().chars().take(200).collect();
+            tracing::warn!(url, error = %error, "daemon health check failed");
+            json!({"reachable": false, "error": error})
         }
     }
 }
@@ -1035,6 +1073,11 @@ pub fn delete_many(cfg: &Config, ctx: &Context, request: &Value) -> Result<Value
         match delete_one(cfg, ctx, &dir, task, &confirm) {
             Ok(r) => deleted.push(r),
             Err(e) => {
+                if e.status >= 500 {
+                    tracing::warn!(dir = %dir, task = ?task, status = e.status, error = %e.message, "deleting workspace data failed");
+                } else {
+                    tracing::debug!(dir = %dir, task = ?task, status = e.status, error = %e.message, "deleting workspace data refused");
+                }
                 let entry = json!({"dir": dir, "task": task, "error": e.message,
                                    "status": e.status, "reasons": e.reasons});
                 if matches!(e.status, 403 | 409) {

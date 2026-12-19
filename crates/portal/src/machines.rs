@@ -1057,7 +1057,10 @@ pub(crate) async fn runtime_views(
     };
     let c = match crate::agents::client(st, a).await {
         Ok(c) => c,
-        Err(e) => return (fallback(), Some(e.1)),
+        Err(e) => {
+            tracing::warn!(machine = %m.name_any(), status = e.0.as_u16(), error = %e.1, "building Multica client for runtime view failed");
+            return (fallback(), Some(e.1));
+        }
     };
     let mut workspaces: Vec<&str> = refs.iter().map(|r| r.workspace_id.as_str()).collect();
     workspaces.sort();
@@ -1076,6 +1079,7 @@ pub(crate) async fn runtime_views(
                     }),
             ),
             Err(e) => {
+                tracing::warn!(machine = %m.name_any(), ws, error = %e, "listing Multica runtimes failed");
                 return (
                     fallback(),
                     Some(format!("Multica did not answer ({})", e.reason())),
@@ -1270,14 +1274,20 @@ async fn stats(
                 (Some(s), Some("Collecting the first samples…".to_string()))
             }
             Ok(s) => (Some(s), None),
-            Err(e) if e.contains("404") => (
-                None,
-                Some(
-                    "Usage charts need a newer machine image; they appear after the next update."
-                        .into(),
-                ),
-            ),
-            Err(e) => (None, Some(e)),
+            Err(e) if e.contains("404") => {
+                tracing::warn!(machine = %name, error = %e, "machine stats endpoint not available");
+                (
+                    None,
+                    Some(
+                        "Usage charts need a newer machine image; they appear after the next update."
+                            .into(),
+                    ),
+                )
+            }
+            Err(e) => {
+                tracing::warn!(machine = %name, error = %e, "reading machine stats failed");
+                (None, Some(e))
+            }
         }
     };
     let stats = stats.unwrap_or_default();

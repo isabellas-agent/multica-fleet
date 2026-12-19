@@ -95,8 +95,16 @@ fn read_doc(path: &Path) -> Result<Option<Value>, String> {
 
 /// Creates missing shared login files of subscriptions; never overwrites one.
 pub fn seed_login_files(p: &Paths) {
-    let Ok(dir) = std::fs::read_dir(&p.profiles) else {
-        return;
+    let dir = match std::fs::read_dir(&p.profiles) {
+        Ok(dir) => dir,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => {
+            warn(format!(
+                "cannot read profiles directory {}: {e}",
+                p.profiles.display()
+            ));
+            return;
+        }
     };
     let mut names: Vec<String> = dir
         .flatten()
@@ -109,8 +117,16 @@ pub fn seed_login_files(p: &Paths) {
         if !crate::login_files::valid_subscription(sub) {
             continue;
         }
-        let Ok(Some(doc)) = read_doc(&p.profiles.join(&name)) else {
-            continue;
+        let doc = match read_doc(&p.profiles.join(&name)) {
+            Ok(Some(doc)) => doc,
+            Ok(None) => continue,
+            Err(e) => {
+                warn(format!(
+                    "cannot read {}: {e}",
+                    p.profiles.join(&name).display()
+                ));
+                continue;
+            }
         };
         let Some(value) = LOGIN_VARS
             .iter()
@@ -224,8 +240,10 @@ fn sync_target(path: &Path, marker: &Path, text: Option<&str>) {
         return;
     }
     let digest = sha256(text);
-    if std::fs::read_to_string(marker).unwrap_or_default().trim() != digest {
-        let _ = write_atomic(marker, &format!("{digest}\n"));
+    if std::fs::read_to_string(marker).unwrap_or_default().trim() != digest
+        && let Err(e) = write_atomic(marker, &format!("{digest}\n"))
+    {
+        warn(format!("cannot write {}: {e}", marker.display()));
     }
 }
 
@@ -263,7 +281,9 @@ pub fn spawn(p: Paths, every: std::time::Duration) {
         loop {
             tick.tick().await;
             let p = p.clone();
-            let _ = tokio::task::spawn_blocking(move || sync_once(&p)).await;
+            if let Err(e) = tokio::task::spawn_blocking(move || sync_once(&p)).await {
+                warn(format!("profile sync worker failed: {e}"));
+            }
         }
     });
 }

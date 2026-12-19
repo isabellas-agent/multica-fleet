@@ -82,7 +82,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let token = match (token_env, token_file.clone()) {
         (Some(t), _) => t,
-        (None, Some(f)) => std::fs::read_to_string(&f)?.trim().to_string(),
+        (None, Some(f)) => std::fs::read_to_string(&f)
+            .map_err(|e| format!("reading FLEET_AGENT_TOKEN_FILE {f}: {e}"))?
+            .trim()
+            .to_string(),
         (None, None) => {
             return Err("FLEET_AGENT_TOKEN or FLEET_AGENT_TOKEN_FILE is required".into());
         }
@@ -115,10 +118,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     state.login_commands =
         terminal::parse_login_commands(&env("FLEET_LOGIN_COMMANDS").unwrap_or_default());
     if let Some(secs) = env("FLEET_SHELL_IDLE_TIMEOUT_SECONDS") {
-        state.idle_timeout = Duration::from_secs(secs.parse()?);
+        state.idle_timeout = Duration::from_secs(
+            secs.parse()
+                .map_err(|e| format!("FLEET_SHELL_IDLE_TIMEOUT_SECONDS={secs:?}: {e}"))?,
+        );
     }
     if let Some(secs) = env("FLEET_AGENT_USAGE_CACHE_SECONDS") {
-        state.usage_cache_ttl = Duration::from_secs(secs.parse()?);
+        state.usage_cache_ttl = Duration::from_secs(
+            secs.parse()
+                .map_err(|e| format!("FLEET_AGENT_USAGE_CACHE_SECONDS={secs:?}: {e}"))?,
+        );
     }
     let set = |v: &mut String, k: &str| {
         if let Some(x) = env(k) {
@@ -140,14 +149,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..Default::default()
     };
     state.workspaces = workspaces::Config::from_env(|k| std::env::var(k).ok());
-    let stats_secs: f64 = env("FLEET_AGENT_STATS_SECONDS")
-        .map(|v| v.parse())
-        .transpose()?
-        .unwrap_or(5.0);
-    let stats_history: usize = env("FLEET_AGENT_STATS_HISTORY")
-        .map(|v| v.parse())
-        .transpose()?
-        .unwrap_or(180);
+    let stats_secs: f64 = match env("FLEET_AGENT_STATS_SECONDS") {
+        Some(v) => v
+            .parse()
+            .map_err(|e| format!("FLEET_AGENT_STATS_SECONDS={v:?}: {e}"))?,
+        None => 5.0,
+    };
+    let stats_history: usize = match env("FLEET_AGENT_STATS_HISTORY") {
+        Some(v) => v
+            .parse()
+            .map_err(|e| format!("FLEET_AGENT_STATS_HISTORY={v:?}: {e}"))?,
+        None => 180,
+    };
     if stats_history > 0 {
         let sampler = Arc::new(stats::Sampler::new(
             Duration::from_secs_f64(stats_secs.max(0.5)),
@@ -156,17 +169,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         sampler.clone().spawn();
         state.stats = Some(sampler);
     }
-    let sync_secs: u64 = env("FLEET_AGENT_PROFILE_SYNC_SECONDS")
-        .map(|v| v.parse())
-        .transpose()?
-        .unwrap_or(5);
+    let sync_secs: u64 = match env("FLEET_AGENT_PROFILE_SYNC_SECONDS") {
+        Some(v) => v
+            .parse()
+            .map_err(|e| format!("FLEET_AGENT_PROFILE_SYNC_SECONDS={v:?}: {e}"))?,
+        None => 5,
+    };
     if sync_secs > 0 {
         sync::spawn(sync_paths, Duration::from_secs(sync_secs));
     }
-    let context_secs: f64 = env("FLEET_AGENT_CONTEXT_SECONDS")
-        .map(|v| v.parse())
-        .transpose()?
-        .unwrap_or(10.0);
+    let context_secs: f64 = match env("FLEET_AGENT_CONTEXT_SECONDS") {
+        Some(v) => v
+            .parse()
+            .map_err(|e| format!("FLEET_AGENT_CONTEXT_SECONDS={v:?}: {e}"))?,
+        None => 10.0,
+    };
     state.context.every = context_secs.max(1.0);
     let state = Arc::new(state);
     if state.stats.is_some() && context_secs > 0.0 {
@@ -175,12 +192,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Duration::from_secs_f64(context_secs.max(1.0)),
         );
     }
-    let listener = tokio::net::TcpListener::bind(&listen).await?;
+    let listener = tokio::net::TcpListener::bind(&listen)
+        .await
+        .map_err(|e| format!("binding {listen}: {e}"))?;
     tracing::info!(%listen, "fleet-agent listening");
     axum::serve(listener, router(state))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })
-        .await?;
+        .await
+        .map_err(|e| format!("fleet-agent server: {e}"))?;
     Ok(())
 }

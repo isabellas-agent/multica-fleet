@@ -182,8 +182,12 @@ impl Audit {
     /// The newest segment of `day` and its size (after a portal restart).
     async fn latest_segment(&self, day: &str) -> (u32, u64) {
         let Some(dir) = &self.dir else { return (0, 0) };
-        let Ok(mut rd) = tokio::fs::read_dir(dir).await else {
-            return (0, 0);
+        let mut rd = match tokio::fs::read_dir(dir).await {
+            Ok(rd) => rd,
+            Err(e) => {
+                tracing::warn!(path = %dir.display(), error = %e, "audit log: reading directory failed");
+                return (0, 0);
+            }
         };
         let mut latest: Option<(u32, u64)> = None;
         while let Ok(Some(e)) = rd.next_entry().await {
@@ -204,8 +208,12 @@ impl Audit {
     async fn prune(&self, current_day: &str, current_part: u32) {
         let Some(dir) = &self.dir else { return };
         let cutoff = day_of(now() - self.retention);
-        let Ok(mut rd) = tokio::fs::read_dir(dir).await else {
-            return;
+        let mut rd = match tokio::fs::read_dir(dir).await {
+            Ok(rd) => rd,
+            Err(e) => {
+                tracing::warn!(path = %dir.display(), error = %e, "audit log: reading directory for prune failed");
+                return;
+            }
         };
         let mut files: Vec<(String, u32, PathBuf, u64)> = vec![];
         while let Ok(Some(e)) = rd.next_entry().await {
@@ -220,7 +228,9 @@ impl Audit {
         let mut remaining = Vec::with_capacity(files.len());
         for (date, part, path, size) in files {
             if date < cutoff && !active(&date, part) {
-                let _ = tokio::fs::remove_file(path).await;
+                if let Err(e) = tokio::fs::remove_file(&path).await {
+                    tracing::warn!(path = %path.display(), error = %e, "audit log: pruning old file failed");
+                }
             } else {
                 remaining.push((date, part, path, size));
             }
@@ -236,8 +246,11 @@ impl Audit {
             if active(&date, part) {
                 continue;
             }
-            if tokio::fs::remove_file(path).await.is_ok() {
-                total = total.saturating_sub(size);
+            match tokio::fs::remove_file(&path).await {
+                Ok(()) => total = total.saturating_sub(size),
+                Err(e) => {
+                    tracing::warn!(path = %path.display(), error = %e, "audit log: pruning file above size cap failed")
+                }
             }
         }
     }
@@ -248,8 +261,12 @@ impl Audit {
             return vec![];
         }
         let Some(dir) = &self.dir else { return vec![] };
-        let Ok(mut rd) = tokio::fs::read_dir(dir).await else {
-            return vec![];
+        let mut rd = match tokio::fs::read_dir(dir).await {
+            Ok(rd) => rd,
+            Err(e) => {
+                tracing::warn!(path = %dir.display(), error = %e, "audit log: reading directory failed");
+                return vec![];
+            }
         };
         let mut files: Vec<(String, u32, PathBuf)> = vec![];
         while let Ok(Some(e)) = rd.next_entry().await {
@@ -261,8 +278,12 @@ impl Audit {
         files.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
         let mut out = vec![];
         for (_, _, f) in files.iter().rev() {
-            let Ok(text) = tokio::fs::read_to_string(f).await else {
-                continue;
+            let text = match tokio::fs::read_to_string(f).await {
+                Ok(text) => text,
+                Err(e) => {
+                    tracing::warn!(path = %f.display(), error = %e, "audit log: reading segment failed");
+                    continue;
+                }
             };
             for line in text.lines().rev() {
                 if let Ok(ev) = serde_json::from_str::<Event>(line)

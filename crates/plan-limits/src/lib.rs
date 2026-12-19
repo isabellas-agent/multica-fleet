@@ -273,30 +273,33 @@ pub async fn fetch(
         req = req.header("anthropic-beta", "oauth-2025-04-20");
     }
     let r = req.send().await.map_err(|e| {
-        tracing::debug!(error = %e, "plan limits request");
+        tracing::warn!(url = %url, kind = ?kind, error = %e, "plan limits request failed");
         Failure::new("provider not reachable")
     })?;
     let status = r.status().as_u16();
     if !r.status().is_success() {
+        let message = match (kind, status) {
+            (Kind::Claude, 401) => "token expired or revoked".into(),
+            (Kind::Claude, 403) => NO_SCOPE.into(),
+            (Kind::Claude, 429) => "rate limited by Anthropic · retrying later".into(),
+            (Kind::Go, 401) => "key rejected or missing the usage:read permission".into(),
+            (Kind::Go, 403) => NO_GO.into(),
+            _ => format!("HTTP {status}"),
+        };
+        tracing::warn!(url = %url, kind = ?kind, status, message = %message, "plan limits request rejected");
         return Err(Failure {
-            message: match (kind, status) {
-                (Kind::Claude, 401) => "token expired or revoked".into(),
-                (Kind::Claude, 403) => NO_SCOPE.into(),
-                (Kind::Claude, 429) => "rate limited by Anthropic · retrying later".into(),
-                (Kind::Go, 401) => "key rejected or missing the usage:read permission".into(),
-                (Kind::Go, 403) => NO_GO.into(),
-                _ => format!("HTTP {status}"),
-            },
+            message,
             status: Some(status),
             retry_after: retry_after(r.headers()),
         });
     }
-    let payload: Value = r
-        .json()
-        .await
-        .map_err(|_| Failure::new("unexpected response"))?;
+    let payload: Value = r.json().await.map_err(|e| {
+        tracing::warn!(url = %url, kind = ?kind, status, error = %e, "plan limits response is not JSON");
+        Failure::new("unexpected response")
+    })?;
     let w = windows(&payload, kind);
     if w.is_empty() {
+        tracing::warn!(url = %url, kind = ?kind, status, "plan limits response has no windows");
         return Err(Failure::new("unexpected response"));
     }
     Ok(w)
@@ -323,7 +326,7 @@ async fn probe(http: &reqwest::Client, ep: &Endpoints, cred: &str) -> Result<Vec
         .send()
         .await
         .map_err(|e| {
-            tracing::debug!(error = %e, "claude rate-limit probe");
+            tracing::warn!(url = %ep.claude_probe_url, error = %e, "claude rate-limit probe request failed");
             Failure::new("provider not reachable")
         })?;
     let w = header_windows(r.headers());
@@ -331,13 +334,15 @@ async fn probe(http: &reqwest::Client, ep: &Endpoints, cred: &str) -> Result<Vec
         return Ok(w);
     }
     let status = r.status().as_u16();
+    let message = match status {
+        401 => "token expired or revoked".into(),
+        429 => "rate limited by Anthropic · retrying later".into(),
+        _ if r.status().is_success() => "no rate-limit headers in the answer".into(),
+        s => format!("Messages API: HTTP {s}"),
+    };
+    tracing::warn!(url = %ep.claude_probe_url, status, message = %message, "claude rate-limit probe failed");
     Err(Failure {
-        message: match status {
-            401 => "token expired or revoked".into(),
-            429 => "rate limited by Anthropic · retrying later".into(),
-            _ if r.status().is_success() => "no rate-limit headers in the answer".into(),
-            s => format!("Messages API: HTTP {s}"),
-        },
+        message,
         status: Some(status),
         retry_after: None,
     })

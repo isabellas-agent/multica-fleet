@@ -166,6 +166,7 @@ fn token_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 async fn auth(State(st): State<Arc<AgentState>>, req: Request, next: Next) -> Response {
+    let req_path = req.uri().path().to_string();
     let given = req
         .headers()
         .get(header::AUTHORIZATION)
@@ -173,13 +174,17 @@ async fn auth(State(st): State<Arc<AgentState>>, req: Request, next: Next) -> Re
         .and_then(|v| v.strip_prefix("Bearer "))
         .unwrap_or("");
     let expected = match &st.token_file {
-        Some(path) => tokio::fs::read_to_string(path)
-            .await
-            .map(|t| t.trim().to_string())
-            .unwrap_or_else(|_| st.token.clone()),
+        Some(token_path) => match tokio::fs::read_to_string(token_path).await {
+            Ok(t) => t.trim().to_string(),
+            Err(e) => {
+                tracing::warn!(path = %token_path.display(), error = %e, "reading fleet-agent token file failed; using startup token");
+                st.token.clone()
+            }
+        },
         None => st.token.clone(),
     };
     if expected.is_empty() || !token_eq(given.as_bytes(), expected.as_bytes()) {
+        tracing::warn!(path = %req_path, has_token = !given.is_empty(), "unauthorized fleet-agent request");
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({"error": "unauthorized"})),
@@ -218,12 +223,15 @@ async fn status(State(st): State<Arc<AgentState>>) -> Json<Status> {
             daemon: Some(health),
             error: None,
         },
-        Err(e) => Status {
-            daemon_reachable: false,
-            active_task_count: None,
-            daemon: None,
-            error: Some(e.to_string()),
-        },
+        Err(e) => {
+            tracing::warn!(daemon = %st.daemon_url, error = %e, "daemon health check failed");
+            Status {
+                daemon_reachable: false,
+                active_task_count: None,
+                daemon: None,
+                error: Some(e.to_string()),
+            }
+        }
     })
 }
 
@@ -238,16 +246,22 @@ async fn drain(State(st): State<Arc<AgentState>>) -> Response {
             tracing::info!("drain requested: daemon stops claiming and finishes running tasks");
             (StatusCode::ACCEPTED, Json(json!({"status": "draining"}))).into_response()
         }
-        Ok(r) => (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({"error": format!("daemon returned {}", r.status())})),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({"error": e.to_string()})),
-        )
-            .into_response(),
+        Ok(r) => {
+            tracing::warn!(daemon = %st.daemon_url, status = %r.status(), "daemon shutdown request failed");
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({"error": format!("daemon returned {}", r.status())})),
+            )
+                .into_response()
+        }
+        Err(e) => {
+            tracing::warn!(daemon = %st.daemon_url, error = %e, "daemon shutdown request failed");
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({"error": e.to_string()})),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -294,12 +308,27 @@ async fn disk(State(st): State<Arc<AgentState>>) -> Response {
         .output()
         .await;
     match out {
-        Ok(o) => Json(parse_df(&String::from_utf8_lossy(&o.stdout))).into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": e.to_string()})),
-        )
-            .into_response(),
+        Ok(o) if o.status.success() => {
+            Json(parse_df(&String::from_utf8_lossy(&o.stdout))).into_response()
+        }
+        Ok(o) => {
+            let stderr = String::from_utf8_lossy(&o.stderr);
+            let error = format!("df exited with {}: {}", o.status, stderr.trim());
+            tracing::warn!(paths = ?paths, %error, "df failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": error})),
+            )
+                .into_response()
+        }
+        Err(e) => {
+            tracing::warn!(paths = ?paths, error = %e, "df failed to start");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": e.to_string()})),
+            )
+                .into_response()
+        }
     }
 }
 

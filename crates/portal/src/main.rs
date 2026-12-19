@@ -11,7 +11,7 @@ use portal::{Portal, providers, router};
 use tracing::info;
 
 fn fail(msg: impl std::fmt::Display) -> ! {
-    eprintln!("portal: {msg}");
+    tracing::error!(error = %msg, "portal startup failed");
     std::process::exit(1);
 }
 

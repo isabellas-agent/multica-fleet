@@ -565,8 +565,12 @@ async fn all_machines(st: &AppState, a: &Account) -> Result<Vec<(String, String)
 /// Shared login-file status per subscription, from the running machines.
 pub async fn login_statuses(st: &AppState, a: &Account) -> BTreeMap<String, LoginStatusView> {
     let mut out = BTreeMap::new();
-    let Ok(machines) = running_machines(st, a).await else {
-        return out;
+    let machines = match running_machines(st, a).await {
+        Ok(machines) => machines,
+        Err(e) => {
+            tracing::warn!(status = e.0.as_u16(), error = %e.1, "listing machines for login statuses failed");
+            return out;
+        }
     };
     let ns = api::account_namespace(&a.name_any());
     let results = join_all(machines.iter().map(|(machine, _display)| {
@@ -580,7 +584,13 @@ pub async fn login_statuses(st: &AppState, a: &Account) -> BTreeMap<String, Logi
     }))
     .await;
     for (machine, files) in results {
-        let Ok(files) = files else { continue };
+        let files = match files {
+            Ok(files) => files,
+            Err(e) => {
+                tracing::warn!(%machine, error = %e, "reading shared login files failed");
+                continue;
+            }
+        };
         let display = machines
             .iter()
             .find(|(n, _)| *n == machine)
@@ -784,13 +794,19 @@ async fn login_file_from(
     let ns = api::account_namespace(&a.name_any());
     let running = running_machines(st, a)
         .await
-        .map_err(|_| "The cluster API is not available right now; please try again.".to_string())?;
+        .map_err(|e| {
+            tracing::error!(status = e.0.as_u16(), error = %e.1, machine, "listing running machines failed");
+            "The cluster API is not available right now; please try again.".to_string()
+        })?;
     if !running.iter().any(|(n, _)| n == machine) {
         return Err(format!("Machine {machine} is not running."));
     }
     st.0.agent_login_file(&ns, machine, cli, Some(sub))
         .await
-        .map_err(|e| format!("Could not read the login file from {machine}: {e}"))
+        .map_err(|e| {
+            tracing::warn!(machine, cli, error = %e, "reading login file from machine failed");
+            format!("Could not read the login file from {machine}: {e}")
+        })
 }
 
 async fn save(

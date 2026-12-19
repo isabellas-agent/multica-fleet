@@ -52,6 +52,8 @@ pub async fn put_file(
     };
     let target = st.home.join(&rel);
     let len = body.len();
+    let target_for_log = target.clone();
+    let rel_for_log = rel.clone();
     let res = tokio::task::spawn_blocking(move || write_atomic(&target, &body)).await;
     match res {
         Ok(Ok(())) => {
@@ -62,8 +64,14 @@ pub async fn put_file(
             )
                 .into_response()
         }
-        Ok(Err(e)) => error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        Ok(Err(e)) => {
+            tracing::warn!(path = %rel_for_log.display(), target = %target_for_log.display(), error = %e, "writing uploaded file failed");
+            error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+        }
+        Err(e) => {
+            tracing::warn!(path = %rel_for_log.display(), error = %e, "file upload worker failed");
+            error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+        }
     }
 }
 
@@ -121,7 +129,10 @@ pub async fn get_login_file(
             StatusCode::NOT_FOUND,
             format!("~/{rel} does not exist on this machine: log in first"),
         ),
-        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        Err(e) => {
+            tracing::warn!(path = %target.display(), error = %e, "reading login file failed");
+            error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+        }
     }
 }
 

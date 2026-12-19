@@ -126,12 +126,14 @@ pub async fn run(ctx: Arc<Ctx>) {
     metrics.machines_loop.stop();
 }
 
-fn error_policy(_: Arc<Machine>, err: &Error, _: Arc<Ctx>) -> Action {
+fn error_policy(machine: Arc<Machine>, err: &Error, _: Arc<Ctx>) -> Action {
+    let name = machine.name_any();
+    let ns = machine.namespace().unwrap_or_default();
     if let Some(d) = cleanup_pending_duration(err) {
-        tracing::debug!("{err}");
+        tracing::debug!(machine = %name, %ns, error = %err, "machine cleanup pending");
         return Action::requeue(d);
     }
-    warn!("{err}");
+    warn!(machine = %name, %ns, error = %err, "machine reconcile failed");
     Action::requeue(Duration::from_secs(30))
 }
 
@@ -372,7 +374,10 @@ async fn agent_status(ctx: &Ctx, url: &str, token: &str) -> AgentStatus {
     .await;
     match res {
         Ok(v) => parse_agent_status(&v),
-        Err(_) => AgentStatus::default(),
+        Err(e) => {
+            tracing::warn!(url, error = %e, "fleet-agent status request failed");
+            AgentStatus::default()
+        }
     }
 }
 
@@ -443,6 +448,7 @@ async fn apply_volumes(
         let existing = match api.get_opt(&name).await {
             Ok(e) => e,
             Err(e) => {
+                warn!(pvc = %name, %ns, error = %e, "reading volume failed");
                 errors.push(format!("{name}: {e}"));
                 continue;
             }
@@ -535,6 +541,13 @@ async fn not_ready(
     reason: &str,
     message: String,
 ) -> Result<Action, Error> {
+    warn!(
+        machine = %machine.name_any(),
+        ns = %machine.namespace().unwrap_or_default(),
+        %reason,
+        %message,
+        "machine not ready"
+    );
     let status = MachineStatus {
         conditions: vec![Condition::new("Ready", false, reason, message)],
         observed_generation: machine.meta().generation,
@@ -666,6 +679,7 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
     let mut drain_error = None;
     if plan.drain {
         if let Err(e) = agent_drain(ctx, &url, &token).await {
+            warn!(machine = %name, %ns, %url, error = %e, "drain request failed");
             drain_error = Some(e);
         } else {
             info!(machine = %name, %ns, "drain requested");
@@ -801,7 +815,11 @@ async fn release_volumes(ctx: &Ctx, ns: &str, machine: &str) -> Result<(), Error
     let api = Api::<PersistentVolumeClaim>::namespaced(ctx.client.clone(), ns);
     for volume in crate::machine::VOLUMES {
         let name = pvc_name(machine, volume);
-        let Some(pvc) = api.get_opt(&name).await? else {
+        let Some(pvc) = api.get_opt(&name).await.map_err(|e| {
+            warn!(pvc = %name, %ns, error = %e, "reading volume for release failed");
+            Error::from(e)
+        })?
+        else {
             continue;
         };
         if pvc.annotations().contains_key(RELEASED_ANNOTATION) {
@@ -812,7 +830,11 @@ async fn release_volumes(ctx: &Ctx, ns: &str, machine: &str) -> Result<(), Error
             "labels": {RELEASED_LABEL: "true"},
         }});
         api.patch(&name, &PatchParams::default(), &Patch::Merge(&body))
-            .await?;
+            .await
+            .map_err(|e| {
+                warn!(pvc = %name, %ns, error = %e, "marking volume released failed");
+                Error::from(e)
+            })?;
         info!(pvc = %name, %ns, "volume kept, release time recorded");
     }
     Ok(())
@@ -1032,6 +1054,7 @@ async fn cleanup(machine: &Machine, ctx: &Ctx) -> Result<Action, Error> {
                 }
                 let busy = agent.daemon_reachable && agent.active_tasks != Some(0);
                 if busy && let Err(e) = agent_drain(ctx, &url, &token).await {
+                    warn!(machine = %name, %ns, %url, error = %e, "cleanup drain request failed");
                     let c = Condition::new("Deleting", false, "DrainFailed", e.clone());
                     write_status(ctx, machine, &deleting(&prev, c, prev.runtimes.clone())).await?;
                     // Error, not Ok: returning Ok would remove the finalizer immediately (R3).
@@ -1061,6 +1084,7 @@ async fn cleanup(machine: &Machine, ctx: &Ctx) -> Result<Action, Error> {
                     release_volumes(ctx, &ns, &name).await?;
                     return Ok(Action::await_change());
                 }
+                warn!(machine = %name, %ns, "no account key: runtimes in Multica cannot be deleted yet");
                 let c = Condition::new(
                     "Deleting",
                     false,
@@ -1081,6 +1105,7 @@ async fn cleanup(machine: &Machine, ctx: &Ctx) -> Result<Action, Error> {
             let listed = match listed_runtimes(&client).await {
                 Ok(l) => l,
                 Err(e) => {
+                    warn!(machine = %name, %ns, %device, error = %e, "listing runtimes in Multica failed");
                     let c = Condition::new(
                         "Deleting",
                         false,
@@ -1101,6 +1126,7 @@ async fn cleanup(machine: &Machine, ctx: &Ctx) -> Result<Action, Error> {
                     Ok(()) => {}
                     Err(e) if e.status() == Some(reqwest::StatusCode::NOT_FOUND) => {}
                     Err(e) => {
+                        warn!(machine = %name, %ns, runtime = %r.id, ws = %r.workspace_id, error = %e, "deleting runtime in Multica failed");
                         left.push(r.clone());
                         errors.push((r.id.clone(), e));
                     }

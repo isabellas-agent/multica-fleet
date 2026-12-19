@@ -150,7 +150,7 @@ impl Store {
         if self.list().len() >= MAX_SETS {
             return Err(format!("At most {MAX_SETS} skill sets."));
         }
-        std::fs::create_dir_all(&d).map_err(io)
+        std::fs::create_dir_all(&d).map_err(|e| io_at(&d, e))
     }
 
     pub fn rename_set(&self, from: &str, to: &str) -> Result<(), String> {
@@ -162,15 +162,17 @@ impl Store {
         if b.exists() {
             return Err(format!("The skill set {to} exists already."));
         }
-        std::fs::rename(a, b).map_err(io)
+        std::fs::rename(&a, &b).map_err(|e| io_at(&a, e))
     }
 
     pub fn delete_set(&self, set: &str) -> Result<(), String> {
-        std::fs::remove_dir_all(self.set_dir(set)?).map_err(io)
+        let d = self.set_dir(set)?;
+        std::fs::remove_dir_all(&d).map_err(|e| io_at(&d, e))
     }
 
     pub fn read(&self, set: &str, skill: &str) -> Result<String, String> {
-        std::fs::read_to_string(self.skill_file(set, skill)?).map_err(io)
+        let f = self.skill_file(set, skill)?;
+        std::fs::read_to_string(&f).map_err(|e| io_at(&f, e))
     }
 
     /// Creates or replaces a skill; the write is atomic.
@@ -190,12 +192,13 @@ impl Store {
             return Err(format!("At most {MAX_SKILLS_PER_SET} skills per set."));
         }
         let tmp = d.join(format!(".{skill}.tmp"));
-        std::fs::write(&tmp, text).map_err(io)?;
-        std::fs::rename(&tmp, &f).map_err(io)
+        std::fs::write(&tmp, text).map_err(|e| io_at(&tmp, e))?;
+        std::fs::rename(&tmp, &f).map_err(|e| io_at(&tmp, e))
     }
 
     pub fn delete(&self, set: &str, skill: &str) -> Result<(), String> {
-        std::fs::remove_file(self.skill_file(set, skill)?).map_err(io)
+        let f = self.skill_file(set, skill)?;
+        std::fs::remove_file(&f).map_err(|e| io_at(&f, e))
     }
 
     /// The set as a ZIP file (`<set>/<skill>.md`, stored uncompressed).
@@ -206,7 +209,8 @@ impl Store {
         }
         let mut entries = vec![];
         for skill in read_names(&d, Some("md")) {
-            let data = std::fs::read(d.join(format!("{skill}.md"))).map_err(io)?;
+            let path = d.join(format!("{skill}.md"));
+            let data = std::fs::read(&path).map_err(|e| io_at(&path, e))?;
             entries.push(ZipEntry {
                 name: format!("{set}/{skill}.md"),
                 data,
@@ -682,20 +686,26 @@ fn inflate(data: &[u8], max: usize) -> Result<Vec<u8>, String> {
     }
 }
 
-fn io(e: std::io::Error) -> String {
+fn io_at(path: &FsPath, e: std::io::Error) -> String {
     if e.kind() == std::io::ErrorKind::NotFound {
         "Not found.".into()
     } else {
-        tracing::error!(error = %e, "skills storage");
+        tracing::error!(path = %path.display(), error = %e, "skills storage");
         "The skills storage is not available right now.".into()
     }
 }
 
 /// File or directory names in `dir`; with `ext` only `<name>.<ext>` files (name returned).
 fn read_names(dir: &FsPath, ext: Option<&str>) -> Vec<String> {
-    let mut out: Vec<String> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return vec![],
+        Err(e) => {
+            tracing::warn!(path = %dir.display(), error = %e, "reading skills directory failed");
+            return vec![];
+        }
+    };
+    let mut out: Vec<String> = entries
         .flatten()
         .filter_map(|e| {
             let n = e.file_name().into_string().ok()?;
@@ -754,7 +764,10 @@ async fn store_of(st: &AppState, user: &Session) -> Result<Result<Store, Respons
     };
     Store::new(&st.0.config.portal_skills_dir, &a.name_any())
         .map(Ok)
-        .map_err(|e| AppError(StatusCode::INTERNAL_SERVER_ERROR, e))
+        .map_err(|e| {
+            tracing::error!(account = %a.name_any(), error = %e, "opening skills storage failed");
+            AppError(StatusCode::INTERNAL_SERVER_ERROR, e)
+        })
 }
 
 fn csrf_check(user: &Session, token: &str) -> Result<(), AppError> {

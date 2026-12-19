@@ -163,6 +163,9 @@ pub(crate) fn secret_strings(s: &Secret) -> BTreeMap<String, String> {
 
 /// Profiles stored in the agent profiles Secret.
 pub fn profiles_of(s: Option<&Secret>) -> BTreeMap<String, Value> {
+    let secret = s
+        .and_then(|s| s.metadata.name.as_deref())
+        .unwrap_or_default();
     s.map(secret_strings)
         .unwrap_or_default()
         .into_iter()
@@ -174,7 +177,13 @@ pub fn profiles_of(s: Option<&Secret>) -> BTreeMap<String, Value> {
             } else {
                 k.strip_suffix(".json")?.to_string()
             };
-            Some((name, serde_json::from_str(&v).ok()?))
+            match serde_json::from_str(&v) {
+                Ok(value) => Some((name, value)),
+                Err(e) => {
+                    tracing::warn!(secret, key = %k, error = %e, "ignoring stored agent data with invalid JSON");
+                    None
+                }
+            }
         })
         .collect()
 }
@@ -417,14 +426,17 @@ impl ProfileView {
 }
 
 fn personal_skillsets(st: &AppState, acc: &str) -> Vec<String> {
-    crate::skills::Store::new(&st.0.config.portal_skills_dir, acc)
-        .map(|s| {
-            s.list()
-                .into_iter()
-                .map(|x| api::shared_skillset::user_name(&x.name))
-                .collect()
-        })
-        .unwrap_or_default()
+    match crate::skills::Store::new(&st.0.config.portal_skills_dir, acc) {
+        Ok(s) => s
+            .list()
+            .into_iter()
+            .map(|x| api::shared_skillset::user_name(&x.name))
+            .collect(),
+        Err(e) => {
+            tracing::warn!(account = %acc, error = %e, "opening personal skill sets failed");
+            vec![]
+        }
+    }
 }
 
 fn view(name: &str, p: &Value, visible: &[McpView], available_skillsets: &[String]) -> ProfileView {

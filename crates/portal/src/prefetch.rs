@@ -167,11 +167,16 @@ fn api(kube: &kube::Client) -> Api<DaemonSet> {
 
 /// Current state per image (a missing DaemonSet or an API error = not running).
 pub async fn status(kube: &kube::Client, images: Vec<String>) -> Status {
-    let list = api(kube)
+    let list = match api(kube)
         .list(&ListParams::default().labels(&format!("app.kubernetes.io/name={NAME}")))
         .await
-        .map(|l| l.items)
-        .unwrap_or_default();
+    {
+        Ok(l) => l.items,
+        Err(e) => {
+            tracing::warn!(error = %e, "prefetch: listing DaemonSets failed");
+            vec![]
+        }
+    };
     let images = images
         .into_iter()
         .map(|image| {

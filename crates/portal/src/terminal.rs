@@ -179,11 +179,14 @@ pub async fn ws_handler(
         &format!("{}/v1/terminal", base.replacen("http", "ws", 1)),
         &params,
     )
-    .map_err(|e| AppError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let mut req = url
-        .as_str()
-        .into_client_request()
-        .map_err(|e| AppError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    .map_err(|e| {
+        tracing::warn!(machine = %name, %ns, error = %e, "building terminal URL failed");
+        AppError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+    })?;
+    let mut req = url.as_str().into_client_request().map_err(|e| {
+        tracing::warn!(machine = %name, %ns, error = %e, "building terminal request failed");
+        AppError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+    })?;
     req.headers_mut().insert(
         header::AUTHORIZATION,
         HeaderValue::from_str(&format!("Bearer {token}")).expect("hex token"),

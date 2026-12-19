@@ -221,7 +221,7 @@ pub async fn run(ctx: Arc<Ctx>) {
                     }
                     Err(e) => {
                         l.reconciled(false);
-                        warn!("account reconcile failed: {e}")
+                        warn!(error = %e, "account reconcile failed")
                     }
                 }
             }
@@ -230,12 +230,13 @@ pub async fn run(ctx: Arc<Ctx>) {
     metrics.accounts_loop.stop();
 }
 
-fn error_policy(_: Arc<Account>, err: &Error, _: Arc<Ctx>) -> Action {
+fn error_policy(account: Arc<Account>, err: &Error, _: Arc<Ctx>) -> Action {
+    let name = account.name_any();
     if let Some(d) = cleanup_pending_duration(err) {
-        tracing::debug!("{err}");
+        tracing::debug!(account = %name, error = %err, "account cleanup pending");
         return Action::requeue(d);
     }
-    warn!("{err}");
+    warn!(account = %name, error = %err, "account reconcile failed");
     Action::requeue(Duration::from_secs(30))
 }
 

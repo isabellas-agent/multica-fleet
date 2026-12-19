@@ -221,12 +221,18 @@ async fn block_gate(
                 .clone()
                 .map(|r| r.trim().to_string())
                 .filter(|r| !r.is_empty());
-            let html = BlockedPage {
+            let html = match (BlockedPage {
                 csrf: Some(s.csrf.clone()),
                 reason,
-            }
+            })
             .render()
-            .unwrap_or_else(|_| "This account has been blocked by an administrator.".into());
+            {
+                Ok(html) => html,
+                Err(e) => {
+                    tracing::warn!(error = %e, "blocked page render failed");
+                    "This account has been blocked by an administrator.".into()
+                }
+            };
             let mut res = (StatusCode::FORBIDDEN, Html(html)).into_response();
             let cookie = format!(
                 "{}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{}",
@@ -248,6 +254,11 @@ pub struct AppError(StatusCode, String);
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
+        if self.0.is_server_error() {
+            tracing::error!(status = self.0.as_u16(), message = %self.1, "portal request failed");
+        } else if self.0.is_client_error() {
+            tracing::debug!(status = self.0.as_u16(), message = %self.1, "portal request rejected");
+        }
         (self.0, self.1).into_response()
     }
 }
@@ -774,7 +785,9 @@ async fn auth_callback(
                     }
                 }
                 Ok(None) => {}
-                Err(_) => tracing::warn!("account lookup at login failed"),
+                Err(e) => {
+                    tracing::warn!(status = e.0.as_u16(), error = %e.1, "account lookup at login failed")
+                }
             }
             st.0.audit
                 .record(audit::Audit::event(

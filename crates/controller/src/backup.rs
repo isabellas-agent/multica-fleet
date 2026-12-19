@@ -63,7 +63,10 @@ pub async fn apply_objects(
 ) -> Vec<String> {
     let objs = match ctx.config.backup.render(vars) {
         Ok(o) => o,
-        Err(e) => return vec![format!("backup template: {e}")],
+        Err(e) => {
+            tracing::warn!(pvc = %pvc.name_any(), error = %e, "rendering backup template failed");
+            return vec![format!("backup template: {e}")];
+        }
     };
     let mut errors = vec![];
     for obj in objs {

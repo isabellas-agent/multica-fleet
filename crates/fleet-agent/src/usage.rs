@@ -112,11 +112,28 @@ fn add<'a>(
 }
 
 fn read_json(path: &Path) -> Option<Value> {
-    let raw = std::fs::read(path).ok()?;
-    if raw.is_empty() || raw.len() > 1 << 20 {
+    let raw = match std::fs::read(path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => {
+            tracing::warn!(path = %path.display(), error = %e, "reading credential source failed");
+            return None;
+        }
+    };
+    if raw.is_empty() {
         return None;
     }
-    serde_json::from_slice(&raw).ok()
+    if raw.len() > 1 << 20 {
+        tracing::warn!(path = %path.display(), bytes = raw.len(), "credential source is too large");
+        return None;
+    }
+    match serde_json::from_slice(&raw) {
+        Ok(v) => Some(v),
+        Err(e) => {
+            tracing::warn!(path = %path.display(), error = %e, "credential source is not valid JSON");
+            None
+        }
+    }
 }
 
 fn canonical(p: &Path) -> PathBuf {
@@ -265,9 +282,26 @@ async fn omp_db_keys(sqlite3: &str, path: &Path) -> Vec<String> {
             .output();
         match tokio::time::timeout(Duration::from_secs(3), run).await {
             Ok(Ok(o)) if o.status.success() => {
-                serde_json::from_slice::<Vec<Value>>(&o.stdout).unwrap_or_default()
+                match serde_json::from_slice::<Vec<Value>>(&o.stdout) {
+                    Ok(rows) => rows,
+                    Err(e) => {
+                        tracing::warn!(sqlite3, path = %path.display(), error = %e, "parsing sqlite3 output failed");
+                        vec![]
+                    }
+                }
             }
-            _ => vec![],
+            Ok(Ok(o)) => {
+                tracing::warn!(sqlite3, path = %path.display(), status = %o.status, stderr = %String::from_utf8_lossy(&o.stderr).trim(), "sqlite3 query failed");
+                vec![]
+            }
+            Ok(Err(e)) => {
+                tracing::warn!(sqlite3, path = %path.display(), error = %e, "running sqlite3 failed");
+                vec![]
+            }
+            Err(_) => {
+                tracing::warn!(sqlite3, path = %path.display(), "sqlite3 query timed out");
+                vec![]
+            }
         }
     };
     let columns: Vec<String> =

@@ -219,13 +219,25 @@ impl Portal {
             .send()
             .await
             .map_err(|e| {
-                tracing::debug!(machine, error = %e, "fleet-agent not reachable");
+                tracing::warn!(machine, namespace, path, error = %e, "fleet-agent not reachable");
                 "machine not available".to_string()
             })?;
-        if !r.status().is_success() {
-            return Err(format!("fleet-agent returned {}", r.status()));
+        let status = r.status();
+        if !status.is_success() {
+            let body: String = r
+                .text()
+                .await
+                .unwrap_or_default()
+                .chars()
+                .take(300)
+                .collect();
+            tracing::warn!(machine, namespace, path, %status, response = %body, "fleet-agent returned an error");
+            return Err(format!("fleet-agent returned {status}"));
         }
-        r.json().await.map_err(|e| e.to_string())
+        r.json().await.map_err(|e| {
+            tracing::warn!(machine, namespace, path, %status, error = %e, "fleet-agent returned an unreadable answer");
+            e.to_string()
+        })
     }
 
     pub async fn agent_status(
@@ -291,20 +303,22 @@ impl Portal {
             .send()
             .await
             .map_err(|e| {
-                tracing::debug!(machine, error = %e, "fleet-agent not reachable");
+                tracing::warn!(machine, namespace, error = %e, "fleet-agent /v1/usage not reachable");
                 "machine not available".to_string()
             })?;
         let status = r.status();
-        let body: serde_json::Value = r
-            .json()
-            .await
-            .map_err(|e| format!("fleet-agent returned {status}: {e}"))?;
+        let body: serde_json::Value = r.json().await.map_err(|e| {
+            tracing::warn!(machine, namespace, %status, error = %e, "fleet-agent /v1/usage returned unreadable JSON");
+            format!("fleet-agent returned {status}: {e}")
+        })?;
         if !status.is_success() {
-            return Err(body
+            let msg = body
                 .get("error")
                 .and_then(|v| v.as_str())
                 .map(String::from)
-                .unwrap_or_else(|| format!("fleet-agent returned {status}")));
+                .unwrap_or_else(|| format!("fleet-agent returned {status}"));
+            tracing::warn!(machine, namespace, %status, error = %msg, "fleet-agent /v1/usage returned an error");
+            return Err(msg);
         }
         Ok(body)
     }
@@ -324,7 +338,10 @@ impl Portal {
             params.push(("sub", s));
         }
         let target = reqwest::Url::parse_with_params(&format!("{url}/v1/login-file"), &params)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                tracing::warn!(machine, namespace, cli, error = %e, "building fleet-agent login-file URL failed");
+                e.to_string()
+            })?;
         let r = self
             .http
             .get(target)
@@ -332,23 +349,36 @@ impl Portal {
             .timeout(Duration::from_secs(10))
             .send()
             .await
-            .map_err(|_| "machine not available".to_string())?;
+            .map_err(|e| {
+                tracing::warn!(machine, namespace, cli, error = %e, "fleet-agent /v1/login-file not reachable");
+                "machine not available".to_string()
+            })?;
         let status = r.status();
-        let body: Value = r
-            .json()
-            .await
-            .map_err(|_| format!("fleet-agent returned {status}"))?;
+        let body: Value = r.json().await.map_err(|e| {
+            tracing::warn!(machine, namespace, cli, %status, error = %e, "fleet-agent /v1/login-file returned unreadable JSON");
+            format!("fleet-agent returned {status}")
+        })?;
         if !status.is_success() {
-            return Err(body
+            let msg = body
                 .get("error")
                 .and_then(Value::as_str)
                 .map(String::from)
-                .unwrap_or_else(|| format!("fleet-agent returned {status}")));
+                .unwrap_or_else(|| format!("fleet-agent returned {status}"));
+            tracing::warn!(machine, namespace, cli, %status, error = %msg, "fleet-agent /v1/login-file returned an error");
+            return Err(msg);
         }
         body.get("content")
             .and_then(Value::as_str)
             .map(String::from)
-            .ok_or_else(|| "fleet-agent returned no content".into())
+            .ok_or_else(|| {
+                tracing::warn!(
+                    machine,
+                    namespace,
+                    cli,
+                    "fleet-agent /v1/login-file returned no content"
+                );
+                "fleet-agent returned no content".into()
+            })
     }
 
     /// Shared login files of the machine's subscriptions: last refresh and expiry.
@@ -397,7 +427,7 @@ impl Portal {
             .send()
             .await
             .map_err(|e| {
-                tracing::debug!(machine, error = %e, "fleet-agent not reachable");
+                tracing::warn!(machine, namespace, path, timeout = ?timeout, error = %e, "fleet-agent POST not reachable");
                 if e.is_timeout() {
                     "the machine did not answer in time (the job may still be running)".to_string()
                 } else {
@@ -412,9 +442,13 @@ impl Portal {
                 .ok()
                 .and_then(|v| v.get("error").and_then(Value::as_str).map(String::from))
                 .unwrap_or_else(|| status.to_string());
+            tracing::warn!(machine, namespace, path, %status, error = %msg, "fleet-agent POST returned an error");
             return Err(msg);
         }
-        r.json().await.map_err(|e| e.to_string())
+        r.json().await.map_err(|e| {
+            tracing::warn!(machine, namespace, path, %status, error = %e, "fleet-agent POST returned unreadable JSON");
+            e.to_string()
+        })
     }
 
     /// Writes a file below the agent's home (≤ 1 MiB, mode 0600).
@@ -427,7 +461,10 @@ impl Portal {
     ) -> Result<(), String> {
         let (url, token) = self.agent(namespace, machine);
         let target = reqwest::Url::parse_with_params(&format!("{url}/v1/files"), &[("path", path)])
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| {
+                tracing::warn!(machine, namespace, path, error = %e, "building fleet-agent upload URL failed");
+                e.to_string()
+            })?;
         let r = self
             .http
             .put(target)
@@ -437,7 +474,7 @@ impl Portal {
             .send()
             .await
             .map_err(|e| {
-                tracing::debug!(machine, error = %e, "fleet-agent not reachable");
+                tracing::warn!(machine, namespace, path, error = %e, "fleet-agent /v1/files not reachable");
                 "machine not available".to_string()
             })?;
         if r.status().is_success() {
@@ -450,6 +487,7 @@ impl Portal {
             .ok()
             .and_then(|v| v.get("error").and_then(Value::as_str).map(String::from))
             .unwrap_or_else(|| status.to_string());
+        tracing::warn!(machine, namespace, path, %status, error = %msg, "fleet-agent /v1/files returned an error");
         Err(msg)
     }
 }

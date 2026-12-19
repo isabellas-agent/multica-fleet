@@ -125,7 +125,14 @@ impl Sampler {
     }
 
     fn read(&self, rel: &str) -> String {
-        std::fs::read_to_string(self.proc_root.join(rel)).unwrap_or_default()
+        let path = self.proc_root.join(rel);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) => {
+                tracing::warn!(path = %path.display(), error = %e, "reading /proc sample failed");
+                String::new()
+            }
+        }
     }
 
     pub fn proc_root(&self) -> &std::path::Path {
@@ -281,7 +288,9 @@ impl Sampler {
             loop {
                 tick.tick().await;
                 let s = self.clone();
-                let _ = tokio::task::spawn_blocking(move || s.sample()).await;
+                if let Err(e) = tokio::task::spawn_blocking(move || s.sample()).await {
+                    tracing::warn!(error = %e, "stats sampler worker failed");
+                }
             }
         });
     }
