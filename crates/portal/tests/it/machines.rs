@@ -123,8 +123,10 @@ async fn list_shows_rows_and_actions() {
     // changes wait until no task runs: there is no "apply now"
     assert!(!body.contains("apply-now"));
     assert!(body.contains(r#"sse-connect="/machines/stream""#));
-    // limit 2 reached
+    // limit 2 reached, and the used/allowed count is shown in the menu and the header
     assert!(body.contains("Limit of 2 machines reached"));
+    assert!(body.contains("<small>2 / 2</small>"), "{body}");
+    assert!(body.contains("2 of 2 machines used"), "{body}");
 
     let (st, _, rows) = call(app(&k.uri()), get("/machines/rows", &s)).await;
     assert_eq!(st, StatusCode::OK);
@@ -660,6 +662,8 @@ async fn profiles_page_is_read_only() {
     );
     assert!(!body.contains("Your machines"), "{body}");
     assert!(body.contains("kubectl / GitOps"), "{body}");
+    // the sidebar menu shows machine usage on every page
+    assert!(body.contains("<small>1 / 2</small>"), "{body}");
     // no write routes: profiles are declarative
     for path in [
         "/profiles/new",

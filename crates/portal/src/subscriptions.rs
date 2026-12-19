@@ -618,6 +618,7 @@ pub async fn login_statuses(st: &AppState, a: &Account) -> BTreeMap<String, Logi
 struct SubscriptionsPage {
     csrf: Option<String>,
     user: Session,
+    machine_usage: Option<crate::machines::NavUsage>,
     subscriptions: Vec<Subscription>,
     shared_providers: Vec<crate::shared_providers::SharedProviderView>,
     harnesses: Vec<HarnessView>,
@@ -729,11 +730,13 @@ async fn render(
         &user.groups,
         false,
     );
+    let machine_usage = Some(crate::machines::usage_for(st, a).await?);
     Ok((
         status,
         page(SubscriptionsPage {
             csrf: Some(user.csrf.clone()),
             user,
+            machine_usage,
             subscriptions,
             shared_providers,
             harnesses: harness_views(&logins),

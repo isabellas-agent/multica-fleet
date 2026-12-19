@@ -49,6 +49,7 @@ pub struct MachineRow {
 struct AdminPage {
     csrf: Option<String>,
     user: Session,
+    machine_usage: Option<crate::machines::NavUsage>,
     accounts: Vec<AccountRow>,
     machines: Vec<MachineRow>,
     profiles: Vec<crate::profiles::ProfileRow>,
@@ -158,10 +159,12 @@ async fn overview(State(st): State<AppState>, User(user): User) -> Result<Respon
         .items;
     let nodes = capacity(&nodes, &machines, &shared, &st.0.config);
     let prefetch = crate::prefetch::status(kube, machine_images(&shared, &st.0.config)).await;
+    let machine_usage = crate::machines::nav_usage(&st, &user).await?;
     Ok(page(AdminPage {
         prefetch,
         csrf: Some(user.csrf.clone()),
         user,
+        machine_usage,
         accounts: account_rows,
         machines: machine_rows,
         profiles: shared

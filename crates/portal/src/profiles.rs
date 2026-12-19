@@ -112,6 +112,7 @@ pub async fn shared(st: &AppState) -> Result<Vec<MachineProfile>, AppError> {
 struct ListPage {
     csrf: Option<String>,
     user: Session,
+    machine_usage: Option<crate::machines::NavUsage>,
     profiles: Vec<ProfileRow>,
 }
 
@@ -160,9 +161,11 @@ async fn list(State(st): State<AppState>, User(user): User) -> Result<Response, 
             r
         })
         .collect();
+    let machine_usage = Some(crate::machines::usage_of(&a, machines.len(), &st.0.config));
     Ok(page(ListPage {
         csrf: Some(user.csrf.clone()),
         user,
+        machine_usage,
         profiles,
     })?
     .into_response())

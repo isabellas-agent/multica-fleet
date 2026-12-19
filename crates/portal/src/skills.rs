@@ -719,6 +719,7 @@ fn read_names(dir: &FsPath, ext: Option<&str>) -> Vec<String> {
 struct SkillsPage {
     csrf: Option<String>,
     user: Session,
+    machine_usage: Option<crate::machines::NavUsage>,
     sets: Vec<SkillSet>,
     /// Shared sets visible to the viewer (read-only tab).
     shared: Vec<crate::shared_skillsets::SharedSkillsetView>,
@@ -832,9 +833,11 @@ async fn page_handler(
             open_skill.clear();
         }
     }
+    let machine_usage = crate::machines::nav_usage(&st, &user).await?;
     let body = SkillsPage {
         csrf: Some(user.csrf.clone()),
         user,
+        machine_usage,
         sets: store.list(),
         shared,
         tab: tab.to_string(),

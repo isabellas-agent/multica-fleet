@@ -471,6 +471,7 @@ fn view(name: &str, p: &Value, visible: &[McpView], available_skillsets: &[Strin
 struct ProfilesPage {
     csrf: Option<String>,
     user: Session,
+    machine_usage: Option<crate::machines::NavUsage>,
     profiles: Vec<ProfileView>,
     mcp: Vec<McpView>,
     /// The account's skill sets (names) the profiles may pick.
@@ -518,11 +519,13 @@ async fn render(
         .filter(|(n, _)| is_profile(n))
         .map(|(n, p)| view(n, p, &mcp, &skillsets))
         .collect();
+    let machine_usage = Some(crate::machines::usage_for(st, a).await?);
     Ok((
         status,
         page(ProfilesPage {
             csrf: Some(user.csrf.clone()),
             user,
+            machine_usage,
             profiles,
             mcp,
             skillsets,

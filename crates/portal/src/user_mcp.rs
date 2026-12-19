@@ -143,6 +143,7 @@ fn user_views(stored: &BTreeMap<String, Value>) -> Vec<UserView> {
 struct McpPage {
     csrf: Option<String>,
     user: Session,
+    machine_usage: Option<crate::machines::NavUsage>,
     servers: Vec<UserView>,
     system: Vec<SystemView>,
     /// The form to show again after an error (its dialog opens on load).
@@ -174,13 +175,15 @@ async fn render(
     };
     let stored = load_profiles(st, acc).await?;
     let system = system_views(&all_mcp(st).await?, &user.groups, user.admin);
+    let machine_usage = crate::machines::nav_usage(st, &user).await?;
     Ok((
         status,
         page(McpPage {
             csrf: Some(user.csrf.clone()),
+            user: user.clone(),
+            machine_usage,
             servers: user_views(&stored),
             system,
-            user,
             form,
             editing,
             error,

@@ -1,7 +1,7 @@
 <nav class="nav" aria-label="Main">
   <div class="nav-section">
     <span class="nav-label">Workspace</span>
-    <a href="/" data-page="machines"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>Machines</a>
+    <a href="/" data-page="machines"{% if let Some(u) = machine_usage %} title="{{ u.used }} of {{ u.max }} machines used"{% endif %}><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>Machines{% if let Some(u) = machine_usage %}<small>{{ u.used }} / {{ u.max }}</small>{% endif %}</a>
     <a href="/usage" data-page="usage"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5"/><path d="M4 19h16"/><path d="M8 15v-4M12 15V7M16 15v-6"/></svg>Usage</a>
     <a href="/agents" data-page="agents"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="8" width="14" height="11" rx="3"/><path d="M12 4v4M9 13h.01M15 13h.01"/></svg>Agents</a>
   </div>

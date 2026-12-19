@@ -136,6 +136,8 @@ struct ListPage {
     token: String,
     can_create: bool,
     max_machines: u32,
+    used_machines: usize,
+    machine_usage: Option<NavUsage>,
     /// Volumes of deleted machines that are kept for a while (R4).
     kept: Vec<Kept>,
 }
@@ -159,6 +161,35 @@ fn max_machines(a: &Account, cfg: &api::Config) -> u32 {
         .as_ref()
         .and_then(|l| l.max_machines)
         .unwrap_or(cfg.default_max_machines_per_user)
+}
+
+/// Used and allowed machines, shown in the sidebar's Machines menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NavUsage {
+    pub used: usize,
+    pub max: u32,
+}
+
+/// Usage from an already known account and machine count.
+pub fn usage_of(a: &Account, used: usize, cfg: &api::Config) -> NavUsage {
+    NavUsage {
+        used,
+        max: max_machines(a, cfg),
+    }
+}
+
+/// Machine usage of an account (lists its machines).
+pub async fn usage_for(st: &AppState, a: &Account) -> Result<NavUsage, AppError> {
+    let ms = machines(st, a).await?;
+    Ok(usage_of(a, ms.len(), &st.0.config))
+}
+
+/// Machine usage of the session's account; `None` when the login has no linked account yet.
+pub async fn nav_usage(st: &AppState, user: &Session) -> Result<Option<NavUsage>, AppError> {
+    let Some(a) = st.0.account_of(user).await? else {
+        return Ok(None);
+    };
+    Ok(Some(usage_for(st, &a).await?))
 }
 
 async fn machines(st: &AppState, a: &Account) -> Result<Vec<Machine>, AppError> {
@@ -281,12 +312,15 @@ async fn list(State(st): State<AppState>, User(user): User) -> Result<Response, 
     let ms = machines(&st, &a).await?;
     let profiles = crate::profiles::shared(&st).await?;
     let max = max_machines(&a, &st.0.config);
+    let machine_usage = usage_of(&a, ms.len(), &st.0.config);
     Ok(page(ListPage {
         csrf: Some(user.csrf.clone()),
         rows: ms.iter().map(|m| row(m, &profiles, &st.0.config)).collect(),
         token: user.csrf.clone(),
         can_create: (ms.len() as u32) < max,
         max_machines: max,
+        used_machines: ms.len(),
+        machine_usage: Some(machine_usage),
         kept: kept_volumes(&st, &a, &ms).await?,
         user,
     })?
@@ -424,6 +458,7 @@ pub fn choice(p: &MachineProfile, cfg: &api::Config) -> ProfileChoice {
 struct FormPage {
     csrf: Option<String>,
     user: Session,
+    machine_usage: Option<NavUsage>,
     form: MachineForm,
     profiles: Vec<ProfileChoice>,
     editing: bool,
@@ -439,7 +474,7 @@ fn names(profiles: &[MachineProfile]) -> Vec<String> {
     profiles.iter().map(|p| p.name_any()).collect()
 }
 
-fn form_page(
+async fn form_page(
     st: &AppState,
     user: Session,
     form: MachineForm,
@@ -447,9 +482,11 @@ fn form_page(
     editing: bool,
     error: Option<String>,
 ) -> Result<Html<String>, AppError> {
+    let machine_usage = nav_usage(st, &user).await?;
     page(FormPage {
         csrf: Some(user.csrf.clone()),
         user,
+        machine_usage,
         profiles: profiles.iter().map(|p| choice(p, &st.0.config)).collect(),
         editing,
         error,
@@ -469,7 +506,9 @@ async fn new_form(State(st): State<AppState>, User(user): User) -> Result<Respon
             .unwrap_or_else(|| "default".into()),
         ..Default::default()
     };
-    Ok(form_page(&st, user, form, &profiles, false, None)?.into_response())
+    Ok(form_page(&st, user, form, &profiles, false, None)
+        .await?
+        .into_response())
 }
 
 fn csrf_check(user: &Session, token: &str) -> Result<(), AppError> {
@@ -517,7 +556,7 @@ async fn create(
         Err(e) => {
             return Ok((
                 StatusCode::UNPROCESSABLE_ENTITY,
-                form_page(&st, user, f, &profiles, false, Some(e))?,
+                form_page(&st, user, f, &profiles, false, Some(e)).await?,
             )
                 .into_response());
         }
@@ -560,7 +599,8 @@ async fn edit_form(
         &profiles,
         true,
         None,
-    )?
+    )
+    .await?
     .into_response())
 }
 
@@ -583,7 +623,7 @@ async fn update(
         Err(e) => {
             return Ok((
                 StatusCode::UNPROCESSABLE_ENTITY,
-                form_page(&st, user, f, &profiles, true, Some(e))?,
+                form_page(&st, user, f, &profiles, true, Some(e)).await?,
             )
                 .into_response());
         }
@@ -682,6 +722,7 @@ async fn resume(
 struct DeletePage {
     csrf: Option<String>,
     user: Session,
+    machine_usage: Option<NavUsage>,
     name: String,
     keep_volumes: bool,
 }
@@ -696,9 +737,11 @@ async fn delete_confirm(
         Err(r) => return Ok(r),
     };
     get_machine(&st, &a, &name).await?.ok_or_else(not_found)?;
+    let machine_usage = Some(usage_for(&st, &a).await?);
     Ok(page(DeletePage {
         csrf: Some(user.csrf.clone()),
         user,
+        machine_usage,
         name,
         keep_volumes: st.0.config.storage_reclaim_policy == api::config::ReclaimPolicy::Retain,
     })?
@@ -969,6 +1012,7 @@ pub struct RuntimeView {
 struct DetailPage {
     csrf: Option<String>,
     user: Session,
+    machine_usage: Option<NavUsage>,
     row: Row,
     image: String,
     profile: Option<ProfileChoice>,
@@ -1072,8 +1116,10 @@ async fn detail_page(
     );
     let profiles = profiles?;
     let ms = m.status.clone().unwrap_or_default();
+    let machine_usage = Some(usage_for(st, a).await?);
     page(DetailPage {
         csrf: Some(user.csrf.clone()),
+        machine_usage,
         shell: crate::terminal::shell_allowed(a, &user, &st.0.config),
         user,
         row: row(m, &profiles, &st.0.config),

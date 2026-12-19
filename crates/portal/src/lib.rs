@@ -249,6 +249,7 @@ struct LoginPage<'a> {
 struct AccountPage {
     csrf: Option<String>,
     user: Session,
+    machine_usage: Option<crate::machines::NavUsage>,
     account_name: String,
     multica_user: String,
     error: Option<String>,
@@ -271,7 +272,18 @@ async fn account_page(
     User(user): User,
 ) -> Result<Html<String>, AppError> {
     let account = st.0.account_of(&user).await?;
-    account_view(&st, user, linked(account.as_ref()), None, false)
+    let machine_usage = match &account {
+        Some(a) => Some(crate::machines::usage_for(&st, a).await?),
+        None => None,
+    };
+    account_view(
+        &st,
+        user,
+        linked(account.as_ref()),
+        None,
+        false,
+        machine_usage,
+    )
 }
 
 /// `(account name, Multica user id)` of a linked account.
@@ -285,11 +297,13 @@ fn account_view(
     linked: Option<(String, String)>,
     error: Option<String>,
     saved: bool,
+    machine_usage: Option<crate::machines::NavUsage>,
 ) -> Result<Html<String>, AppError> {
     match linked {
         Some((account_name, multica_user)) => page(AccountPage {
             csrf: Some(user.csrf.clone()),
             user,
+            machine_usage,
             account_name,
             multica_user,
             error,
@@ -321,6 +335,10 @@ async fn account_key(
     }
     let p = &st.0;
     let existing = p.account_of(&user).await?;
+    let machine_usage = match &existing {
+        Some(a) => Some(crate::machines::usage_for(&st, a).await?),
+        None => None,
+    };
     let fail = |msg: &str, existing: Option<api::Account>| -> Result<Response, AppError> {
         Ok((
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -330,6 +348,7 @@ async fn account_key(
                 linked(existing.as_ref()),
                 Some(msg.to_string()),
                 false,
+                machine_usage,
             )?,
         )
             .into_response())
@@ -424,7 +443,8 @@ async fn account_key(
         .await;
     // the account was just written: show it even if a list does not return it yet
     let me_link = Some((name, me.id.clone()));
-    Ok(account_view(&st, user, me_link, None, true)?.into_response())
+    let machine_usage = crate::machines::nav_usage(&st, &user).await?;
+    Ok(account_view(&st, user, me_link, None, true, machine_usage)?.into_response())
 }
 
 /// User-facing message for a Multica call that got no usable answer.

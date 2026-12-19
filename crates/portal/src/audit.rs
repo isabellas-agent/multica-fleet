@@ -313,6 +313,7 @@ pub fn routes() -> Router<AppState> {
 struct AuditPage {
     csrf: Option<String>,
     user: Session,
+    machine_usage: Option<crate::machines::NavUsage>,
     events: Vec<Event>,
     action: String,
     who: String,
@@ -334,9 +335,11 @@ async fn page_handler(
     }
     const LIMIT: usize = 500;
     let events = st.0.audit.recent_where(LIMIT, |e| q.keep(e)).await;
+    let machine_usage = crate::machines::nav_usage(&st, &user).await?;
     Ok(page(AuditPage {
         csrf: Some(user.csrf.clone()),
         user,
+        machine_usage,
         events,
         action: q.action,
         who: q.who,

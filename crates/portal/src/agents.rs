@@ -558,6 +558,7 @@ impl AgentsPage {
 struct AgentsPage {
     csrf: Option<String>,
     user: Session,
+    machine_usage: Option<crate::machines::NavUsage>,
     workspaces: Vec<(String, String)>,
     ws: String,
     runtimes: Vec<RuntimeRow>,
@@ -866,12 +867,14 @@ async fn list(
     }
     agents.sort_by_key(|a| a.name.to_lowercase());
     attach_contexts(&st, &a, &stored, &mut agents).await;
+    let machine_usage = Some(crate::machines::usage_for(&st, &a).await?);
     Ok(page(AgentsPage {
         csrf: Some(user.csrf.clone()),
+        user: user.clone(),
+        machine_usage,
         profiles: profile_options(&stored, user.csrf.as_bytes()),
         subscriptions: subscription_options(&stored, user.csrf.as_bytes(), &statuses),
         shared_providers,
-        user,
         workspaces: workspaces
             .iter()
             .map(|w| (w.id.clone(), w.name.clone()))

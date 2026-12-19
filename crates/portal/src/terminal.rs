@@ -83,6 +83,7 @@ pub fn permit(
 struct TermPage {
     csrf: Option<String>,
     user: Session,
+    machine_usage: Option<crate::machines::NavUsage>,
     machine: String,
     label: String,
     ws_path: String,
@@ -128,9 +129,11 @@ pub async fn page_handler(
     if q.mode == "login" {
         ws_path.push_str(&format!("&login={label}"));
     }
+    let machine_usage = Some(crate::machines::usage_for(&st, &a).await?);
     let mut r = page(TermPage {
         csrf: Some(user.csrf.clone()),
         user,
+        machine_usage,
         machine: name,
         label,
         ws_path,

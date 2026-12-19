@@ -347,12 +347,14 @@ async fn machines_of(st: &AppState, account: &Account) -> Result<Vec<Machine>, A
 
 /// The page; its content comes from [`data`] (loaded with a spinner).
 async fn shell(State(st): State<AppState>, User(user): User) -> Result<Response, AppError> {
-    if st.0.account_of(&user).await?.is_none() {
+    let Some(a) = st.0.account_of(&user).await? else {
         return Ok(Redirect::to("/account").into_response());
-    }
+    };
+    let machine_usage = Some(crate::machines::usage_for(&st, &a).await?);
     Ok(page(UsagePage {
         csrf: Some(user.csrf.clone()),
         user,
+        machine_usage,
     })?
     .into_response())
 }
@@ -448,6 +450,7 @@ async fn data(
 struct UsagePage {
     csrf: Option<String>,
     user: Session,
+    machine_usage: Option<crate::machines::NavUsage>,
 }
 
 #[derive(Template)]
