@@ -527,12 +527,17 @@ impl Checker {
         }
     }
 
-    /// Drops cached answers of credentials that are gone.
+    /// Drops cached answers and usage-endpoint backoffs of credentials that are gone (OAuth
+    /// access tokens rotate, so both maps would otherwise grow with every refresh).
     pub fn retain(&self, keep: &[(Kind, String)]) {
         self.cache
             .lock()
             .expect("limits cache")
             .retain(|k, _| keep.contains(k));
+        self.backoff
+            .lock()
+            .expect("usage backoff")
+            .retain(|cred, _| keep.iter().any(|(k, c)| *k == Kind::Claude && c == cred));
     }
 }
 
@@ -659,6 +664,11 @@ mod tests {
         );
         // within Retry-After the usage endpoint is not asked again (expect(1) above)
         assert_eq!(c.fetch_claude(&http, &ep, "tok-429").await.unwrap(), w);
+        // a rotated token's backoff goes with its cache entry
+        c.retain(&[(Kind::Claude, "tok-429".into())]);
+        assert_eq!(c.backoff.lock().unwrap().len(), 1);
+        c.retain(&[(Kind::Go, "tok-429".into())]);
+        assert!(c.backoff.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
