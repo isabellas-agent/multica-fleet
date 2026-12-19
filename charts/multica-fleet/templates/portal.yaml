@@ -8,7 +8,8 @@ metadata:
   name: {{ $name }}
   labels: {{- include "fleet.labels" . | nindent 4 }}
 ---
-# Cluster-wide: the CRDs and nodes (capacity view). No Secrets, pods or exec outside fleet-system.
+# Cluster-wide: the CRDs, nodes (capacity view) and the log subresource of machine pods. No
+# Secrets, pod objects or exec outside fleet-system.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -25,6 +26,11 @@ rules:
   - apiGroups: [""]
     resources: [nodes]
     verbs: [get, list]
+  # Machine log tab/download: the portal reads only <machine>-0 in the caller's own account
+  # namespace (enforced by its handlers, like machines and kept volumes).
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
   # Kept volumes of deleted machines ("Kept volumes" on the machines page, delete now). The portal
   # only ever touches PVCs labelled fleet.multica-community.github.io/released=true in the caller's
   # own account namespace; RBAC cannot restrict a cluster role to a label.

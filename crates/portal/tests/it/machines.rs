@@ -317,6 +317,12 @@ async fn machine_page_and_upload_use_the_derived_token() {
         .respond_with(ResponseTemplate::new(204))
         .mount(&agent)
         .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/namespaces/fleet-alice-1/pods/web-0/log"))
+        .and(query_param("container", "machine"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("entrypoint ready\n"))
+        .mount(&k)
+        .await;
 
     let s = alice();
     let a = || app_a(&k.uri(), Some(agent.uri()));
@@ -337,6 +343,34 @@ async fn machine_page_and_upload_use_the_derived_token() {
         "{body}"
     );
     assert!(body.contains(r#"action="/machines/web/maintenance#storage""#));
+    // machine log has its own tab, loaded lazily and downloadable
+    assert!(body.contains(r#"data-tab="logs""#), "{body}");
+    assert!(
+        body.contains(r#"hx-get="/machines/web/logs" hx-trigger="intersect once""#),
+        "{body}"
+    );
+    let (st, _, body) = call(a(), get("/machines/web/logs", &s)).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(body.contains("entrypoint ready"), "{body}");
+    assert!(
+        body.contains(r#"href="/machines/web/logs/download""#) && body.contains("Download log"),
+        "{body}"
+    );
+    let resp = a()
+        .oneshot(get("/machines/web/logs/download", &s))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.headers()[header::CONTENT_TYPE],
+        "text/plain; charset=utf-8"
+    );
+    assert_eq!(
+        resp.headers()[header::CONTENT_DISPOSITION],
+        "attachment; filename=\"web.log\""
+    );
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(String::from_utf8_lossy(&bytes), "entrypoint ready\n");
     let (st, _, body) = call(a(), get("/machines/web/running", &s)).await;
     assert_eq!(st, StatusCode::OK, "{body}");
     assert!(
@@ -1124,4 +1158,26 @@ async fn blocked_account_denied_everywhere_but_admin_can_manage() {
     .await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert!(body.contains("unblock it before resuming"), "{body}");
+}
+
+#[tokio::test]
+async fn machine_logs_explain_a_missing_pod() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, ResponseTemplate};
+    let k = kube(vec![common::machine("web", "Online", false, &[])]).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/namespaces/fleet-alice-1/pods/web-0/log"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+            "kind": "Status", "apiVersion": "v1", "status": "Failure",
+            "reason": "NotFound", "code": 404, "message": "not found"
+        })))
+        .mount(&k)
+        .await;
+    let s = alice();
+    let (st, _, body) = call(app(&k.uri()), get("/machines/web/logs", &s)).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(body.contains("no running pod right now"), "{body}");
+    let (st, _, body) = call(app(&k.uri()), get("/machines/web/logs/download", &s)).await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{body}");
+    assert!(body.contains("no running pod right now"), "{body}");
 }

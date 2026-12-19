@@ -9,14 +9,14 @@ use std::time::Duration;
 
 use askama::Template;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Form, Router};
 use futures_util::Stream;
-use k8s_openapi::api::core::v1::PersistentVolumeClaim;
-use kube::api::{DeleteParams, ListParams, Patch, PatchParams};
+use k8s_openapi::api::core::v1::{PersistentVolumeClaim, Pod};
+use kube::api::{DeleteParams, ListParams, LogParams, Patch, PatchParams};
 use kube::{Api, ResourceExt};
 use serde::Deserialize;
 use serde_json::json;
@@ -38,6 +38,8 @@ pub fn routes() -> Router<AppState> {
         .route("/machines/{name}", get(detail))
         .route("/machines/{name}/running", get(running))
         .route("/machines/{name}/stats", get(stats))
+        .route("/machines/{name}/logs", get(logs))
+        .route("/machines/{name}/logs/download", get(logs_download))
         .route(
             "/machines/{name}/files",
             post(upload).layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024)),
@@ -1385,6 +1387,117 @@ async fn upload(
         StatusCode::OK
     };
     Ok((status, detail_page(&st, user, &a, &m, notice, error).await?).into_response())
+}
+
+// ------------------------------------------------------------ logs
+
+/// Container whose stdout/stderr is the machine pod's log: entrypoint, `fleet-agent` and the
+/// daemon (its `daemon.log`/`daemon.err.log` are followed into the container output).
+const LOG_CONTAINER: &str = "machine";
+/// The machine page shows the tail; the download link returns the full current pod log.
+const LOG_DISPLAY_LINES: i64 = 500;
+
+#[derive(Template)]
+#[template(path = "_machine_logs.html")]
+struct LogsPartial {
+    machine: String,
+    log: String,
+    error: Option<String>,
+    tail_lines: i64,
+}
+
+/// Reads the log of the machine's pod (`<machine>-0`, container `machine`). Errors are logged with
+/// the pod/namespace and mapped to a user-facing requirement (no pod = 404, other failure = 503).
+async fn read_log(
+    st: &AppState,
+    a: &Account,
+    machine: &str,
+    tail_lines: Option<i64>,
+) -> Result<String, (StatusCode, String)> {
+    let namespace = ns(a);
+    let pod = format!("{machine}-0");
+    let api: Api<Pod> = Api::namespaced(st.0.kube.clone(), &namespace);
+    let params = LogParams {
+        container: Some(LOG_CONTAINER.into()),
+        tail_lines,
+        ..Default::default()
+    };
+    match api.logs(&pod, &params).await {
+        Ok(log) => Ok(log),
+        Err(kube::Error::Api(e)) if e.code == 404 => {
+            tracing::debug!(machine, %namespace, %pod, error = %e, "machine pod log not available");
+            Err((
+                StatusCode::NOT_FOUND,
+                "This machine has no running pod right now (it may be paused, stopped or restarting)."
+                    .into(),
+            ))
+        }
+        Err(e) => {
+            tracing::warn!(machine, %namespace, %pod, tail_lines = ?tail_lines, error = %e, "reading machine pod log failed");
+            Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Could not read the machine log right now; please try again.".into(),
+            ))
+        }
+    }
+}
+
+/// `GET /machines/{name}/logs`: log tab content (the tail, refreshed by its button).
+async fn logs(
+    State(st): State<AppState>,
+    User(user): User,
+    Path(name): Path<String>,
+) -> Result<Response, AppError> {
+    let a = match account(&st, &user).await? {
+        Ok(a) => a,
+        Err(r) => return Ok(r),
+    };
+    get_machine(&st, &a, &name).await?.ok_or_else(not_found)?;
+    let (log, error) = match read_log(&st, &a, &name, Some(LOG_DISPLAY_LINES)).await {
+        Ok(log) => (log, None),
+        Err((_, message)) => (String::new(), Some(message)),
+    };
+    Ok(Html(
+        LogsPartial {
+            machine: name,
+            log,
+            error,
+            tail_lines: LOG_DISPLAY_LINES,
+        }
+        .render()?,
+    )
+    .into_response())
+}
+
+/// `GET /machines/{name}/logs/download`: the full current pod log as a text attachment.
+async fn logs_download(
+    State(st): State<AppState>,
+    User(user): User,
+    Path(name): Path<String>,
+) -> Result<Response, AppError> {
+    let a = match account(&st, &user).await? {
+        Ok(a) => a,
+        Err(r) => return Ok(r),
+    };
+    get_machine(&st, &a, &name).await?.ok_or_else(not_found)?;
+    let log = read_log(&st, &a, &name, None)
+        .await
+        .map_err(|(status, message)| AppError(status, message))?;
+    audit(&st, &user, "machine.logs.download", &a, &name, "").await;
+    let disposition = HeaderValue::from_str(&format!("attachment; filename=\"{name}.log\""))
+        .map_err(|_| AppError(StatusCode::BAD_REQUEST, "invalid machine name".into()))?;
+    Ok((
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/plain; charset=utf-8"),
+            ),
+            (header::CONTENT_DISPOSITION, disposition),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+        ],
+        log,
+    )
+        .into_response())
 }
 
 // ------------------------------------------------------------ workspaces

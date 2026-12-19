@@ -29,6 +29,7 @@
   <button type="button" role="tab" data-tab="overview">Overview</button>
   <button type="button" role="tab" data-tab="workspaces">Workspaces</button>
   <button type="button" role="tab" data-tab="storage">Storage &amp; files</button>
+  <button type="button" role="tab" data-tab="logs">Logs</button>
 </nav>
 
 <div data-tab-panel="overview">
@@ -115,6 +116,13 @@
         <div class="form-actions"><button type="submit">Upload</button></div>
       </form>
     </div>
+  </section>
+</div>
+
+<div data-tab-panel="logs">
+  <section class="card">
+    <div class="card-header"><div><h2>Machine log</h2><p class="hint">Container log of this machine's pod: entrypoint, fleet-agent and the Multica daemon. Useful when a machine fails to start or a task cannot reach a service.</p></div></div>
+    <div id="machine-log" hx-get="/machines/{{ row.name }}/logs" hx-trigger="intersect once" hx-swap="innerHTML"><div class="card-body"><p class="loading"><span class="spinner" aria-hidden="true"></span> Loading log…</p></div></div>
   </section>
 </div>
 {% endblock %}

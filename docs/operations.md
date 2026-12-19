@@ -342,7 +342,7 @@ Restores are a manual step of the backup tool: stop the machine (pause), restore
 
 | Symptom | Where to look |
 |---|---|
-| `Machine` stuck in `Pending` | `kubectl -n fleet-<acc> describe machine <name>`, conditions `Ready`, `StorageApplied`; controller log |
+| `Machine` stuck in `Pending` | `kubectl -n fleet-<acc> describe machine <name>`, conditions `Ready`, `StorageApplied`; controller log; machine detail → **Logs** tab (or its **Download log** button) for the pod's entrypoint/fleet-agent/daemon log |
 | `ProfileNotFound` / `ProfileInvalid` | the `MachineProfile` must be in `fleet-system`; Docker needs a Kata runtime class (`machine.kataRuntimeClasses`) |
 | Update never applied | `status.pendingChanges` + `status.updateWaitingSince`; updates wait for active tasks, and `machine.maxParallelUpdates` limits parallel restarts |
 | Runtime stays online after machine deletion | finalizer conditions `Deleting` — `AgentsBound` means an agent is still bound to the runtime; finish or move it, then the controller deletes it and removes the finalizer |
