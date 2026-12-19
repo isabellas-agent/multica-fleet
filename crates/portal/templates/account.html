@@ -25,6 +25,12 @@
   </div>
   <details class="profile-section"{% if error.is_some() %} open{% endif %}>
     <summary><span>Replace Multica key<small class="hint">A new key of the same Multica user, e.g. after revoking the old one.</small></span></summary>
+    {% if sso %}
+    <div class="stack">
+      <p class="hint">Create a new key through the Multica login (SSO); a key created this way before is revoked.</p>
+      <div class="form-actions"><a class="button secondary" href="/account/sso">Renew key via SSO</a></div>
+    </div>
+    {% endif %}
     <form method="post" action="/account/key" class="stack">
       <input type="hidden" name="csrf" value="{{ user.csrf }}">
       <label>Personal access key

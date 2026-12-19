@@ -124,7 +124,8 @@ Isolation and storage:
 ### Multica
 
 - A reachable Multica installation (server `http://…:8080`, the app URL) and one **personal access key**
-  per user, which the user pastes into the portal. The portal checks with `GET /api/me` that the key
+  per user, which the user pastes into the portal (or the portal creates through Multica's SSO login,
+  `multicaLogin`). The portal checks with `GET /api/me` that the key
   belongs to the same email as the login (`portal.requireEmailMatch`).
 - The machine image pins the Multica backend version it ships (`v0.15.0`) and `multica-client` follows
   its handlers: the server must be **`v0.15.0` or newer**. Controller and portal read the server version
@@ -139,6 +140,13 @@ Isolation and storage:
 At least one provider (Kanidm, Entra ID, Keycloak, …) with groups for access/admin. Redirect URI per
 provider: `<portal.url>/auth/<provider-id>/callback`. The client secret lives in a Secret in
 `fleet-system` and is read at portal startup (`portal.providers[].clientSecretRef`).
+
+Optional, when Multica logs in through the same provider (e.g. multica-selfhosted with Kanidm):
+`portal.providers[].multicaLogin` lets the portal create the user's Multica key through Multica's own
+login ("Connect with SSO", optional `autoStart`) instead of a pasted key. Register
+`<portal.url>/account/sso/callback` as an extra redirect URL of **Multica's** OAuth client. Multica rate
+limits these logins per client IP (`RATE_LIMIT_AUTH`, default 5/min, shared by all portal users). See
+[portal: Connect with SSO](docs/portal.md#connect-with-sso-optional).
 
 Issuer behind a **private CA**: set `caBundle.configMap` (e.g. a trust-manager Bundle synced into
 `fleet-system`, with `useDefaultCAs: true`); it is mounted into portal and controller and used as

@@ -19,6 +19,9 @@ pub const MULTICA_USER_LABEL: &str = "fleet.multica-community.github.io/multica-
 pub const MANAGER: &str = "multica-fleet-portal";
 /// Key in the key Secret (read by the controller, `KEY_SOURCE_FIELD`).
 pub const KEY_FIELD: &str = "token";
+/// Annotation on the key Secret: Multica id of the personal access key the portal created itself
+/// ("Connect with SSO"). That key is never shown to anyone, so it is revoked once replaced.
+pub const TOKEN_ID_ANNOTATION: &str = "fleet.multica-community.github.io/multica-token-id";
 
 fn fnv64(s: &str) -> u64 {
     s.bytes().fold(0xcbf29ce484222325u64, |h, b| {
@@ -117,12 +120,15 @@ pub fn desired_account(n: &NewAccount) -> Account {
     a
 }
 
-pub fn key_secret(n: &NewAccount, key: &str) -> Secret {
+/// `token_id`: Multica id of the key if the portal created it ([`TOKEN_ID_ANNOTATION`]).
+pub fn key_secret(n: &NewAccount, key: &str, token_id: Option<&str>) -> Secret {
     Secret {
         metadata: ObjectMeta {
             name: Some(key_secret_name(n.name)),
             namespace: Some(SYSTEM_NAMESPACE.into()),
             labels: Some(labels(n)),
+            annotations: token_id
+                .map(|id| BTreeMap::from([(TOKEN_ID_ANNOTATION.into(), id.into())])),
             ..Default::default()
         },
         type_: Some("Opaque".into()),
@@ -202,10 +208,28 @@ pub async fn linked_elsewhere(
         .any(|a| Some(a.name_any().as_str()) != own && a.spec.multica.user_id == multica_user_id))
 }
 
-/// Writes the key Secret, then the Account (the controller needs the Secret to exist).
-pub async fn save(client: &kube::Client, n: &NewAccount<'_>, key: &str) -> Result<(), kube::Error> {
+/// Multica id of the portal-created key currently in an account's key Secret, if any (best
+/// effort: `None` when the Secret is missing or unreadable).
+pub async fn created_token_id(client: &kube::Client, account: &str) -> Option<String> {
     let secrets: Api<Secret> = Api::namespaced(client.clone(), SYSTEM_NAMESPACE);
-    let secret = key_secret(n, key);
+    match secrets.get_opt(&key_secret_name(account)).await {
+        Ok(s) => s?.annotations().get(TOKEN_ID_ANNOTATION).cloned(),
+        Err(e) => {
+            tracing::debug!(error = %e, "reading the key Secret");
+            None
+        }
+    }
+}
+
+/// Writes the key Secret, then the Account (the controller needs the Secret to exist).
+pub async fn save(
+    client: &kube::Client,
+    n: &NewAccount<'_>,
+    key: &str,
+    token_id: Option<&str>,
+) -> Result<(), kube::Error> {
+    let secrets: Api<Secret> = Api::namespaced(client.clone(), SYSTEM_NAMESPACE);
+    let secret = key_secret(n, key, token_id);
     secrets
         .patch(&key_secret_name(n.name), &ssa(), &Patch::Apply(&secret))
         .await?;
@@ -276,7 +300,10 @@ mod tests {
         // admin-owned fields are not in the applied object at all
         let json = serde_json::to_value(&a).unwrap();
         assert!(json["spec"].get("limits").is_none(), "{json}");
-        let s = key_secret(&n, " key\n");
+        let s = key_secret(&n, " key\n", None);
+        assert!(s.metadata.annotations.is_none());
         assert_eq!(s.data.unwrap()["token"].0, b"key");
+        let s = key_secret(&n, "key", Some("t-1"));
+        assert_eq!(s.metadata.annotations.unwrap()[TOKEN_ID_ANNOTATION], "t-1");
     }
 }

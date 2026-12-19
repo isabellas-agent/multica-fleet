@@ -31,6 +31,63 @@ pub struct Provider {
     /// Who is an admin. Empty `anyGroup` = nobody.
     #[serde(default)]
     pub admins: GroupRule,
+    /// Optional: create the user's Multica key through Multica's own OAuth login at the same
+    /// provider instead of pasting one (absent or `enabled: false` = paste only).
+    #[serde(default)]
+    pub multica_login: Option<MulticaLogin>,
+}
+
+/// "Connect with SSO": the portal sends the browser to the provider with **Multica's** OAuth
+/// client, hands the code to Multica (`POST /auth/google`) and creates a personal access key with
+/// the session it gets back. Multica's client needs the redirect URL
+/// `<portal url>/account/sso/callback`.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MulticaLogin {
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    /// Authorization endpoint; empty = the provider's discovery `authorization_endpoint`.
+    #[serde(default)]
+    pub authorize_url: String,
+    /// Multica's OAuth client ID; empty = `google_client_id` of Multica's `GET /api/config`.
+    #[serde(default, rename = "clientID")]
+    pub client_id: String,
+    #[serde(default = "default_multica_scopes")]
+    pub scopes: Vec<String>,
+    /// Onboarding starts the flow right away (once per browser session) instead of waiting for
+    /// the button.
+    #[serde(default)]
+    pub auto_start: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn default_multica_scopes() -> Vec<String> {
+    ["openid", "email", "profile"].map(String::from).to_vec()
+}
+
+impl Provider {
+    /// The provider's Multica login, if enabled.
+    pub fn multica_login(&self) -> Option<&MulticaLogin> {
+        self.multica_login.as_ref().filter(|m| m.enabled)
+    }
+}
+
+/// `https://…`, or `http://` on a loopback host (tests, local dev).
+fn https_or_loopback(url: &str) -> bool {
+    let Ok(u) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    match u.scheme() {
+        "https" => u.host_str().is_some_and(|h| !h.is_empty()),
+        "http" => matches!(
+            u.host_str(),
+            Some("localhost" | "127.0.0.1" | "::1" | "[::1]")
+        ),
+        _ => false,
+    }
 }
 
 /// Secret in the portal's namespace (`fleet-system`).
@@ -112,22 +169,22 @@ pub fn parse(yaml: &str) -> Result<Vec<Provider>, Invalid> {
         if !ids.insert(p.id.as_str()) {
             return Err(Invalid(format!("provider id {:?} twice", p.id)));
         }
-        let issuer = reqwest::Url::parse(&p.issuer).ok();
-        let loopback = issuer.as_ref().is_some_and(|u| {
-            u.scheme() == "http"
-                && matches!(
-                    u.host_str(),
-                    Some("localhost" | "127.0.0.1" | "::1" | "[::1]")
-                )
-        });
-        let https = issuer
-            .as_ref()
-            .is_some_and(|u| u.scheme() == "https" && u.host_str().is_some());
-        if !https && !loopback {
+        if !https_or_loopback(&p.issuer) {
             return Err(Invalid(format!(
                 "{}: issuer must be an https URL (or http for localhost only)",
                 p.id
             )));
+        }
+        if let Some(m) = p.multica_login() {
+            if !m.authorize_url.is_empty() && !https_or_loopback(&m.authorize_url) {
+                return Err(Invalid(format!(
+                    "{}: multicaLogin.authorizeUrl must be an https URL (or http for localhost only)",
+                    p.id
+                )));
+            }
+            if m.scopes.is_empty() {
+                return Err(Invalid(format!("{}: multicaLogin.scopes is empty", p.id)));
+            }
         }
         if !p.scopes.iter().any(|s| s == "openid") {
             return Err(Invalid(format!("{}: scopes must contain openid", p.id)));
@@ -223,5 +280,36 @@ providers:
                 .trim_end_matches(']')
         );
         assert!(parse(&twice).unwrap_err().0.contains("twice"));
+    }
+
+    #[test]
+    fn multica_login() {
+        let one = |extra: &str| {
+            parse(&format!(
+                "providers: [{{id: a, displayName: A, issuer: 'https://i', clientID: c, clientSecretRef: {{name: s, key: k}}{extra}}}]"
+            ))
+        };
+        assert_eq!(one("").unwrap()[0].multica_login(), None);
+        let p = one(", multicaLogin: {}").unwrap();
+        let m = p[0].multica_login().unwrap();
+        assert!(m.enabled && !m.auto_start);
+        assert_eq!(m.scopes, ["openid", "email", "profile"]);
+        assert!(m.authorize_url.is_empty() && m.client_id.is_empty());
+        assert_eq!(
+            one(", multicaLogin: {enabled: false}").unwrap()[0].multica_login(),
+            None
+        );
+        let p = one(
+            ", multicaLogin: {authorizeUrl: 'https://id/ui/oauth2', clientID: multica, autoStart: true}",
+        )
+        .unwrap();
+        let m = p[0].multica_login().unwrap();
+        assert_eq!(
+            (m.authorize_url.as_str(), m.client_id.as_str(), m.auto_start),
+            ("https://id/ui/oauth2", "multica", true)
+        );
+        assert!(one(", multicaLogin: {authorizeUrl: 'http://id/x'}").is_err());
+        assert!(one(", multicaLogin: {scopes: []}").is_err());
+        assert!(one(", multicaLogin: {typo: 1}").is_err());
     }
 }

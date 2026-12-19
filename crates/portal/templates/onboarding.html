@@ -11,6 +11,13 @@
         <p class="lead">One more step: {{ crate::app_name() }} acts as your Multica user, and your machines use the same key to register with Multica.</p>
       </div>
       {% if let Some(e) = error %}<div class="alert alert-error" role="alert"><p>{{ e }}</p></div>{% endif %}
+      {% if sso %}
+      <div class="stack sso-connect">
+        <p class="hint">Sign in to Multica with the same login: {{ crate::app_name() }} creates a personal access key for you.</p>
+        <div class="form-actions"><a class="button" href="/account/sso">Connect with SSO</a></div>
+      </div>
+      <p class="hint">Or create a key yourself:</p>
+      {% endif %}
       <ol class="steps-list">
         <li><div><strong>Create a personal access key in Multica</strong>
           <p class="hint">In Multica: Settings → Tokens → create a personal access key.</p></div></li>

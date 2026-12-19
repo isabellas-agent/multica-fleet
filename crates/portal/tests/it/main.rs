@@ -9,5 +9,6 @@ mod oidc_flow;
 mod onboarding;
 mod skeleton;
 mod skills;
+mod sso;
 mod terminal;
 mod usage;

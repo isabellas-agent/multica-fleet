@@ -19,6 +19,7 @@ pub mod session;
 pub mod shared_providers;
 pub mod shared_skillsets;
 pub mod skills;
+pub mod sso;
 pub mod subscriptions;
 pub mod terminal;
 pub mod usage;
@@ -172,6 +173,7 @@ pub fn router(portal: Portal) -> Router {
         .merge(subscriptions::routes())
         .merge(profiles::routes())
         .merge(skills::routes())
+        .merge(sso::routes())
         .merge(user_mcp::routes())
         .merge(agents::routes())
         .merge(admin::routes())
@@ -315,6 +317,8 @@ struct AccountPage {
     multica_user: String,
     error: Option<String>,
     saved: bool,
+    /// "Connect with SSO" is offered (provider `multicaLogin`).
+    sso: bool,
 }
 
 /// No account yet: only the key dialog, without the app's navigation (nothing else works
@@ -326,25 +330,44 @@ struct OnboardingPage {
     user: Session,
     require_email_match: bool,
     error: Option<String>,
+    /// "Connect with SSO" is offered (provider `multicaLogin`).
+    sso: bool,
 }
 
 async fn account_page(
     State(st): State<AppState>,
     User(user): User,
-) -> Result<Html<String>, AppError> {
+    jar: PrivateCookieJar,
+) -> Result<Response, AppError> {
     let account = st.0.account_of(&user).await?;
+    let mut error = None;
+    // onboarding with `multicaLogin.autoStart`: straight to the provider, once per browser session
+    if account.is_none() && sso::may_auto_start(&st, &user, &jar) {
+        match sso::begin(&st, &user).await {
+            Ok((url, pending)) => {
+                return Ok(sso::redirect(jar, &st.0.cookie, &url, &pending, true));
+            }
+            Err(msg) => error = Some(msg),
+        }
+    }
     let machine_usage = match &account {
         Some(a) => Some(crate::machines::usage_for(&st, a).await?),
         None => None,
     };
-    account_view(
+    let jar = if error.is_some() {
+        sso::mark_auto(jar, &st.0.cookie)
+    } else {
+        jar
+    };
+    let html = account_view(
         &st,
         user,
         linked(account.as_ref()),
-        None,
+        error,
         false,
         machine_usage,
-    )
+    )?;
+    Ok((jar, html).into_response())
 }
 
 /// `(account name, Multica user id)` of a linked account.
@@ -360,6 +383,7 @@ fn account_view(
     saved: bool,
     machine_usage: Option<crate::machines::NavUsage>,
 ) -> Result<Html<String>, AppError> {
+    let sso = sso::enabled(st, &user);
     match linked {
         Some((account_name, multica_user)) => page(AccountPage {
             csrf: Some(user.csrf.clone()),
@@ -369,12 +393,14 @@ fn account_view(
             multica_user,
             error,
             saved,
+            sso,
         }),
         None => page(OnboardingPage {
             csrf: Some(user.csrf.clone()),
             user,
             require_email_match: st.0.config.portal_require_email_match,
             error,
+            sso,
         }),
     }
 }
@@ -396,30 +422,15 @@ async fn account_key(
     }
     let p = &st.0;
     let existing = p.account_of(&user).await?;
-    let machine_usage = match &existing {
-        Some(a) => Some(crate::machines::usage_for(&st, a).await?),
-        None => None,
-    };
-    let fail = |msg: &str, existing: Option<api::Account>| -> Result<Response, AppError> {
-        Ok((
-            StatusCode::UNPROCESSABLE_ENTITY,
-            account_view(
-                &st,
-                user.clone(),
-                linked(existing.as_ref()),
-                Some(msg.to_string()),
-                false,
-                machine_usage,
-            )?,
-        )
-            .into_response())
-    };
     let key = f.key.trim();
     if !account::key_looks_valid(key) {
-        return fail(
+        return key_failed(
+            &st,
+            user,
+            existing.as_ref(),
             "That does not look like a Multica personal access key.",
-            existing,
-        );
+        )
+        .await;
     }
     let me = match multica_client::Client::with_http(
         p.http.clone(),
@@ -431,81 +442,168 @@ async fn account_key(
     {
         Ok(me) => me,
         Err(e) if matches!(e.status().map(|s| s.as_u16()), Some(401 | 403)) => {
-            return fail("Multica did not accept this key.", existing);
+            return key_failed(
+                &st,
+                user,
+                existing.as_ref(),
+                "Multica did not accept this key.",
+            )
+            .await;
         }
         Err(e) => {
             tracing::warn!(error = %e, server = %p.config.multica_server_url, "multica /api/me");
-            return fail(
-                &multica_unreachable(&p.config.multica_server_url, &e),
-                existing,
-            );
+            let msg = multica_unreachable(&p.config.multica_server_url, &e);
+            return key_failed(&st, user, existing.as_ref(), &msg).await;
         }
     };
-    if p.config.portal_require_email_match && !account::email_matches(&user.email, &me.email) {
-        return fail(
-            &format!(
-                "This key belongs to the Multica user {}, but you are logged in as {}. Use a key of your own Multica account.",
-                if me.email.is_empty() {
-                    "without an email"
-                } else {
-                    &me.email
-                },
-                if user.email.is_empty() {
-                    "a login without an email"
-                } else {
-                    &user.email
-                },
-            ),
-            existing,
-        );
+    let name = match check_link(
+        &st,
+        &user,
+        existing.as_ref(),
+        &me,
+        p.config.portal_require_email_match,
+    )
+    .await?
+    {
+        Ok(name) => name,
+        Err(msg) => return key_failed(&st, user, existing.as_ref(), &msg).await,
+    };
+    store_link(&st, user, existing.is_some(), &name, &me, key, None, "").await
+}
+
+/// The onboarding / account page with an error about the key (422).
+pub(crate) async fn key_failed(
+    st: &AppState,
+    user: Session,
+    existing: Option<&api::Account>,
+    msg: &str,
+) -> Result<Response, AppError> {
+    let machine_usage = match existing {
+        Some(a) => Some(crate::machines::usage_for(st, a).await?),
+        None => None,
+    };
+    Ok((
+        StatusCode::UNPROCESSABLE_ENTITY,
+        account_view(
+            st,
+            user,
+            linked(existing),
+            Some(msg.to_string()),
+            false,
+            machine_usage,
+        )?,
+    )
+        .into_response())
+}
+
+/// May the login link (or keep) the Multica user `me`? `Ok(account name)` or the refusal
+/// shown to the user.
+pub(crate) async fn check_link(
+    st: &AppState,
+    user: &Session,
+    existing: Option<&api::Account>,
+    me: &multica_client::Me,
+    require_email_match: bool,
+) -> Result<Result<String, String>, AppError> {
+    let p = &st.0;
+    if require_email_match && !account::email_matches(&user.email, &me.email) {
+        return Ok(Err(format!(
+            "This key belongs to the Multica user {}, but you are logged in as {}. Use a key of your own Multica account.",
+            if me.email.is_empty() {
+                "without an email"
+            } else {
+                &me.email
+            },
+            if user.email.is_empty() {
+                "a login without an email"
+            } else {
+                &user.email
+            },
+        )));
     }
-    if let Some(a) = &existing
+    if let Some(a) = existing
         && a.spec.multica.user_id != me.id
     {
-        return fail(
-            "This key belongs to a different Multica user than the one linked to your account.",
-            existing,
-        );
+        return Ok(Err(
+            "This key belongs to a different Multica user than the one linked to your account."
+                .into(),
+        ));
     }
-    let name = existing.as_ref().map(|a| a.name_any()).unwrap_or_else(|| {
-        account::account_name(&user.email, &user.name, p.issuer(&user), &user.subject)
+    let name = existing.map(|a| a.name_any()).unwrap_or_else(|| {
+        account::account_name(&user.email, &user.name, p.issuer(user), &user.subject)
     });
     if account::linked_elsewhere(&p.kube, &me.id, Some(&name))
         .await
         .map_err(AppError::kube)?
     {
-        return fail(
-            "This Multica user is already linked to another login. Ask an admin if this is wrong.",
-            existing,
-        );
+        return Ok(Err(
+            "This Multica user is already linked to another login. Ask an admin if this is wrong."
+                .into(),
+        ));
     }
+    Ok(Ok(name))
+}
+
+/// Saves a checked key (key Secret + `Account`), revokes the portal-created key it replaces and
+/// shows the account page. `token_id`: Multica id of the key if the portal created it;
+/// `detail`: audit detail (`sso` for "Connect with SSO").
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn store_link(
+    st: &AppState,
+    user: Session,
+    replace: bool,
+    name: &str,
+    me: &multica_client::Me,
+    key: &str,
+    token_id: Option<&str>,
+    detail: &str,
+) -> Result<Response, AppError> {
+    let p = &st.0;
+    let previous = if replace {
+        account::created_token_id(&p.kube, name).await
+    } else {
+        None
+    };
     let new = account::NewAccount {
-        name: &name,
+        name,
         issuer: p.issuer(&user),
         subject: &user.subject,
         email: &user.email,
         multica_user_id: &me.id,
         groups: &user.groups,
     };
-    account::save(&p.kube, &new, key)
+    account::save(&p.kube, &new, key, token_id)
         .await
         .map_err(AppError::kube)?;
+    // The replaced key was created by the portal and never shown to anyone: nothing else uses it.
+    if let Some(old) = previous.filter(|old| Some(old.as_str()) != token_id) {
+        let c =
+            multica_client::Client::with_http(p.http.clone(), &p.config.multica_server_url, key);
+        match c.revoke_token(&old).await {
+            Ok(()) => {
+                tracing::info!(account = %name, token = %old, "revoked the replaced Multica key")
+            }
+            Err(e) => {
+                tracing::warn!(account = %name, token = %old, error = %e, "revoking the replaced Multica key failed")
+            }
+        }
+    }
     p.audit
         .record(audit::Audit::event(
             &user,
-            if existing.is_some() {
+            if replace {
                 "account.key.replace"
             } else {
                 "account.create"
             },
-            &name,
-            "",
+            name,
+            detail,
         ))
         .await;
     // the account was just written: show it even if a list does not return it yet
-    let me_link = Some((name, me.id.clone()));
-    let machine_usage = crate::machines::nav_usage(&st, &user).await?;
-    Ok(account_view(&st, user, me_link, None, true, machine_usage)?.into_response())
+    let me_link = Some((name.to_string(), me.id.clone()));
+    let machine_usage = crate::machines::nav_usage(st, &user).await?;
+    Ok(account_view(st, user, me_link, None, true, machine_usage)?.into_response())
 }
 
 /// User-facing message for a Multica call that got no usable answer.
@@ -707,7 +805,7 @@ async fn auth_callback(
     }
 }
 
-fn constant_eq(a: &str, b: &str) -> bool {
+pub(crate) fn constant_eq(a: &str, b: &str) -> bool {
     a.len() == b.len()
         && a.bytes()
             .zip(b.bytes())

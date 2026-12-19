@@ -30,6 +30,15 @@ portal:
   #    claims: {subject: sub, email: email, name: preferred_username, groups: groups}
   #    access: {anyGroup: ["apps@id.example"]}
   #    admins: {anyGroup: ["admins@id.example"]}
+  #    # optional "Connect with SSO": the portal creates the Multica key through Multica's own
+  #    # OAuth login at this provider (Multica's client needs the redirect URL
+  #    # <portal.url>/account/sso/callback; Multica's RATE_LIMIT_AUTH applies). See docs/portal.md.
+  #    multicaLogin:
+  #      enabled: true
+  #      authorizeUrl: ""          # empty = discovery authorization_endpoint (Kanidm: https://id.example/ui/oauth2)
+  #      clientID: ""              # Multica's OAuth client; empty = google_client_id of Multica GET /api/config
+  #      scopes: [openid, email, profile]
+  #      autoStart: false          # true: onboarding redirects into the flow once per browser session
   image:
     repository: ghcr.io/isabellas-agent/multica-fleet-portal
     # CI publishes `main` (latest build of main) and `sha-<short>`; pin the latter in production.

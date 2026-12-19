@@ -18,7 +18,7 @@ the browser never talks to Kubernetes, and no page needs inline JavaScript or st
 | Agent profiles | `/agent-profiles` | user | named sets of environment variables (values shown and editable: "List" tab with key/value rows or "Text" tab with one `KEY=value` box), MCP servers visible to the user's groups and skill sets (own and allowed shared sets, picked in the profile dialog); the list shows a profile's MCP servers, skill sets (and ones no longer available) and its number of variables |
 | Skills | `/skills` | user | two tabs: "Your skill sets" (folders) with skills (markdown files) in a tree next to the navigation; split-pane editor (CodeMirror 6 source, rendered preview, Ctrl/Cmd+S saves); upload a markdown file, a folder (a folder of `.md` files, or `<name>/SKILL.md`) or a skill set ZIP (stored or deflated; "New set from ZIP" creates the set from its top-level folder or file name); download a skill set as a ZIP file (button in the set row); "Shared skill sets" is the read-only view of the `SharedSkillset`s visible to the user's groups (download ZIP too); agent profiles pick both kinds of sets |
 | Subscriptions | `/subscriptions` | user | CLI logins: one subscription = one CLI (harness) + one credential (a token, an API key or the CLI's login file, see below); "Open login terminal" runs a CLI's login command on a running machine |
-| Account | `/account` | user | without a linked Multica user: only the onboarding dialog (no navigation; says where in Multica to create a key); linked: account facts and "Replace Multica key" |
+| Account | `/account` | user | without a linked Multica user: only the onboarding dialog (no navigation; says where in Multica to create a key; "Connect with SSO" when the provider has `multicaLogin`, see below); linked: account facts and "Replace Multica key" (and "Renew key via SSO") |
 | Audit log | `/audit` | admin | the whole audit log with filters (action, who) |
 | Admin | `/admin` | admin | all accounts (limits, shell, block/unblock with reason and force-stop), all machines (pause/delete; resume refused while the account is blocked), machine profiles, machine images with per-image and all-image prefetch (see `operations.md`); each table is a tab (Accounts, Machines, Machine profiles, Machine images, MCP servers, Capacity), MCP servers (read-only, with an example), capacity per node |
 
@@ -35,6 +35,62 @@ personal access key. The `Account` is keyed by
 `(issuer, subject)`; the key Secret lives in `fleet-system` and the controller copies it into the
 account namespace. If `FLEET_PORTAL_REQUIRE_EMAIL_MATCH` is on, the Multica email must match the
 OIDC email.
+
+### Connect with SSO (optional)
+
+When Multica logs in through the same OIDC/OAuth2 provider as the portal (e.g. the
+[multica-selfhosted](https://github.com/niki-on-github/multica-selfhosted) images with Kanidm), a
+provider can set `multicaLogin` and the portal creates the user's key itself instead of the user
+pasting one. Without `multicaLogin` (or with `enabled: false`) nothing changes.
+
+1. "Connect with SSO" (`GET /account/sso`, a link like the login buttons: the CSP's
+   `form-action 'self'` would block a form's redirect to the provider) sends the browser to the provider's authorization
+   endpoint with **Multica's** OAuth client (`response_type=code`, `state` in a private cookie
+   bound to the login). The user is already signed in there, so this is normally only a redirect.
+2. The provider returns to `<portal.url>/account/sso/callback`. The portal hands the code to
+   Multica's own OAuth login (`POST /auth/google {code, redirect_uri}`); Multica exchanges it with
+   its client secret (the portal never sees it) and answers with a session token of the Multica
+   user (creating the user if needed — Multica's signup rules apply).
+3. With that token: `GET /api/me` and the same checks as a pasted key, plus the email match
+   **always** (regardless of `FLEET_PORTAL_REQUIRE_EMAIL_MATCH`); then `POST /api/tokens` creates a
+   full-scope personal access key **without expiry**, named `<app name> (<portal host>)`. The
+   session token is used only for these calls and never stored.
+4. The key is stored like a pasted one; its Multica id goes into the key Secret's annotation
+   `fleet.multica-community.github.io/multica-token-id`. That key is never shown to anyone, so
+   when the key is replaced later (SSO renewal or a pasted key) the portal revokes it
+   (`DELETE /api/tokens/<id>` with the new key; a failure is only logged). Audit: `account.create` /
+   `account.key.replace` with detail `sso`.
+
+The onboarding dialog shows the button above the paste form; the account page offers
+"Renew key via SSO" next to "Replace Multica key". With `autoStart: true` the onboarding page
+starts the flow by itself, once per browser session (cookie `fleet-sso-auto`), so a failing login
+falls back to the page with the error, the button and the paste form.
+
+```yaml
+portal:
+  providers:
+    - id: kanidm
+      # … issuer, clientID, … of the portal's own client
+      multicaLogin:
+        enabled: true          # default when the block is present
+        authorizeUrl: ""       # empty = this provider's discovery authorization_endpoint
+        clientID: ""           # Multica's OAuth client; empty = google_client_id of GET /api/config
+        scopes: [openid, email, profile]
+        autoStart: false
+```
+
+Provider setup: add `<portal.url>/account/sso/callback` as a second redirect URL to **Multica's**
+OAuth client (Kanidm: `kanidm system oauth2 add-redirect-url <multica client>
+https://fleet.example/account/sso/callback`); PKCE stays off for that client, as Multica's own
+login needs. Only one provider is supported per Multica: with multica-selfhosted's second provider
+(`OAUTH_ALT_HOST`), the portal's callback host is not the ALT host, so Multica uses its primary
+provider — `multicaLogin` belongs on the portal provider that is the same IdP.
+
+Rate limit: Multica allows `RATE_LIMIT_AUTH` (default 5) logins per minute **per client IP** on
+`/auth/google`. All SSO links come from the portal pod, so they share that budget across users;
+the portal reports a 429 as "too many logins, try again in a minute". Raise `RATE_LIMIT_AUTH` on
+the Multica backend for larger rollouts (without `RATE_LIMIT_TRUSTED_PROXIES` covering the portal,
+it cannot be keyed per user).
 
 The portal acts with the user's own key against Multica, and only touches runtimes that appear in
 `Machine.status.runtimes` of that account's machines — checked server-side before every write.

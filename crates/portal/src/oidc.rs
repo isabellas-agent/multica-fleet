@@ -142,6 +142,26 @@ impl Oidc {
         format!("{}/auth/{provider}/callback", self.portal_url)
     }
 
+    /// Public base URL of the portal (no trailing slash).
+    pub fn portal_url(&self) -> &str {
+        &self.portal_url
+    }
+
+    /// Redirect URI of "Connect with SSO" (registered at **Multica's** OAuth client).
+    pub fn sso_redirect_uri(&self) -> String {
+        format!("{}/account/sso/callback", self.portal_url)
+    }
+
+    /// The provider's authorization endpoint from its discovery document.
+    pub async fn authorization_endpoint(&self, p: &Provider) -> Result<String, LoginError> {
+        Ok(self
+            .metadata(p)
+            .await?
+            .authorization_endpoint()
+            .url()
+            .to_string())
+    }
+
     async fn metadata(&self, p: &Provider) -> Result<CoreProviderMetadata, LoginError> {
         if let Some((at, m)) = self.cache.lock().await.get(&p.id)
             && at.elapsed() < DISCOVERY_TTL
