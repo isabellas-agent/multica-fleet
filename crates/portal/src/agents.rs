@@ -12,8 +12,8 @@
 //! - The CLI (runtime) is picked when the agent is created and never changes; subscription,
 //!   model, profiles and name can be edited. The description is generated: it points anyone
 //!   editing the agent in Multica back to its page in this portal.
-//! - Each agent shows what it is doing (its latest run from Multica); "Activity" opens the live
-//!   transcript of that run.
+//! - Each agent shows what it is doing (its latest run from Multica); the agent detail page's
+//!   Activity tab streams the live transcript of that run.
 //! - The page renders without waiting for model discovery (a round trip through every machine's
 //!   daemon); a form's model dropdown is loaded when its dialog opens and again whenever the
 //!   CLI (runtime) changes (`/agents/models`).
@@ -1844,7 +1844,7 @@ struct ActivityQuery {
     ws: String,
 }
 
-/// Live transcript of an agent's latest run (the Activity dialog reloads it every few seconds).
+/// Non-streaming snapshot of an agent's latest run (the Activity tab uses the SSE stream).
 async fn activity(
     State(st): State<AppState>,
     User(user): User,
@@ -1939,7 +1939,7 @@ struct LiveState {
     context: String,
 }
 
-/// The live dialog reads the context window every this many polls (seconds).
+/// The live view reads the context window every this many polls (seconds).
 const LIVE_CONTEXT_EVERY: u64 = 5;
 
 /// Read-only live view of an agent's work (Server-Sent Events). The portal polls Multica's run

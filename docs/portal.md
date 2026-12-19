@@ -11,8 +11,8 @@ the browser never talks to Kubernetes, and no page needs inline JavaScript or st
 | Machines | `/` | user | list with live phase (SSE), create/edit (one name field — also the runtime name in Multica — + machine profile), pause/resume, delete, kept volumes; the header and the sidebar Machines menu show used vs. allowed machines (`used / max`) |
 | Machine detail | `/machines/{name}` | user | header with actions, then tabs: Overview (usage charts — CPU, memory, processes, network in — polled every 5 s, key-value summary + "Running now" with each task's context window), Workspaces (workspace/task data on the machine with sizes and deletion; scanned when the tab is first opened), Storage & files (disk meters, Docker prune / Nix GC, file upload), Logs (tail of the machine pod's container log — entrypoint, fleet-agent and the Multica daemon — with Refresh and Download log; loaded when the tab is first opened); forms return to the tab they were sent from; "Open shell" is a button in the header next to Edit/Pause/Delete (only if shells are enabled for the user; CLI logins are on Subscriptions) |
 | Terminal | `/machines/{name}/terminal` | user (shell: per account/admin setting; login: allow-list, opened from Subscriptions) | xterm.js over a WebSocket proxied to `fleet-agent` |
-| Agents | `/agents` | user | list of agents with what each is doing right now; clicking an agent name opens its detail page; create/edit in a dialog (machine, then the CLI of that machine — both only at creation —, subscription of that CLI or a shared Pi/Oh My Pi provider, model, agent profiles with live collision check, a dedicated "Direct handoff threshold" numeric input in tokens — empty = installation default; stored as `handoffDirectMaxTokens` in the agents map and passed per task as `HANDOFF_DIRECT_MAX_TOKENS`, not as a generic env-profile variable —, a dedicated "Auto-compact threshold" input — `80%` of the context window or a token count, empty = the CLI's default; auto compact itself is always on (no switch to turn it off); stored as `autoCompactThreshold` and translated per CLI at task start, see `architecture.md`); the agent's Multica description is generated and points back to its page here; activity dialog (current task + its latest steps) |
-| Agent detail | `/agents/{id}` | user | header with what the agent is doing, then tabs: Overview (CLI, machine, model, thinking/effort, subscription, shared provider, agent profiles, thresholds), Environment variables (all effective variables from the shared provider, subscription and profiles in application order — subscription and shared-provider credentials stay hidden), MCP servers (effective servers with their source profile and unresolved placeholders) and Skills (effective skill sets with their skills). No edits; settings live on the Agents page |
+| Agents | `/agents` | user | list of agents with what each is doing right now; clicking an agent name opens its detail page; create/edit in a dialog (machine, then the CLI of that machine — both only at creation —, subscription of that CLI or a shared Pi/Oh My Pi provider, model, agent profiles with live collision check, a dedicated "Direct handoff threshold" numeric input in tokens — empty = installation default; stored as `handoffDirectMaxTokens` in the agents map and passed per task as `HANDOFF_DIRECT_MAX_TOKENS`, not as a generic env-profile variable —, a dedicated "Auto-compact threshold" input — `80%` of the context window or a token count, empty = the CLI's default; auto compact itself is always on (no switch to turn it off); stored as `autoCompactThreshold` and translated per CLI at task start, see `architecture.md`); the agent's Multica description is generated and points back to its page here; the Activity link opens the agent detail page's Activity tab |
+| Agent detail | `/agents/{id}` | user | header with what the agent is doing, then tabs: Overview (CLI, machine, model, thinking/effort, subscription, shared provider, agent profiles, thresholds), Activity (live read-only stream of the current run with its context window meter), Environment variables (all effective variables from the shared provider, subscription and profiles in application order — subscription and shared-provider credentials stay hidden), MCP servers (effective servers with their source profile and unresolved placeholders) and Skills (effective skill sets with their skills). No edits; settings live on the Agents page |
 | Usage | `/usage` | user | used percent and reset of the 5-hour / week (OpenCode Go also month) windows: each subscription once (asked by the portal itself, no machine needed), then the machines' own CLI logins (see below); loaded with a spinner |
 | Machine profiles | `/profiles` | user | read-only list of the admin-managed `MachineProfile`s, including egress preset names (or "allow all"), validity, "your machines" on each profile with their Multica runtimes (provider + online/offline) |
 | MCP servers | `/mcp` | user | own streamable-HTTP MCP servers (URL, headers) and a read-only table of the admin-configured ones (users see those available to them, admins all) |
@@ -263,18 +263,19 @@ Login terminals are opened from the machine dropdown in the subscription credent
 ## Agent activity
 
 The agents list shows per agent whether it works, what issue it works on and its latest step.
-"Activity" opens a **live view** (popup, read-only): a console-style stream of the current run —
-text, thinking, tool calls, tool results (up to a few thousand characters each), errors — plus a
-header with state, task and status. It is a Server-Sent Events stream, `GET /agents/{id}/stream?ws=`
+"Activity" opens the agent detail page's **Activity tab** (read-only): a console-style stream of
+the current run — text, thinking, tool calls, tool results (up to a few thousand characters each),
+errors — plus a header with state, task and status. It is a Server-Sent Events stream, `GET /agents/{id}/stream?ws=`
 (only for agents on the user's own machines, same check as before): the portal polls Multica's
 `GET /api/agents/{id}/tasks` and `GET /api/tasks/{id}/messages` every second and sends only messages
 newer than the last `seq` (`step` events; `head` on state change; `reset` when a new run starts;
 `problem` for errors). The browser inserts everything with `textContent`, keeps the last 1000 lines
-and has a "Follow" toggle; the stream closes with the dialog. Nothing can be written through it.
+and has a "Follow" toggle; the stream opens while the Activity tab is visible and closes when you
+leave it. Nothing can be written through it.
 
 It shows what the daemon reports to Multica (structured messages), not the CLI's raw stdout; latency
 is 1–2 s and a long tool call shows up when it finishes. `GET /agents/{id}/activity` remains the
-non-streaming snapshot used for dialogs. The machine page shows active tasks from `fleet-agent`'s
+non-streaming snapshot for API use. The machine page shows active tasks from `fleet-agent`'s
 `GET /v1/tasks` (`crates/fleet-agent/src/tasks.rs`, from the newest sample of the stats sampler
 below: no extra `/proc` pass per request).
 
@@ -298,7 +299,7 @@ The portal (`crates/portal/src/context.rs`, `_context.html`) shows it in three p
   compactions — drops by more than a third);
 - Agents list: an inline meter for working agents (their machines' `/v1/tasks`, 3 s timeout, in
   parallel; an unreachable machine just shows no meter);
-- Activity dialog: the full meter above the stream, sent as a `context` SSE event every 5 s when
+- Activity tab: the full meter above the stream, sent as a `context` SSE event every 5 s when
   it changed (`null` hides it); `portal.js` builds the markup from the JSON.
 
 Session formats change with CLI updates; the parsers return nothing instead of failing, so a
@@ -402,7 +403,7 @@ hanging:
 | page loads after a click or form submit | — (server-side limits below) | progress bar at the top, the submit button spins and a second submit is ignored; after 20 s a note says the server may be timing out |
 | htmx loads (`htmx-config` `timeout`) | 20 s; usage data 60 s | one-shot loads (usage) are replaced by the error with **Retry**; polls (machine "Running now") keep their content, show the error and retry |
 | model dropdown (`/agents/models`) | 25 s | "Model list unavailable: timed out …" with **Retry** |
-| activity dialog | 15 s per refresh | error above the last transcript, retried every 5 s |
+| activity stream | EventSource reconnect | status shows "Reconnecting…"; `problem` events are shown in the footer |
 | server side | Multica client 10 s, Kubernetes API 10 s connect / 20 s read, fleet-agent 5–30 s | error page / message naming the unreachable service |
 
 

@@ -392,9 +392,9 @@ dialog.modal[open] { animation: pop .14s ease-out; }
 .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 1rem 1.25rem; border-bottom: 1px solid var(--border); }
 .modal-head h2 { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
 .modal-body { padding: 1.25rem; overflow-y: auto; }
-.modal-foot { display: flex; align-items: center; justify-content: flex-end; gap: .6rem; padding: .85rem 1.25rem; border-top: 1px solid var(--border); background: var(--surface-2); border-radius: 0 0 var(--radius) var(--radius); }
+.modal-foot, .live-foot { display: flex; align-items: center; justify-content: flex-end; gap: .6rem; padding: .85rem 1.25rem; border-top: 1px solid var(--border); background: var(--surface-2); border-radius: 0 0 var(--radius) var(--radius); }
 .modal-foot button { min-width: 8rem; }
-.modal-foot .hint { margin-right: auto; }
+.modal-foot .hint, .live-foot .hint { margin-right: auto; }
 .icon-button { background: transparent; border: 0; color: var(--muted); font-size: 1.4rem; line-height: 1; padding: .1rem .45rem; box-shadow: none; }
 .icon-button:hover { background: var(--surface-2); color: var(--text); border: 0; }
 

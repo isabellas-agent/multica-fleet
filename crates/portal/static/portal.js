@@ -152,8 +152,30 @@
     tick();
   }
 
-  // Dialogs with data-live="<url>" (agent live view) follow a read-only Server-Sent Events stream
-  // while open. Everything is inserted with textContent; the stream is closed with the dialog.
+  // Elements with data-live="<url>" (the agent detail Activity tab) follow a read-only
+  // Server-Sent Events stream while visible. Everything is inserted with textContent; the stream
+  // is closed when the tab is hidden (or a dialog closes) and restarted when it is opened again.
+  function stopLive(d) {
+    if (d._live) { d._live.close(); d._live = null; }
+    var body = d.querySelector('[data-live-body]');
+    var head = d.querySelector('[data-live-head]');
+    var status = d.querySelector('[data-live-status]');
+    var ctxBox = d.querySelector('[data-live-context]');
+    if (body) {
+      body.textContent = '';
+      var p = document.createElement('p');
+      p.className = 'hint'; p.setAttribute('data-live-empty', ''); p.textContent = 'Connecting…';
+      body.appendChild(p);
+    }
+    if (head) {
+      head.textContent = '';
+      var s = document.createElement('span');
+      s.className = 'state state-unknown'; s.textContent = 'connecting';
+      head.appendChild(s);
+    }
+    if (ctxBox) { ctxBox.textContent = ''; ctxBox.hidden = true; }
+    if (status) status.textContent = 'Read-only. Streams while this tab is open.';
+  }
   function startLive(d) {
     if (d._live) return;
     var body = d.querySelector('[data-live-body]');
@@ -232,14 +254,9 @@
       while (body.children.length > 1000) body.removeChild(body.firstChild);
       if (!follow || follow.checked) body.scrollTop = body.scrollHeight;
     });
-    d.addEventListener('close', function () {
-      es.close(); d._live = null;
-      clear();
-      if (ctxBox) { ctxBox.textContent = ''; ctxBox.hidden = true; }
-      var p = document.createElement('p');
-      p.className = 'hint'; p.setAttribute('data-live-empty', ''); p.textContent = 'Connecting…';
-      body.appendChild(p);
-    }, { once: true });
+    if (d.tagName === 'DIALOG') {
+      d.addEventListener('close', function () { stopLive(d); }, { once: true });
+    }
   }
 
   // When the model changes, rebuild the thinking/effort dropdown from that model's discovered
@@ -450,7 +467,13 @@
           t.setAttribute('aria-selected', on ? 'true' : 'false');
           t.classList.toggle('active', on);
         });
-        root.querySelectorAll('[data-tab-panel]').forEach(function (p) { p.hidden = p.getAttribute('data-tab-panel') !== id; });
+        root.querySelectorAll('[data-tab-panel]').forEach(function (p) {
+          var shown = p.getAttribute('data-tab-panel') === id;
+          p.hidden = !shown;
+          if (p.hasAttribute('data-live')) {
+            if (shown) startLive(p); else stopLive(p);
+          }
+        });
         if (push && history.replaceState) history.replaceState(null, '', '#' + id);
       }
       nav.addEventListener('click', function (e) {

@@ -16,6 +16,7 @@
 
 <nav class="tabs" data-tabs role="tablist">
   <button type="button" role="tab" data-tab="overview">Overview</button>
+  <button type="button" role="tab" data-tab="activity">Activity</button>
   <button type="button" role="tab" data-tab="env">Environment variables <span class="count">{{ env.len() }}</span></button>
   <button type="button" role="tab" data-tab="mcp">MCP servers <span class="count">{{ mcp.len() }}</span></button>
   <button type="button" role="tab" data-tab="skills">Skills <span class="count">{{ skills.len() }}</span></button>
@@ -48,6 +49,16 @@
       <dt>Skill sets</dt><dd>{{ skills.len() }}</dd>
     </dl>
   </div>
+</section>
+</div>
+
+<div data-tab-panel="activity" data-live="/agents/{{ agent.id }}/stream?ws={{ ws }}">
+<section class="card">
+  <div class="card-header"><div><h2>Activity</h2><p class="hint">Live, read-only stream of this agent's current run: text, thinking, tool calls, tool results and errors as the daemon reports them to Multica. The stream starts while this tab is open and closes when you leave it.</p></div></div>
+  <div class="live-head activity-head" data-live-head><span class="state state-unknown">connecting</span></div>
+  <div class="live-context" data-live-context hidden></div>
+  <div class="activity live-console" data-live-body role="log" aria-live="off"><p class="hint" data-live-empty>Connecting…</p></div>
+  <footer class="live-foot"><span class="hint" data-live-status>Read-only. Streams while this tab is open.</span><label class="hint"><input type="checkbox" data-live-follow checked> Follow</label></footer>
 </section>
 </div>
 

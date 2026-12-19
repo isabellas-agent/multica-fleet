@@ -242,6 +242,12 @@ async fn agents_on_own_machines() {
         "{body}"
     );
     assert!(body.contains(r#"id="agent-ag-1""#), "{body}");
+    // activity lives in a tab on the agent detail page, not in a dialog on the list
+    assert!(
+        body.contains(r#"href="/agents/ag-1?ws=ws-1#activity""#)
+            && !body.contains(r#"id="agent-activity-"#),
+        "{body}"
+    );
     // shared providers are offered for Pi/OMP agents; their API key never reaches the page
     assert!(
         body.contains(r#"value="shared:gateway""#) && body.contains("⚡ Internal gateway"),
@@ -354,7 +360,7 @@ async fn agents_on_own_machines() {
     let (st, _, _) = call(app(&k.uri(), &m.uri()), models("ws=ws-1")).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    // the activity dialog's content: escaped transcript of the latest run
+    // the non-streaming activity snapshot: escaped transcript of the latest run
     let get = Request::get("/agents/ag-1/activity?ws=ws-1")
         .header(header::COOKIE, cookie(&s))
         .body(Body::empty())
@@ -583,6 +589,13 @@ async fn agent_detail_shows_effective_configuration() {
             && body.contains("Skills"),
         "{body}"
     );
+    assert!(
+        body.contains(r#"data-tab="activity""#)
+            && body
+                .contains(r#"data-tab-panel="activity" data-live="/agents/ag-1/stream?ws=ws-1""#)
+            && body.contains("data-live-body"),
+        "{body}"
+    );
     // an agent on another machine's runtime is not visible here
     let (st, _, _) = call(app(&k.uri(), &m.uri()), get("/agents/ag-2?ws=ws-1")).await;
     assert_eq!(st, StatusCode::NOT_FOUND);
@@ -593,7 +606,7 @@ async fn agent_detail_shows_effective_configuration() {
 }
 
 /// The working agent's context window from its machine's fleet-agent: an inline meter in the
-/// list and a `context` event in the live dialog (HOME-56).
+/// list and a `context` event in the agent Activity tab (HOME-56).
 #[tokio::test]
 async fn agents_show_the_context_window_of_running_tasks() {
     use wiremock::matchers::{method, path};
@@ -629,9 +642,12 @@ async fn agents_show_the_context_window_of_running_tasks() {
     assert!(
         body.contains(r#"<progress class="meter meter-full" max="100" value="95">"#)
             && body.contains("190k / 200k · 95 %")
-            && body.contains("data-live-context"),
+            && body.contains(r#"href="/agents/ag-1?ws=ws-1#activity""#),
         "{body}"
     );
+    let (st, _, body) = call(a(), req("/agents/ag-1?ws=ws-1")).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(body.contains("data-live-context"), "{body}");
 
     // the live stream sends the meter as JSON (read until it arrives)
     let resp = a()

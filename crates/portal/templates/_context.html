@@ -1,5 +1,5 @@
 {# Context window usage of a running task (crate::context::ContextView, HOME-56). portal.js
-   builds the same markup for the live activity dialog. #}
+   builds the same markup for the live activity tab. #}
 {% macro meter(c) %}
 <div class="ctx">
   <div class="ctx-head"><span class="ctx-label">Context</span> <span class="ctx-value">{{ c.value }}{% if let Some(p) = c.percent %} · {{ p }} %{% endif %}</span></div>
