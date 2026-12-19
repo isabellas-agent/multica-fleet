@@ -18,6 +18,9 @@ use kube::{Resource, ResourceExt};
 use serde_json::json;
 use tracing::{info, warn};
 
+use api::machine::RELEASED_ANNOTATION;
+use k8s_openapi::jiff::Timestamp;
+
 use crate::account::{KEY_SECRET, KEY_SOURCE_FIELD, MANAGER, copies, desired};
 
 pub const FINALIZER: &str = "fleet.multica-community.github.io/account";
@@ -305,12 +308,27 @@ async fn apply(account: &Account, ctx: &Ctx) -> Result<Action, Error> {
         .patch(&objs.quota.name_any(), &ssa(), &Patch::Apply(&objs.quota))
         .await?;
     let pvc_api = Api::<PersistentVolumeClaim>::namespaced(client.clone(), &ns);
-    let existing = pvc_api.get_opt(api::HANDOFF_PVC).await?;
-    let wanted =
-        crate::machine_controller::keep_larger(objs.handoff_pvc.clone(), existing.as_ref());
-    pvc_api
-        .patch(&wanted.name_any(), &ssa(), &Patch::Apply(&wanted))
-        .await?;
+    if let Some(pvc) = &objs.handoff_pvc {
+        let existing = pvc_api.get_opt(&pvc.name_any()).await?;
+        let wanted = crate::machine_controller::keep_larger(pvc.clone(), existing.as_ref());
+        pvc_api
+            .patch(&wanted.name_any(), &ssa(), &Patch::Apply(&wanted))
+            .await?;
+        if existing.is_some_and(|p| p.annotations().contains_key(RELEASED_ANNOTATION)) {
+            // switched back to this mode: keep the volume
+            pvc_api
+                .patch(
+                    &wanted.name_any(),
+                    &PatchParams::default(),
+                    &Patch::Merge(
+                        json!({"metadata": {"annotations": {RELEASED_ANNOTATION: null}}}),
+                    ),
+                )
+                .await?;
+        }
+    }
+    let wanted_pvc = objs.handoff_pvc.as_ref().map(|p| p.name_any());
+    release_unused_handoff(account, ctx, &pvc_api, wanted_pvc.as_deref()).await?;
     let key_api = Api::<Secret>::namespaced(client.clone(), &ns);
     if let Some(secret) = &objs.key_secret {
         key_api
@@ -372,6 +390,80 @@ async fn apply(account: &Account, ctx: &Ctx) -> Result<Action, Error> {
     } else {
         60
     })))
+}
+
+/// What to do with a handoff PVC the account's mode no longer uses.
+#[derive(Debug, PartialEq, Eq)]
+enum Unused {
+    /// Mark it released now (the retention starts).
+    Release,
+    /// Released longer than the volume retention ago.
+    Delete,
+    Keep,
+}
+
+fn unused_handoff(released: Option<&str>, now: Timestamp, retention: Duration) -> Unused {
+    match released {
+        None => Unused::Release,
+        Some(_) if retention.is_zero() => Unused::Keep,
+        Some(t) => match t.parse::<Timestamp>() {
+            Ok(t) if now.as_second() - t.as_second() >= retention.as_secs() as i64 => {
+                Unused::Delete
+            }
+            Ok(_) => Unused::Keep,
+            Err(_) => Unused::Release,
+        },
+    }
+}
+
+/// After a handoff mode change the other mode's PVC is marked released and deleted after the
+/// volume retention (like kept machine volumes). Pods still mounting it keep it alive
+/// (`kubernetes.io/pvc-protection`) until they restart.
+async fn release_unused_handoff(
+    account: &Account,
+    ctx: &Ctx,
+    pvc_api: &Api<PersistentVolumeClaim>,
+    wanted: Option<&str>,
+) -> Result<(), Error> {
+    let retention =
+        crate::machine_controller::volume_retention(account, ctx.config.retention_volumes);
+    for name in [api::HANDOFF_PVC, api::HANDOFF_PVC_RWO] {
+        if Some(name) == wanted {
+            continue;
+        }
+        let Some(pvc) = pvc_api.get_opt(name).await? else {
+            continue;
+        };
+        let released = pvc
+            .annotations()
+            .get(RELEASED_ANNOTATION)
+            .map(String::as_str);
+        match unused_handoff(released, Timestamp::now(), retention) {
+            Unused::Release => {
+                let now = Timestamp::now().to_string();
+                pvc_api
+                    .patch(
+                        name,
+                        &PatchParams::default(),
+                        &Patch::Merge(
+                            json!({"metadata": {"annotations": {RELEASED_ANNOTATION: now}}}),
+                        ),
+                    )
+                    .await?;
+                info!(pvc = name, "handoff volume of the previous mode released");
+            }
+            Unused::Delete => match pvc_api.delete(name, &DeleteParams::default()).await {
+                Ok(_) => info!(
+                    pvc = name,
+                    "unused handoff volume deleted (retention expired)"
+                ),
+                Err(kube::Error::Api(e)) if e.code == 404 => {}
+                Err(e) => return Err(e.into()),
+            },
+            Unused::Keep => {}
+        }
+    }
+    Ok(())
 }
 
 /// The account's current status already equals `wanted` (fields the status writer sets).
@@ -454,6 +546,26 @@ mod tests {
         assert_eq!(
             cleanup_pending_duration(&Error::CleanupPending("x".into())),
             Some(Duration::from_secs(10))
+        );
+    }
+
+    #[test]
+    fn unused_handoff_volume_expires_after_retention() {
+        let now: Timestamp = "2026-12-19T12:00:00Z".parse().unwrap();
+        let day = Duration::from_secs(86_400);
+        assert_eq!(unused_handoff(None, now, day), Unused::Release);
+        assert_eq!(unused_handoff(Some("junk"), now, day), Unused::Release);
+        assert_eq!(
+            unused_handoff(Some("2026-12-19T00:00:00Z"), now, day),
+            Unused::Keep
+        );
+        assert_eq!(
+            unused_handoff(Some("2026-12-18T11:00:00Z"), now, day),
+            Unused::Delete
+        );
+        assert_eq!(
+            unused_handoff(Some("2026-01-01T00:00:00Z"), now, Duration::ZERO),
+            Unused::Keep
         );
     }
 

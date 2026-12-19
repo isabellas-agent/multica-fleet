@@ -94,8 +94,14 @@ pub struct Config {
     /// before the controller deletes their PVCs; `0` = keep them forever (and never sweep).
     pub retention_volumes: Duration,
     // Session handoff across agents and machines (HOME-44 follow-up)
+    /// Default handoff mode of accounts (`rwx`, `rwo`, `local`, `off`); `Account.spec.handoff.mode`
+    /// overrides it.
+    pub handoff_mode: crate::HandoffMode,
     /// StorageClass for the per-account ReadWriteMany handoff volume. Empty = cluster default.
     pub handoff_storage_class: Option<String>,
+    /// StorageClass for the ReadWriteOnce handoff volume of mode `rwo`. Empty =
+    /// `FLEET_STORAGE_CLASS` (the class of the machines' own volumes).
+    pub handoff_rwo_storage_class: Option<String>,
     /// Size of the per-account handoff PVC.
     pub handoff_size: String,
     /// How long shared handoff run records, bundles and transcripts are kept.
@@ -281,7 +287,16 @@ impl Config {
             retention_task_dirs_max: r.duration("FLEET_RETENTION_TASK_DIRS_MAX", "30d")?,
             retention_audit_log: r.duration("FLEET_RETENTION_AUDIT_LOG", "90d")?,
             retention_volumes: r.duration("FLEET_RETENTION_VOLUMES", "14d")?,
+            handoff_mode: {
+                let v = r.string("FLEET_HANDOFF_MODE", "rwx");
+                crate::HandoffMode::parse(&v).ok_or(ConfigError::Invalid {
+                    var: "FLEET_HANDOFF_MODE",
+                    value: v,
+                    expected: "rwx, rwo, local or off",
+                })?
+            },
             handoff_storage_class: r.opt("FLEET_HANDOFF_STORAGE_CLASS"),
+            handoff_rwo_storage_class: r.opt("FLEET_HANDOFF_RWO_STORAGE_CLASS"),
             handoff_size: r.quantity("FLEET_HANDOFF_SIZE", "10Gi")?,
             handoff_retention: r.duration("FLEET_RETENTION_HANDOFF", "14d")?,
             handoff_max_runs: r.u32("FLEET_HANDOFF_MAX_RUNS", 50)?,
@@ -295,6 +310,16 @@ impl Config {
 
     /// A user's retention value (`14d`, ...), falling back to `default` and clamped to
     /// `FLEET_RETENTION_TASK_DIRS_MAX`. Invalid user values fall back to the default.
+    /// Effective handoff mode of an account (admin override, else the installation default).
+    pub fn handoff_mode(&self, account: &crate::Account) -> crate::HandoffMode {
+        account
+            .spec
+            .handoff
+            .as_ref()
+            .and_then(|h| h.mode)
+            .unwrap_or(self.handoff_mode)
+    }
+
     pub fn clamp_retention(&self, user: Option<&str>, default: Duration) -> Duration {
         user.and_then(parse_duration)
             .unwrap_or(default)
@@ -587,6 +612,7 @@ mod tests {
         assert_eq!(c.retention_audit_log, Duration::from_secs(90 * 86_400));
         assert_eq!(c.retention_volumes, Duration::from_secs(14 * 86_400));
         assert_eq!(c.handoff_size, "10Gi");
+        assert_eq!(c.handoff_mode, crate::HandoffMode::Rwx);
         assert_eq!(c.handoff_retention, Duration::from_secs(14 * 86_400));
         assert_eq!(c.handoff_max_runs, 50);
         assert_eq!(c.handoff_direct_max_tokens, 150_000);
@@ -671,6 +697,11 @@ mod tests {
             })
         ));
         assert!(cfg(&[("FLEET_DEFAULT_MAX_CONCURRENT_TASKS", "-1")]).is_err());
+        assert_eq!(
+            cfg(&[("FLEET_HANDOFF_MODE", "rwo")]).unwrap().handoff_mode,
+            crate::HandoffMode::Rwo
+        );
+        assert!(cfg(&[("FLEET_HANDOFF_MODE", "RWO")]).is_err());
         let h = cfg(&[
             ("FLEET_HANDOFF_STORAGE_CLASS", " cephfs "),
             ("FLEET_HANDOFF_SIZE", "25Gi"),

@@ -93,11 +93,19 @@ storage:
   # RWX StorageClass for the per-account shared session-handoff volume (agents across machines).
   # Must support ReadWriteMany (e.g. cephfs, nfs-rwx); empty = cluster default.
   handoffStorageClassName: ""   # FLEET_HANDOFF_STORAGE_CLASS
+  # RWO StorageClass for the handoff volume in handoff.mode rwo; empty = storageClassName.
+  handoffRwoStorageClassName: ""  # FLEET_HANDOFF_RWO_STORAGE_CLASS
   sizes: {home: 5Gi, data: 100Gi, docker: 50Gi, handoff: 10Gi}
   reclaimPolicy: Retain         # FLEET_STORAGE_RECLAIM_POLICY
 
 # Session handoff between agents / machines (HOME-44 follow-up)
 handoff:
+  # How the machines of an account share handoff data (admins can override it per account):
+  #   rwx   one ReadWriteMany PVC mounted in all machines (needs an RWX StorageClass)
+  #   rwo   one ReadWriteOnce PVC; the controller pins all machines of the account to one node
+  #   local no shared volume; each machine keeps its own ledger (handoff only within a machine)
+  #   off   handoff disabled
+  mode: rwx                     # FLEET_HANDOFF_MODE
   retention: 14d                # FLEET_RETENTION_HANDOFF
   maxRuns: 50                   # FLEET_HANDOFF_MAX_RUNS
   directMaxTokens: 150000       # FLEET_HANDOFF_DIRECT_MAX_TOKENS (agent override in Agents page)

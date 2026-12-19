@@ -12,7 +12,7 @@ pub mod pi_shared_provider;
 pub mod profile;
 pub mod shared_skillset;
 
-pub use account::{Account, AccountSpec, AccountStatus};
+pub use account::{Account, AccountSpec, AccountStatus, HandoffMode, HandoffSettings};
 pub use common::*;
 pub use config::Config;
 pub use machine::{Machine, MachinePhase, MachineSpec, MachineStatus};
@@ -26,8 +26,12 @@ use kube::CustomResourceExt;
 /// Agent CLIs the machine image ships (`MachineProfile.spec.clis`).
 pub const KNOWN_CLIS: [&str; 5] = ["claude", "codex", "opencode", "pi", "omp"];
 
-/// Per-account shared session-handoff volume (one RWX PVC in `fleet-<account>`).
+/// Per-account shared session-handoff volume (one RWX PVC in `fleet-<account>`, mode `rwx`).
 pub const HANDOFF_PVC: &str = "handoff";
+/// Same for mode `rwo` (a ReadWriteOnce PVC; access modes are immutable, so it has its own name).
+pub const HANDOFF_PVC_RWO: &str = "handoff-rwo";
+/// Per-machine ledger directory in modes `local` and `off` (on the machine's `data` volume).
+pub const HANDOFF_LOCAL_DIR: &str = "/data/handoff";
 /// Mount point of that volume in every machine pod (invisible inside the task sandbox).
 pub const HANDOFF_MOUNT_PATH: &str = "/mnt/fleet-handoff";
 

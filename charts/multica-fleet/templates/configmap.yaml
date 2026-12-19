@@ -43,6 +43,8 @@ data:
     "FLEET_STORAGE_DATA_SIZE" $v.storage.sizes.data
     "FLEET_STORAGE_DOCKER_SIZE" $v.storage.sizes.docker
     "FLEET_HANDOFF_STORAGE_CLASS" $v.storage.handoffStorageClassName
+    "FLEET_HANDOFF_RWO_STORAGE_CLASS" $v.storage.handoffRwoStorageClassName
+    "FLEET_HANDOFF_MODE" $v.handoff.mode
     "FLEET_HANDOFF_SIZE" $v.storage.sizes.handoff
     "FLEET_RETENTION_HANDOFF" $v.handoff.retention
     "FLEET_HANDOFF_MAX_RUNS" $v.handoff.maxRuns

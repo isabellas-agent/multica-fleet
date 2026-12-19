@@ -5,12 +5,15 @@ use std::collections::BTreeMap;
 
 use api::config::{ReclaimPolicy, go_duration};
 use api::profile::{EgressPeer, EgressPort, EgressPreset};
-use api::{ACCOUNT_LABEL, Account, Config, MACHINE_LABEL, Machine, MachineProfileSpec};
+use api::{
+    ACCOUNT_LABEL, Account, Config, HandoffMode, MACHINE_LABEL, Machine, MachineProfileSpec,
+};
 use k8s_openapi::ByteString;
 use k8s_openapi::api::apps::v1::{StatefulSet, StatefulSetSpec};
 use k8s_openapi::api::core::v1::{
-    ConfigMapVolumeSource, Container, EmptyDirVolumeSource, EnvFromSource, EnvVar,
-    PersistentVolumeClaim, PersistentVolumeClaimSpec, PersistentVolumeClaimVolumeSource,
+    Affinity, ConfigMapVolumeSource, Container, EmptyDirVolumeSource, EnvFromSource, EnvVar,
+    NodeAffinity, NodeSelector, NodeSelectorRequirement, NodeSelectorTerm, PersistentVolumeClaim,
+    PersistentVolumeClaimSpec, PersistentVolumeClaimVolumeSource, PodAffinity, PodAffinityTerm,
     PodSecurityContext, PodSpec, PodTemplateSpec, ResourceRequirements, Secret, SecretEnvSource,
     SecretVolumeSource, SecurityContext, Service, ServicePort, ServiceSpec, Toleration, Volume,
     VolumeDevice, VolumeMount, VolumeResourceRequirements,
@@ -157,6 +160,54 @@ fn egress_rules(profile: &MachineProfileSpec) -> Vec<NetworkPolicyEgressRule> {
     }
 }
 
+/// Node label the handoff co-location uses.
+pub const HOSTNAME_LABEL: &str = "kubernetes.io/hostname";
+
+/// Handoff mode `rwo`: every machine of the account must run on the node that has the
+/// ReadWriteOnce volume attached. A required pod affinity to the account's other machines keeps
+/// them together; once the controller has pinned a node (`Account.status.handoffNode`), a
+/// required node affinity names it, so a start with no machine running cannot pick another node.
+pub fn handoff_affinity(account: &Account, cfg: &Config) -> Option<Affinity> {
+    if cfg.handoff_mode(account) != HandoffMode::Rwo {
+        return None;
+    }
+    let node = account
+        .status
+        .as_ref()
+        .and_then(|s| s.handoff_node.clone())
+        .filter(|n| !n.is_empty());
+    Some(Affinity {
+        pod_affinity: Some(PodAffinity {
+            required_during_scheduling_ignored_during_execution: Some(vec![PodAffinityTerm {
+                label_selector: Some(LabelSelector {
+                    match_labels: Some(BTreeMap::from([(
+                        ACCOUNT_LABEL.to_string(),
+                        account.name_any(),
+                    )])),
+                    ..Default::default()
+                }),
+                topology_key: HOSTNAME_LABEL.into(),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        }),
+        node_affinity: node.map(|n| NodeAffinity {
+            required_during_scheduling_ignored_during_execution: Some(NodeSelector {
+                node_selector_terms: vec![NodeSelectorTerm {
+                    match_expressions: Some(vec![NodeSelectorRequirement {
+                        key: HOSTNAME_LABEL.into(),
+                        operator: "In".into(),
+                        values: Some(vec![n]),
+                    }]),
+                    ..Default::default()
+                }],
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+}
+
 /// Builds the StatefulSet and headless Service of a machine.
 pub fn desired(
     machine: &Machine,
@@ -169,6 +220,7 @@ pub fn desired(
     let acc = account.name_any();
     let spec = &machine.spec;
     let eff = api::profile::effective(profile, cfg);
+    let handoff = cfg.handoff_mode(account);
 
     let labels = BTreeMap::from([
         (ACCOUNT_LABEL.to_string(), acc.clone()),
@@ -230,9 +282,18 @@ pub fn desired(
             "MULTICA_GC_IDLE_CHAT_CHECKOUT_TTL",
             gc(&retention.idle_chat, cfg.retention_task_dirs_idle_chat),
         ),
-        // Session handoff across agents and machines: shared per-account RWX volume (HOME-44).
+        // Session handoff across agents and machines: shared per-account volume (HOME-44), or a
+        // per-machine ledger on `data` in modes `local` / `off` (HOME-60).
         env("FLEET_MACHINE_NAME", &name),
-        env("AGENT_SANDBOX_HANDOFF_DIR", api::HANDOFF_MOUNT_PATH),
+        env("FLEET_HANDOFF_MODE", handoff.as_str()),
+        env(
+            "AGENT_SANDBOX_HANDOFF_DIR",
+            if handoff.pvc().is_some() {
+                api::HANDOFF_MOUNT_PATH
+            } else {
+                api::HANDOFF_LOCAL_DIR
+            },
+        ),
         env(
             "FLEET_HANDOFF_DIRECT_MAX_TOKENS",
             cfg.handoff_direct_max_tokens.to_string(),
@@ -243,6 +304,9 @@ pub fn desired(
             cfg.handoff_retention.as_secs().to_string(),
         ),
     ];
+    if handoff == HandoffMode::Off {
+        envs.push(env("AGENT_SANDBOX_HANDOFF", "off"));
+    }
     if let Some(app) = &cfg.multica_app_url {
         envs.push(env("MULTICA_APP_URL", app));
     }
@@ -291,7 +355,6 @@ pub fn desired(
     let mut mounts = vec![
         mount("home", "/home/agent"),
         mount("data", "/data"),
-        mount("handoff", api::HANDOFF_MOUNT_PATH),
         mount("shm", "/dev/shm"),
         mount("tmp", "/tmp"),
         VolumeMount {
@@ -431,15 +494,18 @@ pub fn desired(
             ..Default::default()
         });
     }
-    // Account-wide ReadWriteMany handoff store (created by the Account reconcile).
-    volumes.push(Volume {
-        name: "handoff".into(),
-        persistent_volume_claim: Some(PersistentVolumeClaimVolumeSource {
-            claim_name: api::HANDOFF_PVC.into(),
-            read_only: None,
-        }),
-        ..Default::default()
-    });
+    // Account-wide handoff store (created by the Account reconcile) in modes `rwx` / `rwo`.
+    if let Some(claim) = handoff.pvc() {
+        volumes.push(Volume {
+            name: "handoff".into(),
+            persistent_volume_claim: Some(PersistentVolumeClaimVolumeSource {
+                claim_name: claim.into(),
+                read_only: None,
+            }),
+            ..Default::default()
+        });
+        mounts.push(mount("handoff", api::HANDOFF_MOUNT_PATH));
+    }
 
     let container = Container {
         name: "machine".into(),
@@ -489,6 +555,7 @@ pub fn desired(
                 })
                 .collect()
         }),
+        affinity: handoff_affinity(account, cfg),
         containers: vec![container],
         volumes: Some(volumes),
         ..Default::default()
@@ -648,6 +715,97 @@ spec:
 
     fn mounts(o: &MachineObjects) -> &[k8s_openapi::api::core::v1::VolumeMount] {
         container(o).volume_mounts.as_deref().unwrap_or_default()
+    }
+
+    fn handoff_claim(o: &MachineObjects) -> Option<&str> {
+        o.statefulset
+            .spec
+            .as_ref()?
+            .template
+            .spec
+            .as_ref()?
+            .volumes
+            .as_ref()?
+            .iter()
+            .find(|v| v.name == "handoff")?
+            .persistent_volume_claim
+            .as_ref()
+            .map(|p| p.claim_name.as_str())
+    }
+
+    #[test]
+    fn rwo_handoff_keeps_machines_on_one_node() {
+        let p = profile("image: img:1");
+        let mut a = account("{}");
+        let aff = |a: &Account| {
+            desired(&machine(""), &p, a, &cfg())
+                .statefulset
+                .spec
+                .unwrap()
+                .template
+                .spec
+                .unwrap()
+                .affinity
+        };
+        assert!(aff(&a).is_none());
+        a.spec.handoff = Some(api::HandoffSettings {
+            mode: Some(HandoffMode::Rwo),
+        });
+        let got = aff(&a).unwrap();
+        let term = &got
+            .pod_affinity
+            .unwrap()
+            .required_during_scheduling_ignored_during_execution
+            .unwrap()[0];
+        assert_eq!(term.topology_key, HOSTNAME_LABEL);
+        let sel = term.label_selector.as_ref().unwrap();
+        assert_eq!(sel.match_labels.as_ref().unwrap()[ACCOUNT_LABEL], "alice");
+        assert!(got.node_affinity.is_none());
+        a.status = Some(api::AccountStatus {
+            handoff_node: Some("n1".into()),
+            ..Default::default()
+        });
+        let node = aff(&a).unwrap().node_affinity.unwrap();
+        let terms = node
+            .required_during_scheduling_ignored_during_execution
+            .unwrap()
+            .node_selector_terms;
+        let req = &terms[0].match_expressions.as_ref().unwrap()[0];
+        assert_eq!(req.key, HOSTNAME_LABEL);
+        assert_eq!(req.values.as_deref(), Some(&["n1".to_string()][..]));
+    }
+
+    #[test]
+    fn handoff_mode_selects_volume_and_env() {
+        let p = profile("image: img:1");
+        let mut a = account("{}");
+        for (mode, claim, dir, off) in [
+            (
+                HandoffMode::Rwx,
+                Some(api::HANDOFF_PVC),
+                api::HANDOFF_MOUNT_PATH,
+                None,
+            ),
+            (
+                HandoffMode::Rwo,
+                Some(api::HANDOFF_PVC_RWO),
+                api::HANDOFF_MOUNT_PATH,
+                None,
+            ),
+            (HandoffMode::Local, None, api::HANDOFF_LOCAL_DIR, None),
+            (HandoffMode::Off, None, api::HANDOFF_LOCAL_DIR, Some("off")),
+        ] {
+            a.spec.handoff = Some(api::HandoffSettings { mode: Some(mode) });
+            let o = desired(&machine(""), &p, &a, &cfg());
+            assert_eq!(handoff_claim(&o), claim, "{mode:?}");
+            assert_eq!(
+                mounts(&o).iter().any(|m| m.name == "handoff"),
+                claim.is_some()
+            );
+            assert_eq!(env_of(&o, "AGENT_SANDBOX_HANDOFF_DIR"), Some(dir));
+            assert_eq!(env_of(&o, "AGENT_SANDBOX_HANDOFF"), off);
+            assert_eq!(env_of(&o, "FLEET_HANDOFF_MODE"), Some(mode.as_str()));
+        }
     }
 
     fn env_of<'a>(o: &'a MachineObjects, name: &str) -> Option<&'a str> {

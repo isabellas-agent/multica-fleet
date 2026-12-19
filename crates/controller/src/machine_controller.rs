@@ -769,7 +769,7 @@ async fn release_volumes(ctx: &Ctx, ns: &str, machine: &str) -> Result<(), Error
 
 /// Deletes kept volumes of deleted machines whose retention has expired (R4). Runs with every
 /// Account reconcile (at least every 10 min).
-fn volume_retention(account: &Account, default: Duration) -> Duration {
+pub(crate) fn volume_retention(account: &Account, default: Duration) -> Duration {
     account
         .spec
         .retention

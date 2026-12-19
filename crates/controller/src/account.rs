@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use api::{ACCOUNT_LABEL, Account, Config, SYSTEM_NAMESPACE, account_namespace};
+use api::{ACCOUNT_LABEL, Account, Config, HandoffMode, SYSTEM_NAMESPACE, account_namespace};
 use k8s_openapi::ByteString;
 use k8s_openapi::api::core::v1::{
     Namespace, PersistentVolumeClaim, PersistentVolumeClaimSpec, ResourceQuota, ResourceQuotaSpec,
@@ -35,29 +35,41 @@ pub struct AccountObjects {
     pub quota: ResourceQuota,
     /// `None` while the source Secret is missing.
     pub key_secret: Option<Secret>,
-    /// Shared ReadWriteMany session-handoff volume for all machines of this account.
-    pub handoff_pvc: PersistentVolumeClaim,
+    /// Shared session-handoff volume for all machines of this account: ReadWriteMany `handoff`
+    /// (mode `rwx`), ReadWriteOnce `handoff-rwo` (mode `rwo`), none in modes `local` / `off`.
+    pub handoff_pvc: Option<PersistentVolumeClaim>,
 }
 
-/// One ReadWriteMany PVC in `fleet-<account>` holding the issue run ledger, portable session
-/// bundles, repo snapshots and transcripts shared by all machines of that account.
-pub fn handoff_pvc(account: &Account, cfg: &Config) -> PersistentVolumeClaim {
+/// One PVC in `fleet-<account>` holding the issue run ledger, portable session bundles, repo
+/// snapshots and transcripts shared by all machines of that account (see [`HandoffMode`]).
+pub fn handoff_pvc(account: &Account, cfg: &Config) -> Option<PersistentVolumeClaim> {
+    let mode = cfg.handoff_mode(account);
+    let name = mode.pvc()?;
+    let (access, class) = match mode {
+        HandoffMode::Rwo => (
+            "ReadWriteOnce",
+            cfg.handoff_rwo_storage_class
+                .clone()
+                .or_else(|| cfg.storage_class.clone()),
+        ),
+        _ => ("ReadWriteMany", cfg.handoff_storage_class.clone()),
+    };
     let acc = account.metadata.name.clone().unwrap_or_default();
     let mut labels = labels(&acc);
     labels.extend(cfg.handoff_pvc_labels.clone());
     let annotations =
         (!cfg.handoff_pvc_annotations.is_empty()).then(|| cfg.handoff_pvc_annotations.clone());
-    PersistentVolumeClaim {
+    Some(PersistentVolumeClaim {
         metadata: ObjectMeta {
-            name: Some(api::HANDOFF_PVC.into()),
+            name: Some(name.into()),
             namespace: Some(account_namespace(&acc)),
             labels: Some(labels),
             annotations,
             ..Default::default()
         },
         spec: Some(PersistentVolumeClaimSpec {
-            access_modes: Some(vec!["ReadWriteMany".into()]),
-            storage_class_name: cfg.handoff_storage_class.clone(),
+            access_modes: Some(vec![access.into()]),
+            storage_class_name: class,
             resources: Some(VolumeResourceRequirements {
                 requests: Some(BTreeMap::from([(
                     "storage".into(),
@@ -68,7 +80,7 @@ pub fn handoff_pvc(account: &Account, cfg: &Config) -> PersistentVolumeClaim {
             ..Default::default()
         }),
         ..Default::default()
-    }
+    })
 }
 
 fn labels(account: &str) -> BTreeMap<String, String> {
@@ -516,7 +528,7 @@ spec:
         ])
         .unwrap();
         let o = desired(&account(None), None, &c);
-        let pvc = &o.handoff_pvc;
+        let pvc = o.handoff_pvc.as_ref().unwrap();
         assert_eq!(pvc.metadata.name.as_deref(), Some(api::HANDOFF_PVC));
         assert_eq!(pvc.metadata.namespace.as_deref(), Some("fleet-alice"));
         assert_eq!(pvc.metadata.labels.as_ref().unwrap()["backup"], "daily");
@@ -530,6 +542,35 @@ spec:
             spec.resources.as_ref().unwrap().requests.as_ref().unwrap()["storage"].0,
             "25Gi"
         );
+    }
+
+    #[test]
+    fn handoff_pvc_follows_the_mode() {
+        let c = Config::from_vars([
+            ("FLEET_MULTICA_SERVER_URL", "http://m"),
+            ("FLEET_HANDOFF_MODE", "rwo"),
+            ("FLEET_STORAGE_CLASS", "rbd"),
+        ])
+        .unwrap();
+        let pvc = desired(&account(None), None, &c).handoff_pvc.unwrap();
+        assert_eq!(pvc.metadata.name.as_deref(), Some(api::HANDOFF_PVC_RWO));
+        let spec = pvc.spec.unwrap();
+        assert_eq!(
+            spec.access_modes.as_deref(),
+            Some(&["ReadWriteOnce".to_string()][..])
+        );
+        assert_eq!(spec.storage_class_name.as_deref(), Some("rbd"));
+        // the admin override wins over the installation default
+        let mut a = account(None);
+        for (mode, pvc) in [
+            (HandoffMode::Rwx, Some(api::HANDOFF_PVC)),
+            (HandoffMode::Local, None),
+            (HandoffMode::Off, None),
+        ] {
+            a.spec.handoff = Some(api::HandoffSettings { mode: Some(mode) });
+            let got = desired(&a, None, &c).handoff_pvc;
+            assert_eq!(got.and_then(|p| p.metadata.name).as_deref(), pvc);
+        }
     }
 
     #[test]

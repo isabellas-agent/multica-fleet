@@ -78,8 +78,9 @@ still being deleted, then removes the namespace and the account-owned Secrets in
 
 Per machine: `home` → `/home/agent`, `data` → `/data`, and a block device `docker` for rootful
 Docker. The PVCs are controller-owned (not `volumeClaimTemplates`) so their size can grow later;
-the pod references them by name. Per account, the controller also creates the shared ReadWriteMany
-`handoff` PVC (mounted at `/mnt/fleet-handoff` in all machines of `fleet-<account>`) for session
+the pod references them by name. Per account, the controller also creates the shared `handoff`
+PVC (ReadWriteMany `handoff`, or ReadWriteOnce `handoff-rwo` with all machines on one node, or none
+— see the handoff modes below; mounted at `/mnt/fleet-handoff` in all machines of `fleet-<account>`) for session
 handoff bundles, transcripts, repo snapshots and the run ledger; it is created only by the account
 reconcile and removed with the namespace.
 
@@ -134,10 +135,25 @@ the new run would start cold: other workdir, own per-agent home. `agent-sandbox`
 `fleet-agent handoff` as the runner before bubblewrap and once more after the CLI exits
 (`--mode=push`) for every task with an issue (`workdir/.multica/daemon_task_context.json`).
 
-- **Shared store**: every account gets one controller-created `ReadWriteMany` PVC named `handoff`
-  in `fleet-<account>` (chart: `storage.handoffStorageClassName`, `storage.sizes.handoff`,
-  `handoff.*`; config `FLEET_HANDOFF_*`), mounted at `/mnt/fleet-handoff` in all its machines. It is
-  not under `/data` and is not bind-mounted into the bubblewrap sandbox. Deleting the account
+- **Shared store**: every account gets one controller-created PVC in `fleet-<account>` (chart:
+  `storage.handoffStorageClassName`, `storage.sizes.handoff`, `handoff.*`; config
+  `FLEET_HANDOFF_*`), mounted at `/mnt/fleet-handoff` in all its machines. It is not under `/data`
+  and is not bind-mounted into the bubblewrap sandbox. Its shape follows the **handoff mode**
+  (`handoff.mode` / `FLEET_HANDOFF_MODE`, per account `Account.spec.handoff.mode`, admin only):
+  - `rwx` (default): `ReadWriteMany` PVC `handoff`; machines run on any node.
+  - `rwo`: `ReadWriteOnce` PVC `handoff-rwo` (`storage.handoffRwoStorageClassName`, empty =
+    `storage.storageClassName`) for clusters without RWX storage. All machines of the account
+    must share one node: their pods get a required pod affinity to the account's other machines
+    (`kubernetes.io/hostname`) and, once pinned, a required node affinity to
+    `Account.status.handoffNode`.
+  - `local`: no shared PVC; each machine keeps its ledger in `/data/handoff`
+    (`AGENT_SANDBOX_HANDOFF_DIR`), so handoff works only between agents of the same machine.
+  - `off`: no shared PVC and `AGENT_SANDBOX_HANDOFF=off` on the machines.
+  Machines see the mode as `FLEET_HANDOFF_MODE`. Changing it changes the pod template (restart
+  needed, shown as `podTemplate` drift). Access modes are immutable, so each mode has its own PVC
+  name; the PVC of the previous mode is annotated `…/released-at` and deleted after the volume
+  retention (`retention.volumes`); switching back before that clears the marker and reuses it.
+  Handoff records are not copied between modes. Deleting the account
   deletes its namespace and PVC. No encryption layer is applied; the namespace boundary and
   OmniSession's redacted bundles are the isolation.
 - **Per-run ledger**: `<handoff>/ledger/<workspace>/<issue>/<task>.json`, one immutable record per

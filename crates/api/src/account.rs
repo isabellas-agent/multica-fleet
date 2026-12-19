@@ -35,6 +35,57 @@ pub struct AccountSpec {
     /// Set by the user, clamped to the admin limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention: Option<Retention>,
+    /// Admin only. Empty: `FLEET_HANDOFF_MODE`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<HandoffSettings>,
+}
+
+/// How the account's machines share session-handoff data (`FLEET_HANDOFF_MODE`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum HandoffMode {
+    /// One ReadWriteMany `handoff` PVC mounted in all machines (any node).
+    #[default]
+    Rwx,
+    /// One ReadWriteOnce `handoff-rwo` PVC; all machines of the account run on one node.
+    Rwo,
+    /// No shared volume: each machine keeps its own ledger on `/data/handoff`.
+    Local,
+    /// Handoff disabled (`AGENT_SANDBOX_HANDOFF=off`).
+    Off,
+}
+
+impl HandoffMode {
+    pub const ALL: [HandoffMode; 4] = [Self::Rwx, Self::Rwo, Self::Local, Self::Off];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Rwx => "rwx",
+            Self::Rwo => "rwo",
+            Self::Local => "local",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.as_str() == s)
+    }
+
+    /// Name of the shared PVC this mode uses, if any.
+    pub fn pvc(self) -> Option<&'static str> {
+        match self {
+            Self::Rwx => Some(crate::HANDOFF_PVC),
+            Self::Rwo => Some(crate::HANDOFF_PVC_RWO),
+            Self::Local | Self::Off => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HandoffSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<HandoffMode>,
 }
 
 /// Login identity: `(issuer, subject)` is the key; email is for display and the email check.
@@ -108,4 +159,8 @@ pub struct AccountStatus {
     pub conditions: Vec<Condition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_generation: Option<i64>,
+    /// Handoff mode `rwo`: the node all machines of the account are pinned to (written by the
+    /// controller; empty until the first machine is scheduled).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_node: Option<String>,
 }

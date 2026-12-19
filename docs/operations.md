@@ -6,7 +6,8 @@
   (default `kata-qemu`), a storage class for `home`/`data`, one that supports `volumeMode: Block`
   for the Docker volume, an RWX (`ReadWriteMany`) storage class for the shared per-account
   `handoff` volume (`storage.handoffStorageClassName`, e.g. CephFS/NFS; falls back to the cluster
-  default when empty), and a CNI that enforces NetworkPolicy (e.g. Cilium).
+  default when empty) — or, without RWX storage, `handoff.mode: rwo` (all machines of an account on
+  one node), `local` or `off` —, and a CNI that enforces NetworkPolicy (e.g. Cilium).
 - A Multica server ≥ v0.15.0 reachable from the portal and the controller.
 - An OIDC provider (Kanidm, Entra ID, …) for the portal.
 - The chart is installed into namespace `fleet-system`; it refuses any other namespace.
@@ -28,6 +29,7 @@ operation:
 | `machine.maxMachinesPerUser` | `pods` quota per account and the portal's machine limit |
 | `machine.maximums.*` | per-machine CPU/memory/data maximum a user may pick |
 | `storage.reclaimPolicy` | `Retain` (default) keeps volumes of deleted machines, `Delete` removes them with the machine |
+| `handoff.mode` | `FLEET_HANDOFF_MODE` (`rwx` default, `rwo`, `local`, `off`), overridable per account by an admin (`Account.spec.handoff.mode`): `rwx` = ReadWriteMany PVC `handoff`; `rwo` = ReadWriteOnce PVC `handoff-rwo` (`storage.handoffRwoStorageClassName` / `FLEET_HANDOFF_RWO_STORAGE_CLASS`, empty = `storage.storageClassName`), all machines of the account on one node — that node must fit them all (`maxMachines` × machine size); `local` = per-machine ledger in `/data/handoff`, handoff only within one machine; `off` = no handoff. A mode change restarts the machines; the previous mode's PVC is deleted after `retention.volumes` |
 | `storage.handoffStorageClassName`, `storage.sizes.handoff`, `handoff.retention`, `handoff.maxRuns`, `handoff.directMaxTokens`, `handoff.pvcLabels`, `handoff.pvcAnnotations` | per-account ReadWriteMany `handoff` PVC (mounted at `/mnt/fleet-handoff` in every machine), retention/pruning of handoff records and bundles, installation default for the Agents page direct-handoff threshold (`FLEET_HANDOFF_DIRECT_MAX_TOKENS`), optional PVC labels/annotations for backups; the storage class must support `ReadWriteMany` |
 | `retention.volumes` | how long kept volumes survive a deleted machine (`0` = forever); overwritable per account (`Account.spec.retention.volumes`) |
 | `retention.taskDirs*` | daemon GC of task directories (`MULTICA_GC_*`), clamped by `taskDirsMax` |
