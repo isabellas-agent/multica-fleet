@@ -482,7 +482,22 @@ impl Reader<'_> {
                 });
             }
         }
+        let restore_in_place_objects = self
+            .0
+            .get("FLEET_BACKUP_RESTORE_IN_PLACE_OBJECTS")
+            .filter(|t| !t.trim().is_empty())
+            .cloned();
+        if let Some(t) = &restore_in_place_objects
+            && let Err(e) = render(t, &BackupVars::sample())
+        {
+            return Err(ConfigError::Invalid {
+                var: "FLEET_BACKUP_RESTORE_IN_PLACE_OBJECTS",
+                value: e,
+                expected: "YAML documents with apiVersion, kind and metadata.name",
+            });
+        }
         Ok(crate::backup::BackupConfig {
+            restore_in_place_objects,
             restore_objects,
             restore_data_source_ref,
             volumes,
@@ -792,6 +807,7 @@ mod tests {
         assert!(c.backup.restore_enabled());
         for (var, bad) in [
             ("FLEET_BACKUP_RESTORE_OBJECTS", "kind: X"),
+            ("FLEET_BACKUP_RESTORE_IN_PLACE_OBJECTS", "kind: X"),
             ("FLEET_BACKUP_EGRESS", "[{\"name\": 1}]"),
             ("FLEET_BACKUP_EGRESS", r#"[{"name":"a"},{"name":"a"}]"#),
         ] {

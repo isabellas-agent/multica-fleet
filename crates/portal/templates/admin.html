@@ -67,10 +67,16 @@
     <tbody>
     {% for m in machines %}
     <tr><td><code>{{ m.account }}</code></td><td><span class="cell-title">{{ m.row.display_name }}</span><small class="cell-sub"><code>{{ m.row.name }}</code></small></td>
-      <td><span class="phase phase-{{ m.row.phase }}">{{ m.row.phase }}</span>{% if m.blocked %} <span class="badge bad">account blocked</span>{% endif %}{% if let Some(p) = m.row.problem %}<small class="cell-sub error">{{ p }}</small>{% endif %}</td>
+      <td><span class="phase phase-{{ m.row.phase }}">{{ m.row.phase }}</span>{% if m.blocked %} <span class="badge bad">account blocked</span>{% endif %}{% if let Some(p) = m.row.problem %}<small class="cell-sub error">{{ p }}</small>{% endif %}{% if !m.restore.is_empty() %}<small class="cell-sub">Restore {{ m.restore }}</small>{% endif %}</td>
       <td>{{ m.row.node }}</td><td>{{ m.row.tasks }}</td><td>{{ m.row.resources }}</td>
       <td><div class="actions end">
         {% if !m.blocked %}<form method="post" action="/admin/machines/{{ m.namespace }}/{{ m.row.name }}/{% if m.row.paused %}resume{% else %}pause{% endif %}"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary" type="submit">{% if m.row.paused %}Resume{% else %}Pause{% endif %}</button></form>{% endif %}
+        {% if restore_in_place %}{% if m.restoring %}<form method="post" action="/admin/machines/{{ m.namespace }}/{{ m.row.name }}/restore-cancel"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary" type="submit">Cancel restore</button></form>{% else %}<details class="inline-menu"><summary class="button secondary">Restore home…</summary>
+          <form method="post" action="/admin/machines/{{ m.namespace }}/{{ m.row.name }}/restore" class="stack"><input type="hidden" name="csrf" value="{{ user.csrf }}">
+            <p class="hint">Stops the machine, overwrites its backed-up volumes with the backup and starts it again.</p>
+            <label>As of (UTC, empty = latest backup) <input type="datetime-local" name="as_of"></label>
+            <label>From <small>self or another machine of the account</small> <input name="from" value="self" maxlength="30"></label>
+            <button class="danger" type="submit">Restore now</button></form></details>{% endif %}{% endif %}
         <form method="post" action="/admin/machines/{{ m.namespace }}/{{ m.row.name }}/delete"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary danger" type="submit">Delete</button></form>
       </div></td></tr>
     {% else %}<tr><td colspan="7" class="empty">No machines.</td></tr>{% endfor %}

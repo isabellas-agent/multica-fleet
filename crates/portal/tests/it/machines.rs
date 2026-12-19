@@ -776,6 +776,68 @@ async fn profiles_page_is_read_only() {
 }
 
 #[tokio::test]
+async fn admin_restore_in_place() {
+    let cfg = [
+        ("FLEET_BACKUP_VOLUMES", "home"),
+        (
+            "FLEET_BACKUP_RESTORE_IN_PLACE_OBJECTS",
+            "apiVersion: volsync.backube/v1alpha1\nkind: ReplicationDestination\nmetadata: {name: \"{PVC}-restore-now\"}",
+        ),
+    ];
+    let mut web = common::machine("web", "Online", false, &[]);
+    web["metadata"]["namespace"] = json!("fleet-alice-1");
+    let k = kube(vec![web]).await;
+    let admin = Session::new(
+        "kanidm",
+        "sub-9",
+        "root@x",
+        "Root",
+        true,
+        Duration::from_secs(600),
+    );
+    let (_, _, body) = call(app_cfg(&k.uri(), None, &cfg), get("/admin", &admin)).await;
+    assert!(
+        body.contains(r#"action="/admin/machines/fleet-alice-1/web/restore""#),
+        "{body}"
+    );
+    let (_, _, body) = call(app(&k.uri()), get("/admin", &admin)).await;
+    assert!(!body.contains("/web/restore"));
+    // without in-place restore configured the action does not exist
+    let (st, _, _) = call(
+        app(&k.uri()),
+        post("/admin/machines/fleet-alice-1/web/restore", &admin, ""),
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, _, _) = call(
+        app_cfg(&k.uri(), None, &cfg),
+        post(
+            "/admin/machines/fleet-alice-1/web/restore",
+            &admin,
+            "as_of=2026-12-18T06:00&from=self",
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    let (st, _, _) = call(
+        app_cfg(&k.uri(), None, &cfg),
+        post(
+            "/admin/machines/fleet-alice-1/web/restore-cancel",
+            &admin,
+            "",
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    let applied = common::applied(&k).await;
+    let req = &applied[0].1["spec"]["restoreRequest"];
+    assert!(req["id"].as_str().unwrap().starts_with("r-"), "{req}");
+    assert_eq!(req["asOf"], "2026-12-18T06:00:00Z");
+    assert!(req.get("from").is_none());
+    assert_eq!(applied[1].1, json!({"spec": {"restoreRequest": null}}));
+}
+
+#[tokio::test]
 async fn admin_page() {
     let mut web = common::machine("web", "Online", false, &[]);
     web["metadata"]["namespace"] = json!("fleet-alice-1");

@@ -199,6 +199,20 @@ backup:
     objects: ""
     # FLEET_BACKUP_RESTORE_DATA_SOURCE_REF: {apiGroup, kind, name}; {} = the first restore object
     dataSourceRef: {}
+    # FLEET_BACKUP_RESTORE_IN_PLACE_OBJECTS: in-place restore of existing volumes (admin "Restore
+    # home…", Machine.spec.restoreRequest). Applied per selected volume while the machine is
+    # stopped (owner: the Machine); done when every object's status.lastManualSync == {REQUEST};
+    # then deleted and the machine started again. Extra placeholders: REQUEST, RESTORE_AS_OF
+    # (fields rendering to "" are dropped). E.g.
+    #   inPlaceObjects: |
+    #     apiVersion: volsync.backube/v1alpha1
+    #     kind: ReplicationDestination
+    #     metadata: {name: "{PVC}-restore-now"}
+    #     spec:
+    #       trigger: {manual: "{REQUEST}"}
+    #       restic: {repository: "{RESTIC_SECRET}", copyMethod: Direct, destinationPVC: "{PVC}",
+    #                restoreAsOf: "{RESTORE_AS_OF}", enableFileDeletion: true, cleanupCachePVC: true}
+    inPlaceObjects: ""
   # Extra ClusterRole rules so the controller may apply `objects`, e.g.
   #   - {apiGroups: [volsync.backube], resources: [replicationsources], verbs: [get, list, watch, create, patch, update, delete]}
   rbacRules: []

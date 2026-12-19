@@ -21,7 +21,7 @@ the browser never talks to Kubernetes, and no page needs inline JavaScript or st
 | Subscriptions | `/subscriptions` | user | CLI logins: one subscription = one CLI (harness) + one credential (a token, an API key or the CLI's login file, see below); "Open login terminal" runs a CLI's login command on a running machine |
 | Account | `/account` | user | without a linked Multica user: only the onboarding dialog (no navigation; says where in Multica to create a key; "Connect with SSO" when the provider has `multicaLogin`, see below); linked: account facts and "Replace Multica key" (and "Renew key via SSO") |
 | Audit log | `/audit` | admin | the whole audit log with filters (action, who) |
-| Admin | `/admin` | admin | all accounts (limits, shell, block/unblock; Block always force-stops), all machines (pause/delete; resume refused while the account is blocked), machine profiles, machine images with per-image and all-image prefetch (see `operations.md`); each table is a tab (Accounts, Machines, Machine profiles, Machine images, MCP servers, Capacity), MCP servers (read-only, with an example), capacity per node |
+| Admin | `/admin` | admin | all accounts (limits, shell, block/unblock; Block always force-stops), all machines (pause/delete; resume refused while the account is blocked; with `backup.restore.inPlaceObjects` also *Restore home…* / *Cancel restore*, see `operations.md` → Restore in place), machine profiles, machine images with per-image and all-image prefetch (see `operations.md`); each table is a tab (Accounts, Machines, Machine profiles, Machine images, MCP servers, Capacity), MCP servers (read-only, with an example), capacity per node |
 
 ## Identity and permissions
 

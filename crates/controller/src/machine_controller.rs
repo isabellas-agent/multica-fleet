@@ -510,6 +510,8 @@ async fn apply_volumes(
                 source_machine: machine,
                 restic_secret: &secret_name,
                 storage_class: &class,
+                request: "",
+                restore_as_of: "",
             };
             match crate::backup::prepare_restore(ctx, machine_obj, vars, backup_source.as_ref())
                 .await
@@ -553,6 +555,8 @@ async fn apply_volumes(
                 source_machine: machine,
                 restic_secret: &secret_name,
                 storage_class: &class,
+                request: "",
+                restore_as_of: "",
             };
             if let Some(src) = backup_source.as_ref()
                 && let Some(repo) = ctx.config.backup.repository_for(&vars)
@@ -750,7 +754,28 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
     }
 
     let token = agent_token(ctx, &machine, &ns).await?;
-    let objs = desired(&machine, &profile, &account, cfg);
+    // An in-place restore (`spec.restoreRequest`) keeps the machine stopped until it completed.
+    let in_place = cfg
+        .backup
+        .in_place_enabled()
+        .then(|| {
+            api::machine::restore_pending(
+                machine.spec.restore_request.as_ref(),
+                prev.restore.as_ref(),
+            )
+        })
+        .flatten()
+        .cloned();
+    let stopped_for_restore;
+    let machine_for_pod: &Machine = if in_place.is_some() {
+        let mut m = (*machine).clone();
+        m.spec.paused = true;
+        stopped_for_restore = m;
+        &stopped_for_restore
+    } else {
+        &machine
+    };
+    let objs = desired(machine_for_pod, &profile, &account, cfg);
     let sts_api = Api::<StatefulSet>::namespaced(ctx.client.clone(), &ns);
     let current = sts_api.get_opt(&name).await?;
     let pod = Api::<Pod>::namespaced(ctx.client.clone(), &ns)
@@ -778,7 +803,7 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
     let force_stop = account.spec.blocked && account.spec.force_stop;
     let wanted = Wanted {
         hash: objs.hash.clone(),
-        paused: machine.spec.paused || account.spec.blocked,
+        paused: machine_for_pod.spec.paused || account.spec.blocked,
         force_stop,
         update_wait: cfg.machine_update_wait,
         start_timeout: cfg.machine_start_timeout,
@@ -835,6 +860,32 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
             Err(e) => return Err(e.into()),
         }
     }
+
+    let volumes = crate::backup::selected_volumes(ctx, &name, &objs.pvcs);
+    let restore = match &in_place {
+        Some(req) => Some(
+            crate::backup::restore_in_place(
+                ctx,
+                &machine,
+                account_name,
+                req,
+                pod.is_none(),
+                &volumes,
+                prev.restore.as_ref(),
+            )
+            .await,
+        ),
+        None => match prev.restore.clone() {
+            // the request was removed while it ran: cancelled
+            Some(mut r) if r.running() => {
+                crate::backup::delete_in_place(ctx, &machine, account_name, &volumes).await;
+                r.phase = api::machine::RESTORE_CANCELLED.into();
+                r.finished_at = Some(Timestamp::now().to_string());
+                Some(r)
+            }
+            other => other,
+        },
+    };
 
     let waiting_pending = plan.pending && !applied;
     let pod_terminating = pod
@@ -916,9 +967,21 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
         } else {
             None
         },
-        conditions: vec![ready, storage],
+        conditions: {
+            let mut c = vec![ready, storage];
+            if let Some(r) = restore.as_ref().filter(|r| r.running()) {
+                c.push(Condition::new(
+                    "Restore",
+                    false,
+                    &r.phase,
+                    r.message.clone().unwrap_or_else(|| r.phase.clone()),
+                ));
+            }
+            c
+        },
         observed_generation: machine.meta().generation,
         backups,
+        restore,
     };
     write_status(ctx, &machine, &status).await?;
 

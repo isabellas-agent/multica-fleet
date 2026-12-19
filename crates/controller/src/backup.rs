@@ -230,6 +230,203 @@ pub async fn prepare_restore(
         .transpose()
 }
 
+/// A selected volume of a machine as the restore templates see it.
+pub struct Volume {
+    pub pvc: String,
+    pub volume: String,
+    pub size: String,
+    pub storage_class: String,
+}
+
+/// The selected volumes among the machine's desired claims.
+pub fn selected_volumes(ctx: &Ctx, machine: &str, pvcs: &[PersistentVolumeClaim]) -> Vec<Volume> {
+    pvcs.iter()
+        .filter_map(|p| {
+            let pvc = p.name_any();
+            let volume = pvc.strip_prefix(machine)?.strip_prefix('-')?.to_string();
+            ctx.config.backup.selects(&volume).then(|| {
+                let spec = p.spec.as_ref();
+                Volume {
+                    size: spec
+                        .and_then(|s| s.resources.as_ref())
+                        .and_then(|r| r.requests.as_ref())
+                        .and_then(|r| r.get("storage"))
+                        .map(|q| q.0.clone())
+                        .unwrap_or_default(),
+                    storage_class: spec
+                        .and_then(|s| s.storage_class_name.clone())
+                        .unwrap_or_default(),
+                    pvc,
+                    volume,
+                }
+            })
+        })
+        .collect()
+}
+
+fn now() -> String {
+    k8s_openapi::jiff::Timestamp::now().to_string()
+}
+
+/// One round of an in-place restore (`Machine.spec.restoreRequest`). `stopped`: the machine's pod
+/// is gone. While it runs, the caller keeps the machine paused.
+pub async fn restore_in_place(
+    ctx: &Ctx,
+    machine: &api::Machine,
+    account: &str,
+    request: &api::machine::RestoreRequest,
+    stopped: bool,
+    volumes: &[Volume],
+    prev: Option<&api::machine::RestoreStatus>,
+) -> api::machine::RestoreStatus {
+    use api::machine::{RESTORE_COMPLETED, RESTORE_RESTORING, RESTORE_STOPPING, RestoreStatus};
+    let ns = machine.namespace().unwrap_or_default();
+    let name = machine.name_any();
+    let started_at = prev
+        .filter(|p| p.id == request.id)
+        .and_then(|p| p.started_at.clone())
+        .or_else(|| Some(now()));
+    let status = |phase: &str, message: Option<String>| RestoreStatus {
+        id: request.id.clone(),
+        phase: phase.into(),
+        message,
+        started_at: started_at.clone(),
+        finished_at: (phase == RESTORE_COMPLETED).then(now),
+    };
+    if !stopped {
+        return status(
+            RESTORE_STOPPING,
+            Some("waiting for the machine to stop".into()),
+        );
+    }
+    let cfg = &ctx.config.backup;
+    let from = match request.from.as_deref().map(str::trim) {
+        None | Some("") | Some(api::backup::RESTORE_SELF) => name.clone(),
+        Some(f) if api::backup::valid_machine_name(f) => f.to_string(),
+        Some(f) => {
+            return status(
+                RESTORE_RESTORING,
+                Some(format!("from {f:?}: not a machine name")),
+            );
+        }
+    };
+    let source = if cfg.restic() && from != name {
+        match source_secret(ctx).await {
+            Ok(s) => s,
+            Err(e) => return status(RESTORE_RESTORING, Some(e)),
+        }
+    } else {
+        None
+    };
+    let owner = machine_owner(machine);
+    let mut errors = vec![];
+    let mut done = !volumes.is_empty();
+    let mut results = vec![];
+    for v in volumes {
+        let secret_name = if cfg.restic() && from != name {
+            api::backup::restore_secret(&v.pvc)
+        } else {
+            api::backup::restic_secret(&v.pvc)
+        };
+        let vars = BackupVars {
+            namespace: &ns,
+            pvc: &v.pvc,
+            machine: &name,
+            account,
+            volume: &v.volume,
+            size: &v.size,
+            source_machine: &from,
+            restic_secret: &secret_name,
+            storage_class: &v.storage_class,
+            request: &request.id,
+            restore_as_of: request.as_of.as_deref().unwrap_or_default(),
+        };
+        if let Some(src) = source.as_ref() {
+            let repo = cfg.repository_for(&vars).unwrap_or_default();
+            let secret = restic_secret(src, &secret_name, &ns, &v.pvc, &repo, owner.clone());
+            if let Err(e) = apply_secret(ctx, &secret).await {
+                errors.push(e);
+                done = false;
+                continue;
+            }
+        }
+        let objs = match cfg.render_in_place(&vars) {
+            Ok(o) => o,
+            Err(e) => {
+                errors.push(format!("in-place restore template: {e}"));
+                done = false;
+                continue;
+            }
+        };
+        let (applied, errs) = apply_rendered(ctx, &vars, objs, &owner).await;
+        if !errs.is_empty() {
+            done = false;
+        }
+        errors.extend(errs);
+        for o in &applied {
+            done &= api::backup::in_place_done(o, &request.id);
+            if let Some(r) = o["status"]["latestMoverStatus"]["result"].as_str() {
+                results.push(format!("{}: {r}", v.volume));
+            }
+        }
+    }
+    if done {
+        delete_in_place(ctx, machine, account, volumes).await;
+        tracing::info!(machine = %name, %ns, request = %request.id, source = %from, "in-place restore completed");
+        return status(RESTORE_COMPLETED, Some(format!("restored from {from}")));
+    }
+    let mut msg = errors;
+    if !results.is_empty() {
+        msg.push(format!("last mover result: {}", results.join(", ")));
+    }
+    if volumes.is_empty() {
+        msg.push("no backed-up volumes".into());
+    }
+    status(RESTORE_RESTORING, (!msg.is_empty()).then(|| msg.join("; ")))
+}
+
+/// Deletes the in-place restore objects (completed or cancelled restore); errors are logged.
+pub async fn delete_in_place(ctx: &Ctx, machine: &api::Machine, account: &str, volumes: &[Volume]) {
+    let ns = machine.namespace().unwrap_or_default();
+    let name = machine.name_any();
+    for v in volumes {
+        let vars = BackupVars {
+            namespace: &ns,
+            pvc: &v.pvc,
+            machine: &name,
+            account,
+            volume: &v.volume,
+            size: &v.size,
+            source_machine: &name,
+            storage_class: &v.storage_class,
+            ..Default::default()
+        };
+        let Ok(objs) = ctx.config.backup.render_in_place(&vars) else {
+            continue;
+        };
+        for o in objs {
+            let (Some(av), Some(kind), Some(obj_name)) = (
+                o["apiVersion"].as_str(),
+                o["kind"].as_str(),
+                o["metadata"]["name"].as_str(),
+            ) else {
+                continue;
+            };
+            let Ok(ar) = resource(ctx, av, kind).await else {
+                continue;
+            };
+            let api = Api::<DynamicObject>::namespaced_with(ctx.client.clone(), &ns, &ar);
+            match api.delete(obj_name, &Default::default()).await {
+                Ok(_) => {}
+                Err(kube::Error::Api(e)) if e.code == 404 => {}
+                Err(e) => {
+                    tracing::warn!(%ns, %kind, name = %obj_name, error = %e, "deleting in-place restore object failed")
+                }
+            }
+        }
+    }
+}
+
 /// Applies rendered objects with `owner`; returns the applied objects (as the API server returned
 /// them, with status) and the errors.
 async fn apply_rendered(

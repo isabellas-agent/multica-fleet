@@ -48,6 +48,10 @@ pub struct MachineRow {
     pub account: String,
     pub blocked: bool,
     pub row: Row,
+    /// Last in-place restore: `Restoring`, `Completed`, … (empty = none).
+    pub restore: String,
+    /// An in-place restore is running (offer Cancel instead of Restore).
+    pub restoring: bool,
 }
 
 #[derive(Template)]
@@ -64,6 +68,8 @@ struct AdminPage {
     default_max: u32,
     shell_users: bool,
     prefetch: crate::prefetch::Status,
+    /// In-place restores are configured: offer "Restore home…".
+    restore_in_place: bool,
 }
 
 /// Every machine image in use: the profiles' and the installation default (sorted, unique).
@@ -159,7 +165,16 @@ async fn overview(State(st): State<AppState>, User(user): User) -> Result<Respon
         .map(|m| {
             let ns = m.namespace().unwrap_or_default();
             let account = ns.strip_prefix("fleet-").unwrap_or(&ns).to_string();
+            let restore = m.status.as_ref().and_then(|s| s.restore.as_ref());
             MachineRow {
+                restore: restore
+                    .map(|r| match &r.message {
+                        Some(msg) => format!("{}: {msg}", r.phase),
+                        None => r.phase.clone(),
+                    })
+                    .unwrap_or_default(),
+                restoring: api::machine::restore_pending(m.spec.restore_request.as_ref(), restore)
+                    .is_some(),
                 blocked: blocked_accounts.get(&account).copied().unwrap_or(false),
                 account,
                 namespace: ns,
@@ -181,6 +196,7 @@ async fn overview(State(st): State<AppState>, User(user): User) -> Result<Respon
     .await;
     let machine_usage = crate::machines::nav_usage(&st, &user).await?;
     Ok(page(AdminPage {
+        restore_in_place: st.0.config.backup.in_place_enabled(),
         prefetch,
         csrf: Some(user.csrf.clone()),
         user,
@@ -400,6 +416,16 @@ struct CsrfOnly {
     csrf: String,
 }
 
+/// Admin machine actions; `as_of` / `from` only for `restore`.
+#[derive(Deserialize)]
+struct MachineActionForm {
+    csrf: String,
+    #[serde(default)]
+    as_of: String,
+    #[serde(default)]
+    from: String,
+}
+
 #[derive(Deserialize)]
 struct PrefetchForm {
     csrf: String,
@@ -460,7 +486,7 @@ async fn machine_action(
     State(st): State<AppState>,
     User(user): User,
     Path((ns, name, action)): Path<(String, String, String)>,
-    Form(f): Form<CsrfOnly>,
+    Form(f): Form<MachineActionForm>,
 ) -> Result<Response, AppError> {
     require_admin(&user)?;
     csrf_check(&user, &f.csrf)?;
@@ -496,6 +522,24 @@ async fn machine_action(
             .delete(&name, &DeleteParams::default())
             .await
             .map(|_| ()),
+        "restore" | "restore-cancel" if st.0.config.backup.in_place_enabled() => {
+            let request = if action == "restore" {
+                Some(restore_request(
+                    &f.as_of,
+                    &f.from,
+                    time::OffsetDateTime::now_utc(),
+                )?)
+            } else {
+                None
+            };
+            api.patch(
+                &name,
+                &PatchParams::default(),
+                &Patch::Merge(json!({"spec": {"restoreRequest": request}})),
+            )
+            .await
+            .map(|_| ())
+        }
         _ => return Err(AppError(StatusCode::NOT_FOUND, "unknown action".into())),
     };
     res.map_err(AppError::kube)?;
@@ -508,6 +552,38 @@ async fn machine_action(
         ))
         .await;
     Ok(Redirect::to("/admin").into_response())
+}
+
+/// An in-place restore request from the admin form: `as_of` RFC 3339 (or `YYYY-MM-DDTHH:MM` from a
+/// datetime input, taken as UTC), `from` empty/`self` or a machine name.
+pub fn restore_request(
+    as_of: &str,
+    from: &str,
+    now: time::OffsetDateTime,
+) -> Result<api::machine::RestoreRequest, AppError> {
+    let bad = |m: &str| AppError(StatusCode::UNPROCESSABLE_ENTITY, m.into());
+    let as_of = as_of.trim();
+    let as_of = if as_of.is_empty() {
+        None
+    } else {
+        let rfc = time::format_description::well_known::Rfc3339;
+        let t = time::OffsetDateTime::parse(as_of, &rfc)
+            .or_else(|_| time::OffsetDateTime::parse(&format!("{as_of}:00Z"), &rfc))
+            .map_err(|_| bad("Restore as of: an RFC 3339 time, e.g. 2026-12-18T06:00:00Z."))?;
+        Some(t.format(&rfc).unwrap_or_default())
+    };
+    let from = from.trim();
+    if !from.is_empty()
+        && from != api::backup::RESTORE_SELF
+        && !api::backup::valid_machine_name(from)
+    {
+        return Err(bad("Restore from: self or a machine name."));
+    }
+    Ok(api::machine::RestoreRequest {
+        id: format!("r-{}", now.unix_timestamp()),
+        as_of,
+        from: (!from.is_empty() && from != api::backup::RESTORE_SELF).then(|| from.to_string()),
+    })
 }
 
 // ------------------------------------------------------------------ capacity
@@ -608,6 +684,21 @@ pub fn capacity(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_requests() {
+        let now = time::OffsetDateTime::from_unix_timestamp(1_766_124_000).unwrap();
+        let r = restore_request("", "self", now).ok().unwrap();
+        assert_eq!(r.id, "r-1766124000");
+        assert_eq!((r.as_of, r.from), (None, None));
+        let r = restore_request("2026-12-18T06:00", "old", now)
+            .ok()
+            .unwrap();
+        assert_eq!(r.as_of.as_deref(), Some("2026-12-18T06:00:00Z"));
+        assert_eq!(r.from.as_deref(), Some("old"));
+        assert!(restore_request("yesterday", "", now).is_err());
+        assert!(restore_request("", "Bad_Name", now).is_err());
+    }
 
     #[test]
     fn patches() {

@@ -438,10 +438,49 @@ Needs the `AnyVolumeDataSource` feature (GA since Kubernetes 1.33) and, for `cop
 a CSI driver with snapshots. The restore objects stay after the population and are deleted with the
 Machine; the restic repository is never deleted by multica-fleet.
 
-Restoring an existing volume in place stays a step of the backup tool: pause the machine, restore
-into `<machine>-home` (VolSync: a `ReplicationDestination` with `copyMethod: Direct` and
-`destinationPVC`), resume. Labels, annotations and objects never restart a machine (they are not part
-of the pod template). What lives where:
+### Restore in place
+
+`backup.restore.inPlaceObjects` (`FLEET_BACKUP_RESTORE_IN_PLACE_OBJECTS`) overwrites the existing
+volumes of a machine with a backup. Admins start it on the *Admin → Machines* tab (*Restore home…*:
+optional *as of* time in UTC, optional source machine); it sets `Machine.spec.restoreRequest`
+(`{id, asOf, from}`), which can also be written with kubectl/GitOps. The controller then
+
+1. stops the machine like a pause (drain, scale to 0; `status.restore.phase: Stopping`);
+2. once the pod is gone, applies the template per selected volume with the Machine as owner
+   (`Restoring`); extra placeholders `{REQUEST}` (the request id, used as manual trigger) and
+   `{RESTORE_AS_OF}`; fields that render to `""` are dropped, so an empty *as of* means the latest
+   backup. With `from` = another machine and `secretRef`/`repository`, `{RESTIC_SECRET}` is
+   `<pvc>-restic-restore` with that machine's repository, otherwise `<pvc>-restic`;
+3. waits until every object reports `status.lastManualSync` = the request id (VolSync's
+   convention), deletes the objects (`Completed`, `status.restore.finishedAt`) and starts the
+   machine again (unless it was paused before).
+
+Progress shows in `status.restore`, the `Restore` condition and on the admin page. Removing
+`spec.restoreRequest` while it runs cancels it (*Cancel restore*): the objects are deleted and the
+machine starts again (`Cancelled`) — the volume may be half restored then. A failing mover keeps the
+restore in `Restoring` with VolSync's last result in the message; fix the cause or cancel.
+
+```yaml
+backup:
+  restore:
+    inPlaceObjects: |
+      apiVersion: volsync.backube/v1alpha1
+      kind: ReplicationDestination
+      metadata: {name: "{PVC}-restore-now"}
+      spec:
+        trigger: {manual: "{REQUEST}"}
+        restic:
+          repository: "{RESTIC_SECRET}"
+          copyMethod: Direct
+          destinationPVC: "{PVC}"
+          restoreAsOf: "{RESTORE_AS_OF}"
+          enableFileDeletion: true
+          cacheCapacity: 1Gi
+          cleanupCachePVC: true
+```
+
+Labels, annotations and objects never restart a machine (they are not part of the pod template).
+What lives where:
 
 - Machine `home` volume: the daemon's identity and logins, agent homes and the repo cache.
   Losing it means new runtimes and fresh logins for the CLIs.

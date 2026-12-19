@@ -42,7 +42,7 @@ pub const RESTORE_NONE: &str = "none";
 pub const DEFAULT_MOVER_POD_LABELS: &str = "app.kubernetes.io/created-by=volsync";
 
 /// Placeholder names a template may use, written `{NAME}` or `${NAME}`.
-pub const PLACEHOLDERS: [&str; 9] = [
+pub const PLACEHOLDERS: [&str; 11] = [
     "NAMESPACE",
     "PVC",
     "MACHINE",
@@ -52,6 +52,8 @@ pub const PLACEHOLDERS: [&str; 9] = [
     "SOURCE_MACHINE",
     "RESTIC_SECRET",
     "STORAGE_CLASS",
+    "REQUEST",
+    "RESTORE_AS_OF",
 ];
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -81,6 +83,11 @@ pub struct BackupConfig {
     /// `dataSourceRef` template of a new PVC (`{apiGroup, kind, name}`); `None` = the first
     /// restore object.
     pub restore_data_source_ref: Option<String>,
+    /// In-place restore (`Machine.spec.restoreRequest`): YAML template applied per selected volume
+    /// while the machine is stopped, e.g. a VolSync `ReplicationDestination` with
+    /// `copyMethod: Direct`, `destinationPVC: {PVC}` and `trigger.manual: {REQUEST}`. Done when
+    /// every object's `status.lastManualSync` equals the request id.
+    pub restore_in_place_objects: Option<String>,
 }
 
 /// Placeholders a template may use.
@@ -100,6 +107,9 @@ pub struct BackupVars<'a> {
     pub restic_secret: &'a str,
     /// Storage class of the volume (empty = cluster default).
     pub storage_class: &'a str,
+    /// In-place restore: the request id (manual trigger) and its `asOf` (empty = latest).
+    pub request: &'a str,
+    pub restore_as_of: &'a str,
 }
 
 impl BackupVars<'_> {
@@ -114,6 +124,8 @@ impl BackupVars<'_> {
             "SOURCE_MACHINE" => self.source_machine,
             "RESTIC_SECRET" => self.restic_secret,
             "STORAGE_CLASS" => self.storage_class,
+            "REQUEST" => self.request,
+            "RESTORE_AS_OF" => self.restore_as_of,
             _ => "",
         }
     }
@@ -143,6 +155,8 @@ impl BackupVars<'_> {
             source_machine: "machine",
             restic_secret: "machine-home-restic",
             storage_class: "standard",
+            request: "r-1",
+            restore_as_of: "",
         }
     }
 }
@@ -184,10 +198,25 @@ impl BackupConfig {
         self.enabled() && self.restore_objects.is_some()
     }
 
-    /// The restore objects for one new PVC (empty without a restore template).
+    /// The restore objects for one new PVC (empty without a restore template). Fields that render
+    /// to an empty string are dropped (`storageClassName: "{STORAGE_CLASS}"` → cluster default).
     pub fn render_restore(&self, vars: &BackupVars) -> Result<Vec<Value>, String> {
         match &self.restore_objects {
-            Some(t) => render(t, vars),
+            Some(t) => render(t, vars).map(prune_empty),
+            None => Ok(vec![]),
+        }
+    }
+
+    /// Whether in-place restores (`Machine.spec.restoreRequest`) are configured.
+    pub fn in_place_enabled(&self) -> bool {
+        self.enabled() && self.restore_in_place_objects.is_some()
+    }
+
+    /// The in-place restore objects for one volume; empty-string fields dropped as in
+    /// [`Self::render_restore`] (`restoreAsOf: "{RESTORE_AS_OF}"` → latest backup).
+    pub fn render_in_place(&self, vars: &BackupVars) -> Result<Vec<Value>, String> {
+        match &self.restore_in_place_objects {
+            Some(t) => render(t, vars).map(prune_empty),
             None => Ok(vec![]),
         }
     }
@@ -274,6 +303,31 @@ pub fn volume_backup(volume: &str, obj: &Value) -> Option<crate::machine::Volume
         result,
         restored_from: None,
     })
+}
+
+/// Drops mapping entries whose value is an empty string, recursively.
+pub fn prune_empty(objs: Vec<Value>) -> Vec<Value> {
+    fn prune(v: &mut Value) {
+        match v {
+            Value::Object(m) => {
+                m.retain(|_, v| v.as_str() != Some(""));
+                m.values_mut().for_each(prune);
+            }
+            Value::Array(a) => a.iter_mut().for_each(prune),
+            _ => {}
+        }
+    }
+    objs.into_iter()
+        .map(|mut o| {
+            prune(&mut o);
+            o
+        })
+        .collect()
+}
+
+/// An in-place restore object is done for `request` (VolSync: `status.lastManualSync`).
+pub fn in_place_done(obj: &Value, request: &str) -> bool {
+    obj["status"]["lastManualSync"].as_str() == Some(request)
 }
 
 /// A machine name as the portal allows it (DNS label, at most 30 characters).
@@ -367,7 +421,34 @@ mod tests {
             source_machine: "old",
             restic_secret: "web-home-restic",
             storage_class: "zfs",
+            request: "r-9",
+            restore_as_of: "",
         }
+    }
+
+    #[test]
+    fn in_place_template_drops_empty_fields() {
+        let c = BackupConfig {
+            volumes: vec!["home".into()],
+            restore_in_place_objects: Some("apiVersion: volsync.backube/v1alpha1\nkind: ReplicationDestination\nmetadata: {name: \"{PVC}-restore-now\"}\nspec:\n  trigger: {manual: \"{REQUEST}\"}\n  restic: {destinationPVC: \"{PVC}\", copyMethod: Direct, restoreAsOf: \"{RESTORE_AS_OF}\"}\n".into()),
+            ..Default::default()
+        };
+        assert!(c.in_place_enabled());
+        let o = &c.render_in_place(&vars()).unwrap()[0];
+        assert_eq!(o["spec"]["trigger"]["manual"], "r-9");
+        assert_eq!(o["spec"]["restic"]["destinationPVC"], "web-home");
+        assert!(o["spec"]["restic"].get("restoreAsOf").is_none());
+        let v = BackupVars {
+            restore_as_of: "2026-12-18T00:00:00Z",
+            ..vars()
+        };
+        let o = &c.render_in_place(&v).unwrap()[0];
+        assert_eq!(o["spec"]["restic"]["restoreAsOf"], "2026-12-18T00:00:00Z");
+        assert!(!in_place_done(o, "r-9"));
+        assert!(in_place_done(
+            &serde_json::json!({"status": {"lastManualSync": "r-9"}}),
+            "r-9"
+        ));
     }
 
     #[test]

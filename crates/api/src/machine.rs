@@ -48,6 +48,64 @@ pub struct MachineSpec {
     /// take over its backup. Existing volumes are never touched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_from: Option<String>,
+    /// Restore the existing volumes in place (`backup.restore.inPlaceObjects`): the controller
+    /// stops the machine, applies the in-place restore objects, waits for them and starts the
+    /// machine again. A new `id` starts a new restore; removing the field cancels a running one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_request: Option<RestoreRequest>,
+}
+
+/// An in-place restore of the machine's backed-up volumes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreRequest {
+    /// Unique per request (the portal uses `r-<unix seconds>`); the manual trigger of the restore.
+    pub id: String,
+    /// RFC 3339: restore the last backup before this time (`{RESTORE_AS_OF}`); empty = latest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub as_of: Option<String>,
+    /// Whose backup: `self` (default) or another machine of the account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+}
+
+/// Progress of the last [`RestoreRequest`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreStatus {
+    pub id: String,
+    /// `Stopping`, `Restoring`, `Completed` or `Cancelled`.
+    pub phase: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+}
+
+pub const RESTORE_STOPPING: &str = "Stopping";
+pub const RESTORE_RESTORING: &str = "Restoring";
+pub const RESTORE_COMPLETED: &str = "Completed";
+pub const RESTORE_CANCELLED: &str = "Cancelled";
+
+impl RestoreStatus {
+    /// Still running (the machine stays stopped).
+    pub fn running(&self) -> bool {
+        self.phase == RESTORE_STOPPING || self.phase == RESTORE_RESTORING
+    }
+}
+
+/// The request still to be carried out: set and not yet completed (or cancelled).
+pub fn restore_pending<'a>(
+    request: Option<&'a RestoreRequest>,
+    status: Option<&RestoreStatus>,
+) -> Option<&'a RestoreRequest> {
+    let r = request.filter(|r| !r.id.trim().is_empty())?;
+    match status {
+        Some(s) if s.id == r.id && !s.running() => None,
+        _ => Some(r),
+    }
 }
 
 fn default_profile() -> String {
@@ -155,6 +213,9 @@ pub struct MachineStatus {
     /// `ReplicationSource`: `lastSyncTime`, `lastSyncDuration`, `latestMoverStatus.result`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub backups: Vec<VolumeBackup>,
+    /// The last in-place restore (`spec.restoreRequest`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore: Option<RestoreStatus>,
 }
 
 /// Backup state of one machine volume.
@@ -181,4 +242,29 @@ pub struct VolumeBackup {
     /// Machine whose backup the volume was populated from on create.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restored_from: Option<String>,
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::*;
+
+    #[test]
+    fn pending_until_completed() {
+        let r = RestoreRequest {
+            id: "r-1".into(),
+            ..Default::default()
+        };
+        let st = |id: &str, phase: &str| RestoreStatus {
+            id: id.into(),
+            phase: phase.into(),
+            ..Default::default()
+        };
+        assert!(restore_pending(Some(&r), None).is_some());
+        assert!(restore_pending(Some(&r), Some(&st("r-1", RESTORE_RESTORING))).is_some());
+        assert!(restore_pending(Some(&r), Some(&st("r-0", RESTORE_COMPLETED))).is_some());
+        assert!(restore_pending(Some(&r), Some(&st("r-1", RESTORE_COMPLETED))).is_none());
+        assert!(restore_pending(None, Some(&st("r-1", RESTORE_RESTORING))).is_none());
+        let empty = RestoreRequest::default();
+        assert!(restore_pending(Some(&empty), None).is_none());
+    }
 }

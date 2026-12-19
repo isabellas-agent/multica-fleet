@@ -239,6 +239,27 @@ spec:
                   take over its backup. Existing volumes are never touched.
                 nullable: true
                 type: string
+              restoreRequest:
+                description: |-
+                  Restore the existing volumes in place (`backup.restore.inPlaceObjects`): the controller
+                  stops the machine, applies the in-place restore objects, waits for them and starts the
+                  machine again. A new `id` starts a new restore; removing the field cancels a running one.
+                nullable: true
+                properties:
+                  asOf:
+                    description: 'RFC 3339: restore the last backup before this time (`{RESTORE_AS_OF}`); empty = latest.'
+                    nullable: true
+                    type: string
+                  from:
+                    description: 'Whose backup: `self` (default) or another machine of the account.'
+                    nullable: true
+                    type: string
+                  id:
+                    description: Unique per request (the portal uses `r-<unix seconds>`); the manual trigger of the restore.
+                    type: string
+                required:
+                - id
+                type: object
             required:
             - displayName
             type: object
@@ -343,6 +364,28 @@ spec:
                 - Paused
                 - Failed
                 type: string
+              restore:
+                description: The last in-place restore (`spec.restoreRequest`).
+                nullable: true
+                properties:
+                  finishedAt:
+                    nullable: true
+                    type: string
+                  id:
+                    type: string
+                  message:
+                    nullable: true
+                    type: string
+                  phase:
+                    description: '`Stopping`, `Restoring`, `Completed` or `Cancelled`.'
+                    type: string
+                  startedAt:
+                    nullable: true
+                    type: string
+                required:
+                - id
+                - phase
+                type: object
               runtimes:
                 items:
                   properties:
