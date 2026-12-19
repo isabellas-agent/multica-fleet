@@ -366,14 +366,14 @@ walk the checklist and write findings (severity, cause, workaround) into the iss
 
 ## Incident: block an account
 
-1. **Admin → Accounts** on the target account, enter a reason, optionally tick **Force stop now**
-   (skip the graceful drain and delete the pod with grace period 0), and **Block**. The controller
-   stops all machines of the account (volumes stay) and the portal denies the account's existing
-   sessions and future logins. This blocks the fleet account and its machines only; disable the
-   user or revoke their key in Multica separately if needed.
-2. Confirm the account shows `blocked` on the admin page and its machines drain/stop. If a machine
-   was paused gracefully and has not stopped, use **Force stop now** (or the machine's **Delete**
-   action as the hard fallback).
+1. **Admin → Accounts** on the target account and press **Block**. Blocking always force-stops
+   (skips the graceful drain and deletes the pod with grace period 0); there is no reason field or
+   force-stop checkbox. The controller stops all machines of the account (volumes stay) and the
+   portal denies the account's existing sessions and future logins. This blocks the fleet account
+   and its machines only; disable the user or revoke their key in Multica separately if needed.
+2. Confirm the account shows `blocked` on the admin page and its machines stop. If a machine
+   remains after a block applied outside this form (without `forceStop`), use **Force stop now** (or
+   the machine's **Delete** action as the hard fallback).
 3. When safe, **Unblock** (from another admin account; an admin cannot block/unblock their own
    account). Unblocking restores portal access and leaves the machines paused; resume them from the
    Machines page (or the admin Machines tab) when appropriate.

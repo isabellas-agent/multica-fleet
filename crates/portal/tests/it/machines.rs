@@ -754,6 +754,13 @@ async fn admin_page() {
     );
     assert!(body.contains(r#"action="/admin/machines/fleet-alice-1/web/pause""#));
     assert!(
+        body.contains(r#"action="/admin/accounts/alice-1/block""#),
+        "{body}"
+    );
+    assert!(!body.contains("name=\"reason\""), "{body}");
+    assert!(!body.contains("name=\"force_stop\""), "{body}");
+    assert!(!body.contains("Force stop now"), "{body}");
+    assert!(
         body.contains("<code>n1</code>") && body.contains("1.0 / 16.0"),
         "{body}"
     );
@@ -1049,21 +1056,17 @@ async fn admin_blocks_and_unblocks_account() {
     // self-block is refused (must come from another admin's account)
     let (st, _, body) = call(
         app(&k.uri()),
-        post("/admin/accounts/alice-1/block", &self_admin, "reason=self"),
+        post("/admin/accounts/alice-1/block", &self_admin, ""),
     )
     .await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert!(body.contains("cannot block your own account"), "{body}");
     assert!(common::applied(&k).await.is_empty());
 
-    // another admin can block with force-stop and a reason
+    // another admin can block; blocking always force-stops and takes no reason
     let (st, loc, _) = call(
         app(&k.uri()),
-        post(
-            "/admin/accounts/alice-1/block",
-            &admin,
-            "reason=incident+42&force_stop=1",
-        ),
+        post("/admin/accounts/alice-1/block", &admin, ""),
     )
     .await;
     assert_eq!(
@@ -1076,7 +1079,7 @@ async fn admin_blocks_and_unblocks_account() {
         applied[0].1,
         json!({"spec": {
             "blocked": true,
-            "blockedReason": "incident 42",
+            "blockedReason": null,
             "forceStop": true
         }})
     );

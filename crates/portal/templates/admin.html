@@ -45,13 +45,11 @@
         <span class="badge bad">blocked</span>{% if !a.blocked_reason.is_empty() %} <small class="cell-sub">{{ a.blocked_reason }}</small>{% endif %}{% if a.force_stop %} <small class="cell-sub">force stopped</small>{% endif %}
         <div class="actions">
           <form method="post" action="/admin/accounts/{{ a.name }}/unblock"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary" type="submit">Unblock</button></form>
-          {% if !a.force_stop %}<form method="post" action="/admin/accounts/{{ a.name }}/block"><input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="force_stop" value="1"><button class="secondary danger" type="submit">Force stop now</button></form>{% endif %}
+          {% if !a.force_stop %}<form method="post" action="/admin/accounts/{{ a.name }}/block"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary danger" type="submit">Force stop now</button></form>{% endif %}
         </div>
       {% else %}
         <form method="post" action="/admin/accounts/{{ a.name }}/block" class="actions">
           <input type="hidden" name="csrf" value="{{ user.csrf }}">
-          <input name="reason" placeholder="Reason" size="12" maxlength="200">
-          <label title="Skip the graceful drain and stop the machines immediately"><input type="checkbox" name="force_stop" value="1"> Force stop now</label>
           <button class="secondary danger" type="submit">Block</button>
         </form>
       {% endif %}</td></tr>

@@ -272,19 +272,6 @@ async fn account_settings(
 #[derive(Deserialize)]
 struct BlockForm {
     csrf: String,
-    #[serde(default)]
-    reason: String,
-    #[serde(default)]
-    force_stop: Option<String>,
-}
-
-fn flag(v: &Option<String>) -> bool {
-    v.as_deref().is_some_and(|v| {
-        matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "1" | "on" | "true" | "yes"
-        )
-    })
 }
 
 /// Finds an account by name through the list route (same path as `account::find`).
@@ -318,11 +305,7 @@ async fn block_account(
             "You cannot block your own account; ask another admin.".into(),
         ));
     }
-    let force = flag(&f.force_stop);
-    let reason = f.reason.trim();
-    let reason = if !reason.is_empty() {
-        Some(reason.chars().take(200).collect::<String>())
-    } else if target.spec.blocked {
+    let reason = if target.spec.blocked {
         target.spec.blocked_reason.clone()
     } else {
         None
@@ -330,7 +313,7 @@ async fn block_account(
     let patch = json!({"spec": {
         "blocked": true,
         "blockedReason": reason,
-        "forceStop": force,
+        "forceStop": true,
     }});
     Api::<Account>::all(st.0.kube.clone())
         .patch(
@@ -364,13 +347,9 @@ async fn block_account(
             &user,
             "admin.account.block",
             &target.name_any(),
-            format!(
-                "{}{}",
-                reason.clone().unwrap_or_default(),
-                if force { " [force stop]" } else { "" }
-            )
-            .trim()
-            .to_string(),
+            format!("{}{}", reason.clone().unwrap_or_default(), " [force stop]")
+                .trim()
+                .to_string(),
         ))
         .await;
     Ok(Redirect::to("/admin").into_response())

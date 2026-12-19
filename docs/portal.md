@@ -21,7 +21,7 @@ the browser never talks to Kubernetes, and no page needs inline JavaScript or st
 | Subscriptions | `/subscriptions` | user | CLI logins: one subscription = one CLI (harness) + one credential (a token, an API key or the CLI's login file, see below); "Open login terminal" runs a CLI's login command on a running machine |
 | Account | `/account` | user | without a linked Multica user: only the onboarding dialog (no navigation; says where in Multica to create a key; "Connect with SSO" when the provider has `multicaLogin`, see below); linked: account facts and "Replace Multica key" (and "Renew key via SSO") |
 | Audit log | `/audit` | admin | the whole audit log with filters (action, who) |
-| Admin | `/admin` | admin | all accounts (limits, shell, block/unblock with reason and force-stop), all machines (pause/delete; resume refused while the account is blocked), machine profiles, machine images with per-image and all-image prefetch (see `operations.md`); each table is a tab (Accounts, Machines, Machine profiles, Machine images, MCP servers, Capacity), MCP servers (read-only, with an example), capacity per node |
+| Admin | `/admin` | admin | all accounts (limits, shell, block/unblock; Block always force-stops), all machines (pause/delete; resume refused while the account is blocked), machine profiles, machine images with per-image and all-image prefetch (see `operations.md`); each table is a tab (Accounts, Machines, Machine profiles, Machine images, MCP servers, Capacity), MCP servers (read-only, with an example), capacity per node |
 
 ## Identity and permissions
 
@@ -98,12 +98,13 @@ The portal acts with the user's own key against Multica, and only touches runtim
 
 ### Blocking an account (incident)
 
-Admins can block an account from **Admin → Accounts** with an optional reason. Blocking sets
-`Account.spec.blocked` (plus `blockedReason`, and `forceStop` when "Force stop now" is checked), and
-marks every non-paused `Machine` of the account `spec.paused: true` so they stay stopped after
-unblock. The controller treats a blocked account as paused for all its machines: they drain and
-scale to 0 (volumes stay), new machines do not start, and `forceStop` skips the graceful drain and
-deletes the pod with grace period 0. While blocked, the portal refuses every authenticated route
+Admins can block an account from **Admin → Accounts** by pressing **Block**; there is no reason
+field and no force-stop checkbox. Blocking sets `Account.spec.blocked` and
+`Account.spec.forceStop: true` (leaving `blockedReason` unset, or preserving an existing one set
+through the CRD/API), and marks every non-paused `Machine` of the account `spec.paused: true` so
+they stay stopped after unblock. The controller treats a blocked account as paused for all its
+machines: `forceStop` skips the graceful drain, scales to 0 (volumes stay) and deletes the pod with
+grace period 0. New machines do not start. While blocked, the portal refuses every authenticated route
 (including the terminal and form posts) and clears the session cookie, and new logins are denied
 with `login.blocked`. Admin actions stay available to other admins: **Unblock** clears the block
 and reason, and machines remain paused for an explicit resume (resume is refused while blocked).
