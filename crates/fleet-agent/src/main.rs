@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use fleet_agent::{AgentState, router, stats, sync, terminal, usage, workspaces};
+use fleet_agent::{AgentState, router, stats, sync, tasks, terminal, usage, workspaces};
 use tracing_subscriber::EnvFilter;
 
 /// Environment: `FLEET_AGENT_TOKEN` or `FLEET_AGENT_TOKEN_FILE` (required),
@@ -13,7 +13,8 @@ use tracing_subscriber::EnvFilter;
 /// `FLEET_AGENT_CLAUDE_LIMITS_URL` / `FLEET_AGENT_CLAUDE_PROBE_URL` (default `off`) /
 /// `FLEET_AGENT_CLAUDE_PROBE_MODEL` / `FLEET_AGENT_OPENCODE_GO_URL` (`off` disables one),
 /// `FLEET_AGENT_STATS_SECONDS` (sample interval, default 5), `FLEET_AGENT_STATS_HISTORY` (kept
-/// samples, default 180; 0 = no sampling), `FLEET_AGENT_PROFILE_SYNC_SECONDS` (default 5; 0 =
+/// samples, default 180; 0 = no sampling), `FLEET_AGENT_CONTEXT_SECONDS` (context window history
+/// interval of running tasks, default 10; 0 = only on request), `FLEET_AGENT_PROFILE_SYNC_SECONDS` (default 5; 0 =
 /// off), `AGENT_PROFILES_DIR`, `AGENT_SUBSCRIPTIONS_DIR`, and the web UI's `WEBUI_*` workspace
 /// settings ([`workspaces::Config::from_env`]).
 ///
@@ -162,7 +163,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if sync_secs > 0 {
         sync::spawn(sync_paths, Duration::from_secs(sync_secs));
     }
+    let context_secs: f64 = env("FLEET_AGENT_CONTEXT_SECONDS")
+        .map(|v| v.parse())
+        .transpose()?
+        .unwrap_or(10.0);
+    state.context.every = context_secs.max(1.0);
     let state = Arc::new(state);
+    if state.stats.is_some() && context_secs > 0.0 {
+        tasks::spawn_context_loop(
+            state.clone(),
+            Duration::from_secs_f64(context_secs.max(1.0)),
+        );
+    }
     let listener = tokio::net::TcpListener::bind(&listen).await?;
     tracing::info!(%listen, "fleet-agent listening");
     axum::serve(listener, router(state))

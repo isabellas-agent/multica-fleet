@@ -40,6 +40,9 @@ pub struct Task {
     pub process_count: usize,
     /// Commands running below the CLI (`cargo`, `node`, …).
     pub children: Vec<String>,
+    /// Context window usage from the CLI's session store ([`crate::context`]); absent = unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<crate::context::Context>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -208,10 +211,46 @@ pub fn agent_tasks(
             rss: members.iter().map(|m| procs[m].rss).sum(),
             process_count: members.len(),
             children,
+            context: None,
         });
     }
     tasks.sort_by(|a, b| a.started_at.total_cmp(&b.started_at));
     tasks
+}
+
+/// Running tasks with their context window usage (recorded in the history).
+pub fn observed_tasks(
+    st: &AgentState,
+    procs: &HashMap<u32, Proc>,
+    proc_root: &Path,
+    now: f64,
+) -> Vec<Task> {
+    let mut tasks = agent_tasks(procs, proc_root, &st.workspaces.root, now);
+    st.context.observe(&mut tasks, procs, proc_root, now);
+    tasks
+}
+
+/// Records the context of running tasks every `every` seconds, so a task's history has no gaps
+/// while nobody looks (needs the stats sampler's process view).
+pub fn spawn_context_loop(st: Arc<AgentState>, every: Duration) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(every);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            let Some(sampler) = st.stats.clone() else {
+                return;
+            };
+            let Some(procs) = sampler.processes() else {
+                continue;
+            };
+            let state = st.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                observed_tasks(&state, &procs, sampler.proc_root(), plan_limits::now_secs())
+            })
+            .await;
+        }
+    });
 }
 
 pub async fn tasks(State(st): State<Arc<AgentState>>) -> Json<Tasks> {
@@ -234,11 +273,12 @@ pub async fn tasks(State(st): State<Arc<AgentState>>) -> Json<Tasks> {
             (s.processes().unwrap_or_default(), PathBuf::from("/proc"))
         }
     };
-    let root = st.workspaces.root.clone();
     let now = plan_limits::now_secs();
-    let tasks = tokio::task::spawn_blocking(move || agent_tasks(&procs, &proc_root, &root, now))
-        .await
-        .unwrap_or_default();
+    let state = st.clone();
+    let tasks =
+        tokio::task::spawn_blocking(move || observed_tasks(&state, &procs, &proc_root, now))
+            .await
+            .unwrap_or_default();
     Json(Tasks {
         generated_at: now,
         tasks,

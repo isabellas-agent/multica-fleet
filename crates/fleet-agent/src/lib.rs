@@ -8,7 +8,7 @@
 //! | `POST /v1/drain` | token | daemon `/shutdown`: stop claiming, finish running tasks |
 //! | `GET /v1/disk` | token | size/used/available of the machine's volumes |
 //! | `GET /v1/usage` | token | plan limits of the CLI logins on the machine ([`usage`]) |
-//! | `GET /v1/tasks` | token | running agent CLI processes: task, issue, model, CPU, memory ([`tasks`]) |
+//! | `GET /v1/tasks` | token | running agent CLI processes: task, issue, model, CPU, memory, context window ([`tasks`], [`context`]) |
 //! | `GET /v1/stats` | token | CPU, memory, processes and network with a short history ([`stats`]) |
 //! | `GET /v1/terminal` | token | WebSocket terminal: shell or allowed login command ([`terminal`]) |
 //! | `PUT /v1/files?path=` | token | upload a file into the home volume ([`files`]) |
@@ -26,6 +26,7 @@
 
 pub mod clock;
 pub mod cold_resume;
+pub mod context;
 pub mod env_profile;
 pub mod files;
 pub mod handoff;
@@ -90,6 +91,8 @@ pub struct AgentState {
     pub maintenance_programs: Option<PathBuf>,
     /// Background sampler behind `GET /v1/stats`; `None` = empty answers (tests).
     pub stats: Option<Arc<stats::Sampler>>,
+    /// Context window readings and per-task histories behind `GET /v1/tasks`.
+    pub context: context::Tracker,
 }
 
 impl AgentState {
@@ -123,6 +126,7 @@ impl AgentState {
             workspace_lock: tokio::sync::Mutex::new(()),
             maintenance_programs: None,
             stats: None,
+            context: context::Tracker::default(),
         }
     }
 }
