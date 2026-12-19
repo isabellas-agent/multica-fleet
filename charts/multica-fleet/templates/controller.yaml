@@ -211,4 +211,11 @@ spec:
           labels: {severity: warning}
           annotations:
             summary: "multica-fleet cannot apply backup objects (backup.objects / backup.rbacRules)"
+        - alert: FleetBackupStale
+          expr: time() - fleet_backup_last_success_timestamp > {{ $m.prometheusRule.backupStaleSeconds | default 43200 }}
+          for: 30m
+          labels: {severity: warning}
+          annotations:
+            summary: "No successful backup of {{`{{ $labels.namespace }}/{{ $labels.machine }}`}} {{`{{ $labels.volume }}`}} for too long"
+            description: "kubectl -n {{`{{ $labels.namespace }}`}} describe replicationsource {{`{{ $labels.machine }}-{{ $labels.volume }}`}} (mover logs, egress to S3)"
 {{- end }}

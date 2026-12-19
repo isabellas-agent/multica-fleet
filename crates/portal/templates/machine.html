@@ -77,6 +77,22 @@
     {% when Err with (e) %}<div class="card-body"><p class="hint">{{ e }}</p></div>
     {% endmatch %}
   </section>
+  {% if !backups.is_empty() %}
+  <section class="card">
+    <div class="card-header"><div><h2>Backups</h2><p class="hint">Scheduled by the installation's backup tool. Restoring an existing volume is an admin task.</p></div></div>
+    <div class="card-body">
+      <div class="table-wrap"><table class="machines"><thead><tr><th>Volume</th><th>Last backup</th><th>Result</th><th>Next</th><th>Restored from</th></tr></thead><tbody>
+      {% for b in backups %}
+        <tr><td><code>{{ b.volume }}</code></td>
+          <td>{% if let Some(t) = b.last_sync_time %}<time datetime="{{ t }}">{{ t }}</time>{% if let Some(d) = b.last_sync_duration %} <small class="hint">({{ d }})</small>{% endif %}{% else %}<span class="hint">none yet</span>{% endif %}</td>
+          <td>{% if let Some(r) = b.result %}<span class="state {% if r == "Successful" %}state-ok{% else %}state-failed{% endif %}">{{ r }}</span>{% else %}–{% endif %}</td>
+          <td>{% if let Some(t) = b.next_sync_time %}<time datetime="{{ t }}">{{ t }}</time>{% else %}–{% endif %}</td>
+          <td>{% if let Some(m) = b.restored_from %}<code>{{ m }}</code>{% else %}–{% endif %}</td></tr>
+      {% endfor %}
+      </tbody></table></div>
+    </div>
+  </section>
+  {% endif %}
 
   <section class="card">
     <div class="card-header"><div><h2>Free space</h2><p class="hint">Runs on the machine and can take a minute. Running containers and Nix store paths in use are kept.{% if !online %} Needs the machine running.{% endif %}</p></div></div>

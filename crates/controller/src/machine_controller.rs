@@ -450,9 +450,10 @@ async fn apply_volumes(
     account: &str,
     machine_obj: &Machine,
     pvcs: &[PersistentVolumeClaim],
-) -> Condition {
+) -> (Condition, Vec<api::machine::VolumeBackup>) {
     let machine_name = machine_obj.name_any();
     let machine = machine_name.as_str();
+    let mut backups = vec![];
     let api = Api::<PersistentVolumeClaim>::namespaced(ctx.client.clone(), ns);
     let mut errors = vec![];
     // restic credentials (`FLEET_BACKUP_SECRET_REF`), read once per round
@@ -569,7 +570,30 @@ async fn apply_volumes(
                     errors.push(e);
                 }
             }
-            errors.extend(crate::backup::apply_objects(ctx, &applied, &vars).await);
+            let (state, errs) = crate::backup::apply_objects(ctx, &applied, &vars).await;
+            errors.extend(errs);
+            let restored = applied
+                .spec
+                .as_ref()
+                .is_some_and(|s| s.data_source_ref.is_some());
+            let restored_from = restored
+                .then(|| {
+                    ctx.config
+                        .backup
+                        .restore_source(machine, machine_obj.spec.restore_from.as_deref())
+                        .ok()
+                        .flatten()
+                })
+                .flatten();
+            if let Some(mut b) = state.or_else(|| {
+                restored_from.is_some().then(|| api::machine::VolumeBackup {
+                    volume: volume.clone(),
+                    ..Default::default()
+                })
+            }) {
+                b.restored_from = restored_from;
+                backups.push(b);
+            }
         }
         if released {
             // A recreated machine reuses the kept PVC: it is in use again, not a kept volume.
@@ -586,7 +610,7 @@ async fn apply_volumes(
             }
         }
     }
-    storage_condition(&errors)
+    (storage_condition(&errors), backups)
 }
 
 fn storage_condition(errors: &[String]) -> Condition {
@@ -625,6 +649,11 @@ pub fn machine_metrics(machine: &Machine, status: &MachineStatus) -> MachineMetr
             .deletion_timestamp
             .as_ref()
             .and_then(|t| u64::try_from(t.0.as_second()).ok()),
+        backups: status
+            .backups
+            .iter()
+            .filter_map(|b| Some((b.volume.clone(), unix_of(b.last_sync_time.as_deref()?)?)))
+            .collect(),
     }
 }
 
@@ -769,7 +798,7 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
 
     // Volumes are applied every round too: growing a PVC needs no restart (the storage class must
     // allow expansion). Shrinking or changing the class is refused by Kubernetes → condition.
-    let storage = apply_volumes(ctx, &ns, account_name, &machine, &objs.pvcs).await;
+    let (storage, backups) = apply_volumes(ctx, &ns, account_name, &machine, &objs.pvcs).await;
 
     let mut drain_error = None;
     if plan.drain {
@@ -889,6 +918,7 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
         },
         conditions: vec![ready, storage],
         observed_generation: machine.meta().generation,
+        backups,
     };
     write_status(ctx, &machine, &status).await?;
 

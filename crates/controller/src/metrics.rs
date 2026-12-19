@@ -38,6 +38,8 @@ pub struct MachineMetrics {
     pub update_waiting_since: Option<u64>,
     /// Unix seconds since when the deletion runs (finalizer not done yet).
     pub deleting_since: Option<u64>,
+    /// `(volume, unix seconds of the last successful backup)`.
+    pub backups: Vec<(String, u64)>,
 }
 
 #[derive(Default)]
@@ -235,6 +237,25 @@ impl Metrics {
             }
         }
 
+        help(
+            &mut o,
+            "fleet_backup_last_success_timestamp",
+            "gauge",
+            "Unix time of the last successful backup of a machine volume (backup object status).",
+        );
+        for ((ns, name), m) in &machines {
+            for (volume, t) in &m.backups {
+                let _ = writeln!(
+                    o,
+                    "fleet_backup_last_success_timestamp{{namespace=\"{}\",account=\"{}\",machine=\"{}\",volume=\"{}\"}} {t}",
+                    esc(ns),
+                    esc(ns.strip_prefix("fleet-").unwrap_or(ns)),
+                    esc(name),
+                    esc(volume)
+                );
+            }
+        }
+
         let loops = [
             ("machine", &self.machines_loop),
             ("account", &self.accounts_loop),
@@ -391,6 +412,7 @@ mod tests {
                 active_tasks: Some(2),
                 update_waiting_since: Some(1000),
                 deleting_since: None,
+                backups: vec![("home".into(), 1_766_124_000)],
             },
         );
         m.set_machine("fleet-a", "old", MachineMetrics::default());
@@ -406,6 +428,7 @@ mod tests {
             "fleet_machines{phase=\"Online\"} 0",
             "fleet_machine_phase{namespace=\"fleet-a\",machine=\"web\",phase=\"UpdatePending\"} 1",
             "fleet_machine_active_tasks{namespace=\"fleet-a\",machine=\"web\"} 2",
+            "fleet_backup_last_success_timestamp{namespace=\"fleet-a\",account=\"a\",machine=\"web\",volume=\"home\"} 1766124000",
             "fleet_machine_update_waiting_seconds{namespace=\"fleet-a\",machine=\"web\"} 600",
             "fleet_reconciles_total{controller=\"machine\"} 2",
             "fleet_reconcile_errors_total{controller=\"machine\"} 1",

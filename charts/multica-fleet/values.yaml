@@ -245,3 +245,6 @@ controller:
     prometheusRule:          # alerts (docs/operations.md → Metrics); needs the Prometheus Operator CRDs
       enabled: false
       labels: {}
+      # FleetBackupStale fires when a volume's last successful backup is older than this many
+      # seconds (2 × the backup schedule; default 12h for a 6-hourly schedule)
+      backupStaleSeconds: 43200

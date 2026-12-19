@@ -254,6 +254,43 @@ spec:
                 description: Hash of the applied pod template inputs (detects pending changes).
                 nullable: true
                 type: string
+              backups:
+                description: |-
+                  State of the backed-up volumes, read from the backup objects' status (VolSync
+                  `ReplicationSource`: `lastSyncTime`, `lastSyncDuration`, `latestMoverStatus.result`).
+                items:
+                  description: Backup state of one machine volume.
+                  properties:
+                    kind:
+                      description: Kind and name of the backup object the state comes from.
+                      type: string
+                    lastSyncDuration:
+                      nullable: true
+                      type: string
+                    lastSyncTime:
+                      description: RFC 3339 time of the last successful backup.
+                      nullable: true
+                      type: string
+                    name:
+                      type: string
+                    nextSyncTime:
+                      nullable: true
+                      type: string
+                    restoredFrom:
+                      description: Machine whose backup the volume was populated from on create.
+                      nullable: true
+                      type: string
+                    result:
+                      description: Result of the last mover run (`Successful`, `Failed`).
+                      nullable: true
+                      type: string
+                    volume:
+                      description: '`home`, `data` or `docker`.'
+                      type: string
+                  required:
+                  - volume
+                  type: object
+                type: array
               conditions:
                 items:
                   description: Status condition (subset of `metav1.Condition`).

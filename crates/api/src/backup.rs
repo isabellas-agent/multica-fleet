@@ -251,6 +251,31 @@ impl BackupConfig {
     }
 }
 
+/// Backup state of a volume from an applied backup object's status; `None` when the object has no
+/// sync state (not a VolSync-like source, or never run).
+pub fn volume_backup(volume: &str, obj: &Value) -> Option<crate::machine::VolumeBackup> {
+    let st = obj.get("status")?;
+    let s = |v: &Value| v.as_str().map(String::from);
+    let last_sync_time = st.get("lastSyncTime").and_then(s);
+    let result = st
+        .get("latestMoverStatus")
+        .and_then(|m| m.get("result"))
+        .and_then(s);
+    if last_sync_time.is_none() && result.is_none() {
+        return None;
+    }
+    Some(crate::machine::VolumeBackup {
+        volume: volume.into(),
+        kind: obj["kind"].as_str().unwrap_or_default().into(),
+        name: obj["metadata"]["name"].as_str().unwrap_or_default().into(),
+        last_sync_time,
+        last_sync_duration: st.get("lastSyncDuration").and_then(s),
+        next_sync_time: st.get("nextSyncTime").and_then(s),
+        result,
+        restored_from: None,
+    })
+}
+
 /// A machine name as the portal allows it (DNS label, at most 30 characters).
 pub fn valid_machine_name(n: &str) -> bool {
     (1..=30).contains(&n.len())
@@ -366,6 +391,24 @@ mod tests {
             restore_objects: Some(RD.into()),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn volume_backup_from_status() {
+        let o = serde_json::json!({
+            "kind": "ReplicationSource",
+            "metadata": {"name": "web-home"},
+            "status": {"lastSyncTime": "2026-12-19T06:00:00Z", "lastSyncDuration": "1m2s",
+                "nextSyncTime": "2026-12-19T12:00:00Z",
+                "latestMoverStatus": {"result": "Successful", "logs": "..."}},
+        });
+        let b = volume_backup("home", &o).unwrap();
+        assert_eq!(b.kind, "ReplicationSource");
+        assert_eq!(b.last_sync_time.as_deref(), Some("2026-12-19T06:00:00Z"));
+        assert_eq!(b.last_sync_duration.as_deref(), Some("1m2s"));
+        assert_eq!(b.result.as_deref(), Some("Successful"));
+        assert!(volume_backup("home", &serde_json::json!({"kind": "X", "status": {}})).is_none());
+        assert!(volume_backup("home", &serde_json::json!({"kind": "X"})).is_none());
     }
 
     #[test]

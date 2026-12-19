@@ -275,10 +275,12 @@ The controller serves on `controller.metricsPort` (`FLEET_CONTROLLER_LISTEN`, de
 | `fleet_reconciles_total{controller}`, `fleet_reconcile_errors_total{controller}` | counter | reconciles and failed reconciles per loop (`machine`, `account`); pending deletion steps are no errors |
 | `fleet_last_reconcile_timestamp_seconds{controller}` | gauge | Unix time of the last reconcile per loop |
 | `fleet_backup_objects_applied_total`, `fleet_backup_objects_failed_total` | counter | backup objects (`backup.objects`) applied / refused |
+| `fleet_backup_last_success_timestamp{namespace,account,machine,volume}` | gauge | Unix time of the last successful backup of a volume (`lastSyncTime` of its backup object) |
 
 The `PrometheusRule` alerts on: a machine `Failed` for 15 minutes, a deletion running for over 30
 minutes (usually `AgentsBound`), an update waiting for over 12 hours, repeated reconcile errors, and
-backup objects that cannot be applied. Values are per controller process: counters start at 0 after a
+backup objects that cannot be applied, and a volume whose last successful backup is older than
+`controller.metrics.prometheusRule.backupStaleSeconds` (default 12 h = 2 × a 6-hourly schedule). Values are per controller process: counters start at 0 after a
 restart, and machine series appear after the first reconcile (within a minute).
 
 ## Backup
@@ -372,6 +374,15 @@ accountNamespace:
 
 Without privileged movers, set `moverSecurityContext` in the template to the UID/GID of the machine
 user of the image instead; otherwise the mover cannot read every file or restore the owners.
+
+### Backup status
+
+Every machine round the controller reads the status the API server returns for the applied
+backup objects and writes it to `Machine.status.backups[]` per volume: `kind`/`name` of the object,
+`lastSyncTime` (last successful backup), `lastSyncDuration`, `nextSyncTime`, `result` (VolSync
+`latestMoverStatus.result`) and `restoredFrom` (source of a restore on create). The portal shows it on
+the machine page (tab *Storage*, card *Backups*), and `fleet_backup_last_success_timestamp` exports it.
+Objects without such status fields (other tools) leave the list empty.
 
 ### Restore
 

@@ -151,4 +151,34 @@ pub struct MachineStatus {
     pub conditions: Vec<Condition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_generation: Option<i64>,
+    /// State of the backed-up volumes, read from the backup objects' status (VolSync
+    /// `ReplicationSource`: `lastSyncTime`, `lastSyncDuration`, `latestMoverStatus.result`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub backups: Vec<VolumeBackup>,
+}
+
+/// Backup state of one machine volume.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VolumeBackup {
+    /// `home`, `data` or `docker`.
+    pub volume: String,
+    /// Kind and name of the backup object the state comes from.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// RFC 3339 time of the last successful backup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_sync_time: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_sync_duration: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_sync_time: Option<String>,
+    /// Result of the last mover run (`Successful`, `Failed`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    /// Machine whose backup the volume was populated from on create.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restored_from: Option<String>,
 }

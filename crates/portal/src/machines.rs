@@ -1106,6 +1106,8 @@ struct DetailPage {
     error: Option<String>,
     shell: bool,
     online: bool,
+    /// Backup state of the volumes (`status.backups`); empty without backups.
+    backups: Vec<api::machine::VolumeBackup>,
 }
 
 fn machine_online(m: &Machine) -> bool {
@@ -1221,6 +1223,11 @@ async fn detail_page(
         notice,
         error,
         online,
+        backups: m
+            .status
+            .as_ref()
+            .map(|s| s.backups.clone())
+            .unwrap_or_default(),
     })
 }
 

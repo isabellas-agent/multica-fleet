@@ -226,6 +226,26 @@ async fn create_with_restore_source() {
 }
 
 #[tokio::test]
+async fn detail_shows_backups() {
+    let mut m = common::machine("web", "Online", false, &[]);
+    m["status"]["backups"] = json!([{
+        "volume": "home", "kind": "ReplicationSource", "name": "web-home",
+        "lastSyncTime": "2026-12-19T06:00:00Z", "lastSyncDuration": "1m2s",
+        "result": "Successful", "restoredFrom": "old"
+    }]);
+    let k = kube(vec![m]).await;
+    let s = alice();
+    let (st, _, body) = call(app(&k.uri()), get("/machines/web", &s)).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(body.contains("<h2>Backups</h2>"), "{body}");
+    assert!(body.contains(r#"<time datetime="2026-12-19T06:00:00Z">"#));
+    assert!(body.contains("state-ok\">Successful") && body.contains("<code>old</code>"));
+    let k = kube(vec![common::machine("web", "Online", false, &[])]).await;
+    let (_, _, body) = call(app(&k.uri()), get("/machines/web", &s)).await;
+    assert!(!body.contains("<h2>Backups</h2>"));
+}
+
+#[tokio::test]
 async fn limit_blocks_create() {
     let k = kube(vec![
         common::machine("a", "Online", false, &[]),

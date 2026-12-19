@@ -154,20 +154,25 @@ async fn resource(ctx: &Ctx, api_version: &str, kind: &str) -> Result<ApiResourc
     Ok(ar)
 }
 
-/// Renders and applies the objects for one PVC; returns the errors (empty = all applied).
+/// Renders and applies the objects for one PVC; returns the volume's backup state read from the
+/// applied objects' status, and the errors (empty = all applied).
 pub async fn apply_objects(
     ctx: &Ctx,
     pvc: &PersistentVolumeClaim,
     vars: &BackupVars<'_>,
-) -> Vec<String> {
+) -> (Option<api::machine::VolumeBackup>, Vec<String>) {
     let objs = match ctx.config.backup.render(vars) {
         Ok(o) => o,
         Err(e) => {
             tracing::warn!(pvc = %pvc.name_any(), error = %e, "rendering backup template failed");
-            return vec![format!("backup template: {e}")];
+            return (None, vec![format!("backup template: {e}")]);
         }
     };
-    apply_rendered(ctx, vars, objs, &pvc_owner(pvc)).await
+    let (applied, errors) = apply_rendered(ctx, vars, objs, &pvc_owner(pvc)).await;
+    let state = applied
+        .iter()
+        .find_map(|o| api::backup::volume_backup(vars.volume, o));
+    (state, errors)
 }
 
 /// Prepares the restore of a selected volume whose PVC does not exist yet: resolves the source
@@ -215,7 +220,7 @@ pub async fn prepare_restore(
     let objs = cfg
         .render_restore(&vars)
         .map_err(|e| format!("restore template: {e}"))?;
-    let errors = apply_rendered(ctx, &vars, objs, &owner).await;
+    let (_, errors) = apply_rendered(ctx, &vars, objs, &owner).await;
     if !errors.is_empty() {
         return Err(errors.join("; "));
     }
@@ -225,13 +230,15 @@ pub async fn prepare_restore(
         .transpose()
 }
 
-/// Applies rendered objects with `owner`; returns the errors.
+/// Applies rendered objects with `owner`; returns the applied objects (as the API server returned
+/// them, with status) and the errors.
 async fn apply_rendered(
     ctx: &Ctx,
     vars: &BackupVars<'_>,
     objs: Vec<Value>,
     owner: &OwnerReference,
-) -> Vec<String> {
+) -> (Vec<Value>, Vec<String>) {
+    let mut applied = vec![];
     let mut errors = vec![];
     for obj in objs {
         let (Some(api_version), Some(kind), Some(name)) = (
@@ -252,10 +259,14 @@ async fn apply_rendered(
         }
         .await;
         match res {
-            Ok(_) => {
+            Ok(o) => {
                 ctx.metrics
                     .backup_objects_applied
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if let Ok(mut v) = serde_json::to_value(&o) {
+                    v["kind"] = Value::String(kind.clone());
+                    applied.push(v);
+                }
             }
             Err(e) => {
                 ctx.metrics
@@ -266,7 +277,7 @@ async fn apply_rendered(
             }
         }
     }
-    errors
+    (applied, errors)
 }
 
 #[cfg(test)]
