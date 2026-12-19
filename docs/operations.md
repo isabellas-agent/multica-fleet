@@ -24,6 +24,7 @@ operation:
 |---|---|
 | `multica.appUrl` | Multica web app URL, passed to machines as `MULTICA_APP_URL` |
 | `portal.appName` | `FLEET_APP_NAME`: the name users see in the portal (page titles, brand and its initials mark, login-denied message, the "do not edit" note in Multica agent descriptions); unset = `multica-fleet`. Display only: chart, labels, images, CRD group, field managers and paths keep `multica-fleet` |
+| `portal.machineLogLines` | `FLEET_PORTAL_MACHINE_LOG_LINES`: number of container log lines shown in a machine's Logs tab (default `500`, positive integer); "Download log" still returns the full current pod log |
 | `portal.claudeLimitsUrl`, `portal.opencodeGoUrl` | endpoints the portal asks for subscription plan limits (defaults: Anthropic's OAuth usage, OpenCode Go usage); the portal needs HTTPS egress to them; `off` disables one |
 | `portal.claudeProbeUrl`, `portal.claudeProbeModel` | Claude plan-limit fallback when the OAuth usage endpoint refuses (429, or 403 for `claude setup-token` tokens): a 1-token Messages API request whose `anthropic-ratelimit-unified-*` headers carry the 5-hour and weekly windows (defaults: `https://api.anthropic.com/v1/messages`, `claude-haiku-5-5`); at most one request per subscription per 5 minutes while the Usage page is open; `off` disables it |
 | `machine.maxMachinesPerUser` | `pods` quota per account and the portal's machine limit |

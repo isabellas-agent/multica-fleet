@@ -1394,8 +1394,6 @@ async fn upload(
 /// Container whose stdout/stderr is the machine pod's log: entrypoint, `fleet-agent` and the
 /// daemon (its `daemon.log`/`daemon.err.log` are followed into the container output).
 const LOG_CONTAINER: &str = "machine";
-/// The machine page shows the tail; the download link returns the full current pod log.
-const LOG_DISPLAY_LINES: i64 = 500;
 
 #[derive(Template)]
 #[template(path = "_machine_logs.html")]
@@ -1403,7 +1401,7 @@ struct LogsPartial {
     machine: String,
     log: String,
     error: Option<String>,
-    tail_lines: i64,
+    tail_lines: u32,
 }
 
 /// Reads the log of the machine's pod (`<machine>-0`, container `machine`). Errors are logged with
@@ -1453,7 +1451,8 @@ async fn logs(
         Err(r) => return Ok(r),
     };
     get_machine(&st, &a, &name).await?.ok_or_else(not_found)?;
-    let (log, error) = match read_log(&st, &a, &name, Some(LOG_DISPLAY_LINES)).await {
+    let lines = st.0.config.portal_machine_log_lines;
+    let (log, error) = match read_log(&st, &a, &name, Some(i64::from(lines))).await {
         Ok(log) => (log, None),
         Err((_, message)) => (String::new(), Some(message)),
     };
@@ -1462,7 +1461,7 @@ async fn logs(
             machine: name,
             log,
             error,
-            tail_lines: LOG_DISPLAY_LINES,
+            tail_lines: lines,
         }
         .render()?,
     )

@@ -35,6 +35,9 @@ pub struct Config {
     /// File with ≥64 random bytes; encrypts and signs the session cookie.
     pub portal_session_key_file: Option<String>,
     pub portal_session_ttl: Duration,
+    /// Lines shown in the machine Logs tab (`FLEET_PORTAL_MACHINE_LOG_LINES`); the download
+    /// still returns the full pod log.
+    pub portal_machine_log_lines: u32,
     /// Directory for the audit log (daily JSONL files); unset = log output only.
     pub portal_audit_dir: Option<String>,
     /// Maximum size of one audit JSONL segment before rotating within a day.
@@ -200,6 +203,18 @@ impl Config {
             portal_listen: r.string("FLEET_PORTAL_LISTEN", "0.0.0.0:8080"),
             portal_session_key_file: r.opt("FLEET_PORTAL_SESSION_KEY_FILE"),
             portal_session_ttl: r.duration("FLEET_PORTAL_SESSION_TTL", "8h")?,
+            portal_machine_log_lines: {
+                let var = "FLEET_PORTAL_MACHINE_LOG_LINES";
+                let n = r.u32(var, 500)?;
+                if n == 0 {
+                    return Err(ConfigError::Invalid {
+                        var,
+                        value: "0".into(),
+                        expected: "a positive integer like 500",
+                    });
+                }
+                n
+            },
             portal_audit_dir: r.opt("FLEET_PORTAL_AUDIT_DIR"),
             portal_audit_max_file_size: {
                 let var = "FLEET_PORTAL_AUDIT_MAX_FILE_SIZE";
@@ -563,6 +578,7 @@ mod tests {
         assert!(c.portal_require_email_match);
         assert_eq!(c.portal_listen, "0.0.0.0:8080");
         assert_eq!(c.portal_session_ttl, Duration::from_secs(8 * 3600));
+        assert_eq!(c.portal_machine_log_lines, 500);
         assert_eq!(c.portal_audit_max_file_size, 64 * 1024 * 1024);
         assert_eq!(c.portal_audit_max_total_size, 512 * 1024 * 1024);
         assert_eq!(c.machine_runtime_class, "kata-qemu");
@@ -665,6 +681,7 @@ mod tests {
             ("FLEET_STORAGE_CLASS", "  "),
             ("FLEET_PORTAL_AUDIT_MAX_FILE_SIZE", "32Mi"),
             ("FLEET_PORTAL_AUDIT_MAX_TOTAL_SIZE", "0"),
+            ("FLEET_PORTAL_MACHINE_LOG_LINES", "1200"),
         ])
         .unwrap();
         assert_eq!(c.machine_image, "img:2");
@@ -673,7 +690,10 @@ mod tests {
         assert_eq!(c.storage_class, None);
         assert_eq!(c.portal_audit_max_file_size, 32 * 1024 * 1024);
         assert_eq!(c.portal_audit_max_total_size, 0);
+        assert_eq!(c.portal_machine_log_lines, 1200);
         assert!(cfg(&[("FLEET_PORTAL_AUDIT_MAX_FILE_SIZE", "0")]).is_err());
+        assert!(cfg(&[("FLEET_PORTAL_MACHINE_LOG_LINES", "0")]).is_err());
+        assert!(cfg(&[("FLEET_PORTAL_MACHINE_LOG_LINES", "many")]).is_err());
         assert!(matches!(
             cfg(&[("FLEET_MACHINE_UPDATE_WAIT", "6 hours")]),
             Err(ConfigError::Invalid {

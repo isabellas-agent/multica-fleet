@@ -29,15 +29,20 @@ fn app(kube: &str) -> axum::Router {
 }
 
 fn app_a(kube: &str, agent: Option<String>) -> axum::Router {
+    app_cfg(kube, agent, &[])
+}
+
+fn app_cfg(kube: &str, agent: Option<String>, extra: &[(&str, &str)]) -> axum::Router {
     let providers = format!(
         "providers: [{{id: kanidm, displayName: Kanidm, issuer: '{ISSUER}', clientID: c, clientSecretRef: {{name: s, key: k}}}}]"
     );
+    let mut vars = vec![
+        ("FLEET_MULTICA_SERVER_URL", "http://multica"),
+        ("FLEET_DEFAULT_MAX_MACHINES_PER_USER", "2"),
+    ];
+    vars.extend_from_slice(extra);
     router(Portal {
-        config: api::Config::from_vars([
-            ("FLEET_MULTICA_SERVER_URL", "http://multica"),
-            ("FLEET_DEFAULT_MAX_MACHINES_PER_USER", "2"),
-        ])
-        .unwrap(),
+        config: api::Config::from_vars(vars).unwrap(),
         providers: providers::parse(&providers).unwrap(),
         cookie: cookie_cfg(),
         oidc: portal::oidc::Oidc::new("https://portal.test", Default::default()),
@@ -352,6 +357,7 @@ async fn machine_page_and_upload_use_the_derived_token() {
     let (st, _, body) = call(a(), get("/machines/web/logs", &s)).await;
     assert_eq!(st, StatusCode::OK, "{body}");
     assert!(body.contains("entrypoint ready"), "{body}");
+    assert!(body.contains("Last 500 lines"), "{body}");
     assert!(
         body.contains(r#"href="/machines/web/logs/download""#) && body.contains("Download log"),
         "{body}"
@@ -1158,6 +1164,32 @@ async fn blocked_account_denied_everywhere_but_admin_can_manage() {
     .await;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert!(body.contains("unblock it before resuming"), "{body}");
+}
+
+#[tokio::test]
+async fn machine_log_tail_lines_are_configurable() {
+    use wiremock::matchers::{method, path, query_param};
+    use wiremock::{Mock, ResponseTemplate};
+    let k = kube(vec![common::machine("web", "Online", false, &[])]).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v1/namespaces/fleet-alice-1/pods/web-0/log"))
+        .and(query_param("container", "machine"))
+        .and(query_param("tailLines", "1234"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("custom tail\n"))
+        .mount(&k)
+        .await;
+    let s = alice();
+    let app = || {
+        app_cfg(
+            &k.uri(),
+            None,
+            &[("FLEET_PORTAL_MACHINE_LOG_LINES", "1234")],
+        )
+    };
+    let (st, _, body) = call(app(), get("/machines/web/logs", &s)).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(body.contains("Last 1234 lines"), "{body}");
+    assert!(body.contains("custom tail"), "{body}");
 }
 
 #[tokio::test]
