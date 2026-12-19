@@ -81,7 +81,8 @@ pub async fn server_version(http: &reqwest::Client, base_url: &str) -> Result<Op
     Ok(c.server_version.filter(|v| !v.trim().is_empty()))
 }
 
-/// `a < b` for versions like `v0.14.3` / `0.15.0` (leading `v`, pre-release suffix ignored).
+/// `a < b` for versions like `v0.14.3` / `0.15.0` (leading `v`, pre-release suffix ignored;
+/// missing parts count as 0, so `0.15` equals `0.15.0`).
 pub fn version_older(a: &str, b: &str) -> bool {
     let parts = |v: &str| -> Vec<u64> {
         v.trim()
@@ -93,7 +94,11 @@ pub fn version_older(a: &str, b: &str) -> bool {
             .map(|p| p.parse().unwrap_or(0))
             .collect()
     };
-    parts(a) < parts(b)
+    let (mut a, mut b) = (parts(a), parts(b));
+    let n = a.len().max(b.len());
+    a.resize(n, 0);
+    b.resize(n, 0);
+    a < b
 }
 
 /// Startup check: warns when the server is older than [`MULTICA_VERSION`] or unreachable.
@@ -712,6 +717,8 @@ mod tests {
         assert!(!version_older("v0.15.0", "0.15.0"));
         assert!(!version_older("0.15.1-rc1", "0.15.0"));
         assert!(!version_older("1.0.0", "0.15.0"));
+        assert!(!version_older("0.15", "0.15.0"));
+        assert!(version_older("0.14", "0.14.1"));
     }
 
     #[tokio::test]
