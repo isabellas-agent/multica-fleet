@@ -681,8 +681,18 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
     }
     .and_then(main_container)
     .and_then(|c| c.image.clone());
+    let placement = (cfg.handoff_mode(&account) == api::HandoffMode::Rwo)
+        .then(|| pod.as_ref().and_then(unschedulable))
+        .flatten()
+        .map(|msg| handoff_placement_message(&msg, &account_nodes(&all, &ns, &name)));
     let ready = match (&drain_error, phase) {
         (Some(e), _) => Condition::new("Ready", false, "DrainFailed", e.clone()),
+        (None, _) if placement.is_some() => Condition::new(
+            "Ready",
+            false,
+            "HandoffPlacement",
+            placement.clone().unwrap_or_default(),
+        ),
         (None, MachinePhase::Online) => Condition::new("Ready", true, "Online", "daemon online"),
         (None, MachinePhase::Failed) => Condition::new(
             "Ready",
@@ -828,6 +838,46 @@ pub async fn sweep_volumes(account: &Account, ctx: &Ctx, ns: &str) -> Result<(),
         }
     }
     Ok(())
+}
+
+/// Scheduler message of a pod that cannot be placed (`PodScheduled=False`, `Unschedulable`).
+fn unschedulable(pod: &Pod) -> Option<String> {
+    pod.status
+        .as_ref()?
+        .conditions
+        .as_ref()?
+        .iter()
+        .find(|c| {
+            c.type_ == "PodScheduled"
+                && c.status == "False"
+                && c.reason.as_deref() == Some("Unschedulable")
+        })
+        .map(|c| c.message.clone().unwrap_or_default())
+}
+
+/// Nodes the other machines of the namespace (= account) run on, sorted, without duplicates.
+fn account_nodes(all: &[Machine], ns: &str, own: &str) -> Vec<String> {
+    let mut nodes: Vec<String> = all
+        .iter()
+        .filter(|m| m.namespace().as_deref() == Some(ns) && m.name_any() != own)
+        .filter_map(|m| m.status.as_ref()?.node.clone())
+        .collect();
+    nodes.sort();
+    nodes.dedup();
+    nodes
+}
+
+/// Handoff mode `rwo` keeps all machines of an account on one node; say why this one waits.
+fn handoff_placement_message(scheduler: &str, nodes: &[String]) -> String {
+    let wanted = match nodes {
+        [] => "one node".to_string(),
+        n => format!("node {}", n.join(", ")),
+    };
+    format!(
+        "handoff mode rwo: all machines of this account must run on {wanted} (shared \
+         ReadWriteOnce volume), which has no room or does not match this machine's profile: \
+         {scheduler}"
+    )
 }
 
 /// Next step of deleting a machine.
@@ -1095,6 +1145,43 @@ spec:
           env: [{name: A, value: "1"}]
 status: {replicas: 1, readyReplicas: 1}
 "#;
+
+    #[test]
+    fn rwo_placement_explains_the_unschedulable_pod() {
+        let pod: Pod = serde_json::from_value(serde_json::json!({
+            "metadata": {"name": "web-0"},
+            "status": {"conditions": [{
+                "type": "PodScheduled", "status": "False", "reason": "Unschedulable",
+                "message": "0/3 nodes are available: 1 Insufficient memory"
+            }]}
+        }))
+        .unwrap();
+        assert_eq!(
+            unschedulable(&pod).as_deref(),
+            Some("0/3 nodes are available: 1 Insufficient memory")
+        );
+        assert!(unschedulable(&Pod::default()).is_none());
+        let m = |ns: &str, name: &str, node: Option<&str>| {
+            let mut m = Machine::new(name, Default::default());
+            m.metadata.namespace = Some(ns.into());
+            m.status = Some(api::machine::MachineStatus {
+                node: node.map(String::from),
+                ..Default::default()
+            });
+            m
+        };
+        let all = [
+            m("fleet-alice", "web", None),
+            m("fleet-alice", "db", Some("n2")),
+            m("fleet-alice", "ci", Some("n2")),
+            m("fleet-bob", "x", Some("n1")),
+        ];
+        let nodes = account_nodes(&all, "fleet-alice", "web");
+        assert_eq!(nodes, ["n2"]);
+        let msg = handoff_placement_message("no room", &nodes);
+        assert!(msg.contains("must run on node n2") && msg.ends_with("no room"));
+        assert!(handoff_placement_message("x", &[]).contains("on one node"));
+    }
 
     #[test]
     fn account_from_namespace() {

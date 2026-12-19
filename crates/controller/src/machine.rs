@@ -12,11 +12,11 @@ use k8s_openapi::ByteString;
 use k8s_openapi::api::apps::v1::{StatefulSet, StatefulSetSpec};
 use k8s_openapi::api::core::v1::{
     Affinity, ConfigMapVolumeSource, Container, EmptyDirVolumeSource, EnvFromSource, EnvVar,
-    NodeAffinity, NodeSelector, NodeSelectorRequirement, NodeSelectorTerm, PersistentVolumeClaim,
-    PersistentVolumeClaimSpec, PersistentVolumeClaimVolumeSource, PodAffinity, PodAffinityTerm,
-    PodSecurityContext, PodSpec, PodTemplateSpec, ResourceRequirements, Secret, SecretEnvSource,
-    SecretVolumeSource, SecurityContext, Service, ServicePort, ServiceSpec, Toleration, Volume,
-    VolumeDevice, VolumeMount, VolumeResourceRequirements,
+    PersistentVolumeClaim, PersistentVolumeClaimSpec, PersistentVolumeClaimVolumeSource,
+    PodAffinity, PodAffinityTerm, PodSecurityContext, PodSpec, PodTemplateSpec,
+    ResourceRequirements, Secret, SecretEnvSource, SecretVolumeSource, SecurityContext, Service,
+    ServicePort, ServiceSpec, Toleration, Volume, VolumeDevice, VolumeMount,
+    VolumeResourceRequirements,
 };
 use k8s_openapi::api::networking::v1::{
     IPBlock, NetworkPolicy, NetworkPolicyEgressRule, NetworkPolicyPeer, NetworkPolicyPort,
@@ -164,18 +164,15 @@ fn egress_rules(profile: &MachineProfileSpec) -> Vec<NetworkPolicyEgressRule> {
 pub const HOSTNAME_LABEL: &str = "kubernetes.io/hostname";
 
 /// Handoff mode `rwo`: every machine of the account must run on the node that has the
-/// ReadWriteOnce volume attached. A required pod affinity to the account's other machines keeps
-/// them together; once the controller has pinned a node (`Account.status.handoffNode`), a
-/// required node affinity names it, so a start with no machine running cannot pick another node.
+/// ReadWriteOnce volume attached. A required pod affinity to the account's machines on
+/// `kubernetes.io/hostname` keeps them together: the scheduler places pods one at a time, so the
+/// first one may go anywhere (it matches its own term) and every later one follows it. A
+/// node-local volume (local-path, TopoLVM) pins all of them to its node by itself. No node name is
+/// written into the template, so moving to another node never restarts running machines.
 pub fn handoff_affinity(account: &Account, cfg: &Config) -> Option<Affinity> {
     if cfg.handoff_mode(account) != HandoffMode::Rwo {
         return None;
     }
-    let node = account
-        .status
-        .as_ref()
-        .and_then(|s| s.handoff_node.clone())
-        .filter(|n| !n.is_empty());
     Some(Affinity {
         pod_affinity: Some(PodAffinity {
             required_during_scheduling_ignored_during_execution: Some(vec![PodAffinityTerm {
@@ -189,19 +186,6 @@ pub fn handoff_affinity(account: &Account, cfg: &Config) -> Option<Affinity> {
                 topology_key: HOSTNAME_LABEL.into(),
                 ..Default::default()
             }]),
-            ..Default::default()
-        }),
-        node_affinity: node.map(|n| NodeAffinity {
-            required_during_scheduling_ignored_during_execution: Some(NodeSelector {
-                node_selector_terms: vec![NodeSelectorTerm {
-                    match_expressions: Some(vec![NodeSelectorRequirement {
-                        key: HOSTNAME_LABEL.into(),
-                        operator: "In".into(),
-                        values: Some(vec![n]),
-                    }]),
-                    ..Default::default()
-                }],
-            }),
             ..Default::default()
         }),
         ..Default::default()
@@ -761,18 +745,6 @@ spec:
         let sel = term.label_selector.as_ref().unwrap();
         assert_eq!(sel.match_labels.as_ref().unwrap()[ACCOUNT_LABEL], "alice");
         assert!(got.node_affinity.is_none());
-        a.status = Some(api::AccountStatus {
-            handoff_node: Some("n1".into()),
-            ..Default::default()
-        });
-        let node = aff(&a).unwrap().node_affinity.unwrap();
-        let terms = node
-            .required_during_scheduling_ignored_during_execution
-            .unwrap()
-            .node_selector_terms;
-        let req = &terms[0].match_expressions.as_ref().unwrap()[0];
-        assert_eq!(req.key, HOSTNAME_LABEL);
-        assert_eq!(req.values.as_deref(), Some(&["n1".to_string()][..]));
     }
 
     #[test]

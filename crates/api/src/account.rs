@@ -159,8 +159,4 @@ pub struct AccountStatus {
     pub conditions: Vec<Condition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_generation: Option<i64>,
-    /// Handoff mode `rwo`: the node all machines of the account are pinned to (written by the
-    /// controller; empty until the first machine is scheduled).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub handoff_node: Option<String>,
 }

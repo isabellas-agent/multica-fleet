@@ -162,12 +162,6 @@ spec:
                   - type
                   type: object
                 type: array
-              handoffNode:
-                description: |-
-                  Handoff mode `rwo`: the node all machines of the account are pinned to (written by the
-                  controller; empty until the first machine is scheduled).
-                nullable: true
-                type: string
               namespace:
                 nullable: true
                 type: string

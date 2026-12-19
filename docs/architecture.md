@@ -143,9 +143,14 @@ the new run would start cold: other workdir, own per-agent home. `agent-sandbox`
   - `rwx` (default): `ReadWriteMany` PVC `handoff`; machines run on any node.
   - `rwo`: `ReadWriteOnce` PVC `handoff-rwo` (`storage.handoffRwoStorageClassName`, empty =
     `storage.storageClassName`) for clusters without RWX storage. All machines of the account
-    must share one node: their pods get a required pod affinity to the account's other machines
-    (`kubernetes.io/hostname`) and, once pinned, a required node affinity to
-    `Account.status.handoffNode`.
+    must share one node: their pods get a required pod affinity to the account's machines
+    (`kubernetes.io/hostname`). The scheduler places pods one at a time, so the first machine may
+    land on any node and every later one follows it; a node-local volume (local-path, TopoLVM)
+    pins them to its node by itself. No node name goes into the pod template, so a move never
+    restarts running machines. A machine that cannot join the others (node full, profile
+    `nodeSelector`/taints excluding that node, or its own node-local `home`/`data` volume on another
+    node) stays Pending with `Ready=False`, reason `HandoffPlacement`, naming the node and the
+    scheduler message.
   - `local`: no shared PVC; each machine keeps its ledger in `/data/handoff`
     (`AGENT_SANDBOX_HANDOFF_DIR`), so handoff works only between agents of the same machine.
   - `off`: no shared PVC and `AGENT_SANDBOX_HANDOFF=off` on the machines.
