@@ -132,7 +132,10 @@ pub fn parse(yaml: &str) -> Result<Vec<Provider>, Invalid> {
         if !p.scopes.iter().any(|s| s == "openid") {
             return Err(Invalid(format!("{}: scopes must contain openid", p.id)));
         }
-        if p.client_id.is_empty() || p.client_secret_ref.name.is_empty() {
+        if p.client_id.trim().is_empty()
+            || p.client_secret_ref.name.trim().is_empty()
+            || p.client_secret_ref.key.trim().is_empty()
+        {
             return Err(Invalid(format!(
                 "{}: clientID and clientSecretRef are required",
                 p.id

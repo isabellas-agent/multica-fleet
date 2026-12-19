@@ -238,6 +238,7 @@ pub fn claude_tokens(src: &Sources) -> Vec<Found> {
         add(&mut found, t, CLAUDE_TOKEN_VAR.into(), false);
     }
     add_profiles(&mut found, &src.profiles_dir, CLAUDE_TOKEN_VAR);
+    add_profiles(&mut found, &src.profiles_dir, "ANTHROPIC_OAUTH_TOKEN");
     found
 }
 

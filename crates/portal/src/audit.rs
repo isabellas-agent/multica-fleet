@@ -244,6 +244,9 @@ impl Audit {
 
     /// Newest events first, at most `limit`, optionally filtered (audit page).
     pub async fn recent_where(&self, limit: usize, keep: impl Fn(&Event) -> bool) -> Vec<Event> {
+        if limit == 0 {
+            return vec![];
+        }
         let Some(dir) = &self.dir else { return vec![] };
         let Ok(mut rd) = tokio::fs::read_dir(dir).await else {
             return vec![];

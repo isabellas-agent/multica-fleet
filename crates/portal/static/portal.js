@@ -475,7 +475,8 @@
       var m = cli && form.querySelector('input[name=method_' + cli + ']:checked');
       try {
         localStorage.setItem(KEY, JSON.stringify({
-          name: field('name').value, harness: cli, description: field('description').value, method: m ? m.value : ''
+          name: field('name').value, harness: cli,
+          description: field('description') ? field('description').value : '', method: m ? m.value : ''
         }));
       } catch (e) {}
     }
@@ -489,7 +490,7 @@
     try { d = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { d = null; }
     if (!d) return;
     field('name').value = d.name || '';
-    field('description').value = d.description || '';
+    if (field('description')) field('description').value = d.description || '';
     var sel = field('harness');
     if (sel && d.harness) { sel.value = d.harness; showCredential(sel); }
     if (d.method) {

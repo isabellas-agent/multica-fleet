@@ -1799,11 +1799,10 @@ fn rewrite_rpc(cli: &str, resume: &str, line: &str) -> Option<String> {
     if method != from && method != to {
         return None;
     }
-    let target_method = to;
-    if method == to && resume.is_empty() {
+    if resume.is_empty() {
         return None;
     }
-    v["method"] = json!(target_method);
+    v["method"] = json!(to);
     if !v.get("params").is_some_and(Value::is_object) {
         v["params"] = json!({});
     }

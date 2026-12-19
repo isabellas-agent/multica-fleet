@@ -260,9 +260,7 @@ pub fn read_opencode(sqlite3: &str, db: &Path, cwd: &str) -> Option<Reading> {
             };
             opencode_reading(&data)
         });
-        if found.is_some() || !rows.is_empty() {
-            return found;
-        }
+        return found;
     }
     None
 }
@@ -536,13 +534,7 @@ pub fn locate(v: &ProcView) -> Option<PathBuf> {
 
 /// Reads `source` for a CLI and fills the window from catalogs and the fallback table.
 pub fn read(v: &ProcView, source: &Path, sqlite3: &str) -> Option<Reading> {
-    let model_arg = v
-        .argv
-        .iter()
-        .position(|a| a == "--model" || a == "-m")
-        .and_then(|i| v.argv.get(i + 1))
-        .cloned()
-        .unwrap_or_default();
+    let model_arg = v.arg(&["--model", "-m"]).unwrap_or_default().to_string();
     let mut r = match v.cli {
         "claude" => read_claude(source)?,
         "codex" => read_codex(source)?,
@@ -856,6 +848,22 @@ mod tests {
         assert!(st.success());
         assert_eq!(read_opencode("sqlite3", &db, "/w/a").unwrap().used, 200);
         assert_eq!(read_opencode("sqlite3", &db, "/w/b").unwrap().used, 999);
+        // a workspace with sessions but no assistant usage must not fall back to another cwd
+        let db2 = d.path().join("empty.db");
+        let sql2 = format!(
+            "CREATE TABLE session (id TEXT, directory TEXT); CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, data TEXT);\
+             INSERT INTO session VALUES ('s1','/w/empty'); {}",
+            msg("m9", "s2", 1, 999)
+        );
+        assert!(
+            std::process::Command::new("sqlite3")
+                .arg(&db2)
+                .arg(sql2)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(read_opencode("sqlite3", &db2, "/w/empty").is_none());
     }
 
     #[test]

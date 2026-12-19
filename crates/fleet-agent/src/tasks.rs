@@ -104,6 +104,21 @@ fn task_of(path: &Path, root: &Path) -> Option<(String, String)> {
     Some((ws, task))
 }
 
+/// Value of `--model` / `-m` (`--model=<value>` included) from a CLI command line.
+pub(crate) fn model_arg(argv: &[String]) -> String {
+    argv.iter()
+        .enumerate()
+        .find_map(|(i, a)| {
+            if a == "--model" || a == "-m" {
+                return argv.get(i + 1).cloned();
+            }
+            a.strip_prefix("--model=")
+                .or_else(|| a.strip_prefix("-m="))
+                .map(String::from)
+        })
+        .unwrap_or_default()
+}
+
 fn read_json(path: &Path) -> Value {
     std::fs::read(path)
         .ok()
@@ -177,15 +192,7 @@ pub fn agent_tasks(
         };
         let info = &procs[&pid];
         let argv = &info.argv;
-        let model = ["--model", "-m"]
-            .iter()
-            .find_map(|flag| {
-                let i = argv[..argv.len().saturating_sub(1)]
-                    .iter()
-                    .position(|a| a == flag)?;
-                Some(argv[i + 1].clone())
-            })
-            .unwrap_or_default();
+        let model = model_arg(argv);
         let mut children: Vec<String> = members
             .iter()
             .filter(|m| **m != pid)

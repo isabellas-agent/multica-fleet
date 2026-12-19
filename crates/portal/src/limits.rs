@@ -43,12 +43,10 @@ pub const GO_LABEL: &str = "OpenCode Go";
 /// The credentials of a subscription that have limits to ask for.
 pub fn credentials(sub: &Subscription, now: f64) -> Vec<(Kind, String)> {
     let mut out = vec![];
-    if let Some(t) = sub
-        .vars
-        .get(CLAUDE_TOKEN_VAR)
-        .filter(|t| !t.trim().is_empty())
-    {
-        out.push((Kind::Claude, t.trim().to_string()));
+    for var in [CLAUDE_TOKEN_VAR, "ANTHROPIC_OAUTH_TOKEN"] {
+        if let Some(t) = sub.vars.get(var).filter(|t| !t.trim().is_empty()) {
+            out.push((Kind::Claude, t.trim().to_string()));
+        }
     }
     if let Some(k) = sub
         .vars

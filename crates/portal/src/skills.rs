@@ -956,10 +956,15 @@ fn uploaded_name(path: &str, text: &str) -> Option<String> {
         .collect();
     let base = parts.last()?;
     let lower = base.to_ascii_lowercase();
-    let stem = lower
-        .strip_suffix(".markdown")
-        .or_else(|| lower.strip_suffix(".md"))?;
-    if stem == "skill" {
+    let suffix_len = if lower.ends_with(".markdown") {
+        9
+    } else if lower.ends_with(".md") {
+        3
+    } else {
+        return None;
+    };
+    let stem = &base[..base.len() - suffix_len];
+    if stem.eq_ignore_ascii_case("skill") {
         if parts.len() >= 2 {
             let parent = parts[parts.len() - 2];
             if valid_name(parent) {
@@ -1033,7 +1038,7 @@ fn add_skill_file(
 fn zip_name_hint(filename: &str) -> Option<String> {
     let path = filename.replace('\\', "/");
     let base = path.rsplit('/').next()?;
-    if base.len() <= 4 || !base[base.len() - 4..].eq_ignore_ascii_case(".zip") {
+    if !base.to_ascii_lowercase().ends_with(".zip") || base.len() <= 4 {
         return None;
     }
     let stem = &base[..base.len() - 4];
@@ -1570,6 +1575,7 @@ mod tests {
             uploaded_name("folder/sub/thing.markdown", "x"),
             Some("thing".into())
         );
+        assert_eq!(uploaded_name("MySkill.MD", "x"), Some("MySkill".into()));
         assert_eq!(uploaded_name("bad name.md", "x"), None);
         assert_eq!(uploaded_name("notes.txt", "x"), None);
         assert_eq!(

@@ -64,8 +64,21 @@ pub fn skill_name_ok(name: &str) -> bool {
 pub fn var_name_ok(name: &str) -> bool {
     VAR_NAME.is_match(name)
 }
+/// `FLEET_PI_<NAME>_KEY`: the generated `shared_<name>` profile carries a shared provider's
+/// Secret-referenced key in this variable, so it is the one FLEET_* name the machine mounts.
+fn shared_provider_key_var(name: &str) -> bool {
+    name.strip_prefix("FLEET_PI_")
+        .and_then(|rest| rest.strip_suffix("_KEY"))
+        .is_some_and(|mid| {
+            !mid.is_empty()
+                && mid
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        })
+}
+
 pub fn reserved_name(name: &str) -> bool {
-    RESERVED.is_match(name)
+    !shared_provider_key_var(name) && RESERVED.is_match(name)
 }
 pub fn clean_skillsets(raw: &Value) -> Vec<String> {
     let mut out = Vec::new();
@@ -105,7 +118,7 @@ pub fn check_var(name: &str, value: &Value) -> Result<(), String> {
             "invalid variable name {name:?}: letters, digits and _, not starting with a digit"
         ));
     }
-    if RESERVED.is_match(name) {
+    if reserved_name(name) {
         return Err(format!(
             "{name} cannot be set by a profile (reserved by the machine runtime)"
         ));
@@ -440,8 +453,13 @@ pub fn agent_chain(agent_id: &str, directory: &str) -> Result<Vec<String>, Strin
         return Ok(Vec::new());
     };
     let mut out: Vec<String> = Vec::new();
-    if let Some(shared) = entry.get("shared").and_then(Value::as_str) {
-        let name = format!("shared_{}", shared.trim());
+    if let Some(shared) = entry
+        .get("shared")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let name = format!("shared_{shared}");
         if PROFILE_NAME.is_match(&name) {
             out.push(name);
         }
@@ -614,7 +632,13 @@ pub fn load_declarative(directory: &str) -> (ProfileMap, Vec<LoadError>) {
                 &empty_map
             }
         };
-        for (var, value) in variables {
+        if variables.len() > MAX_VARS {
+            errors.push(LoadError {
+                file: base.clone(),
+                error: format!("profile {name}: at most {MAX_VARS} variables"),
+            });
+        }
+        for (var, value) in variables.iter().take(MAX_VARS) {
             if let Err(e) = check_var(var, value) {
                 errors.push(LoadError {
                     file: base.clone(),

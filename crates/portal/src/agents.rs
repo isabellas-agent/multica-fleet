@@ -1184,7 +1184,8 @@ pub fn checked_chain(
         if model.is_empty() {
             return Err(format!("Pick a model of shared provider {shared}."));
         }
-        if !model.starts_with(&format!("{shared}/")) {
+        let prefix = format!("{shared}/");
+        if !model.starts_with(&prefix) || model[prefix.len()..].trim().is_empty() {
             return Err(format!(
                 "Model {model} is not one of shared provider {shared}."
             ));
@@ -1460,13 +1461,18 @@ pub fn tool_summary(input: Option<&serde_json::Map<String, Value>>) -> String {
         "description",
         "prompt",
     ] {
-        if let Some(v) = input.get(key).and_then(Value::as_str) {
+        if let Some(v) = input
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|v| !v.trim().is_empty())
+        {
             return clip(v, 240);
         }
     }
     input
         .values()
-        .find_map(Value::as_str)
+        .filter_map(Value::as_str)
+        .find(|v| !v.trim().is_empty())
         .map(|v| clip(v, 240))
         .unwrap_or_default()
 }
@@ -1804,7 +1810,7 @@ pub fn models_of_shared(models: &[ModelEntry], shared: &str) -> Vec<ModelEntry> 
         .iter()
         .filter_map(|m| {
             let by_provider = m.provider == shared;
-            if !by_provider && m.id != shared && !m.id.starts_with(&prefix) {
+            if !by_provider && !m.id.starts_with(&prefix) {
                 return None;
             }
             let mut out = m.clone();
@@ -2280,6 +2286,12 @@ models:
             ModelEntry {
                 id: "gateway/combo-research".into(),
                 label: "Research".into(),
+                provider: "pi".into(),
+                ..Default::default()
+            },
+            ModelEntry {
+                id: "gateway".into(),
+                label: "not a model".into(),
                 provider: "pi".into(),
                 ..Default::default()
             },

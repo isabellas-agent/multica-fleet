@@ -1472,8 +1472,43 @@ mod tests {
         ] {
             assert!(profiles::reserved_name(reserved), "{reserved}");
         }
-        for ok in ["MY_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "AGENT_PROFILES_X"] {
+        for ok in [
+            "MY_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "AGENT_PROFILES_X",
+            "FLEET_PI_GATEWAY_KEY",
+        ] {
             assert!(!profiles::reserved_name(ok), "{ok}");
         }
+    }
+
+    #[test]
+    fn shared_provider_profile_carries_its_secret_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let profiles = dir.path().join("profiles");
+        std::fs::create_dir_all(&profiles).unwrap();
+        std::fs::write(
+            profiles.join("pi-providers"),
+            r#"{"providers":{"gateway":{"apiKey":"$FLEET_PI_GATEWAY_KEY","models":[]}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            profiles.join("shared_gateway.json"),
+            r#"{"description":"Shared provider gateway","vars":{"FLEET_PI_GATEWAY_KEY":"sk-secret"},"mcp":{},"skillsets":[]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            profiles.join("agents.map"),
+            r#"{"ag-1":{"shared":"gateway","profiles":[]}}"#,
+        )
+        .unwrap();
+        let mut e = env(&[
+            ("AGENT_PROFILES_DIR", profiles.to_str().unwrap()),
+            ("MULTICA_AGENT_ID", "ag-1"),
+            ("MULTICA_TASK_ID", "t"),
+        ]);
+        apply(&mut e, "pi", vec![]).unwrap();
+        assert_eq!(e["FLEET_PI_GATEWAY_KEY"], "sk-secret");
+        assert!(e["AGENT_SANDBOX_PASS_ENV"].contains("FLEET_PI_GATEWAY_KEY"));
     }
 }
