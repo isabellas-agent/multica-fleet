@@ -96,7 +96,7 @@
     <li class="item agent" id="agent-{{ ag.id }}">
       <div class="agent-avatar provider-{{ ag.provider }}" aria-hidden="true">{{ ag.name.chars().next().unwrap_or('?') }}</div>
       <div class="item-main">
-        <div class="item-title"><strong>{{ ag.name }}</strong> <span class="state state-{{ ag.activity.state }}">{{ ag.activity.state }}</span></div>
+        <div class="item-title"><strong><a href="/agents/{{ ag.id }}?ws={{ ws }}">{{ ag.name }}</a></strong> <span class="state state-{{ ag.activity.state }}">{{ ag.activity.state }}</span></div>
         <div class="agent-doing">{{ ag.activity.what }}{% if !ag.activity.when.is_empty() %} <span class="hint">· {{ ag.activity.when }}</span>{% endif %}</div>
         {% if let Some(c) = ag.context %}{% call ctx::inline(c) %}{% endcall %}{% endif %}
         <div class="item-meta">

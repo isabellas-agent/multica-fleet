@@ -347,7 +347,7 @@ Restores are a manual step of the backup tool: stop the machine (pause), restore
 | Update never applied | `status.pendingChanges` + `status.updateWaitingSince`; updates wait for active tasks, and `machine.maxParallelUpdates` limits parallel restarts |
 | Runtime stays online after machine deletion | finalizer conditions `Deleting` — `AgentsBound` means an agent is still bound to the runtime; finish or move it, then the controller deletes it and removes the finalizer |
 | Machine cannot be created | the create page maps quota refusals to a readable message; check `kubectl -n fleet-<acc> get resourcequota fleet -o yaml` |
-| Claude tasks say "Not logged in" | the agent needs an agent profile with `CLAUDE_CODE_OAUTH_TOKEN` (Agent profiles → Claude login token, profile `claude`), selected in the agent's dialog |
+| Claude tasks say "Not logged in" | open the agent's detail page → Environment variables and check `CLAUDE_CODE_OAUTH_TOKEN` is set: pick a Claude subscription on the agent (or an agent profile with the token). A stale saved login cannot shadow the token (the sandbox hides `.credentials.json` while a token is set) |
 | Portal login redirects or 500s | client secret in `fleet-system`, redirect URI `<portal.url>/auth/<id>/callback`, `portal.url` must be the public URL (cookies are `__Host-` over https) |
 | Portal cannot reach Multica / OIDC | NetworkPolicy, `SSL_CERT_FILE`/`caBundle` with a private CA |
 | Controller restarts with a failed liveness probe | its log names the loop (`machine loop has not reconciled for …`); usually a lost watch or an API server problem |

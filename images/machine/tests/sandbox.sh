@@ -69,6 +69,14 @@ S 'jq -e ".mcpServers | has(\"playwright\")" "$HOME/.claude/.claude.json" >/dev/
   || fail "browser MCPs not registered in the per-agent home"
 S '[ "$(cat "$HOME/.pi/agent/extensions/provider.ts")" = ext ]' || fail "Pi extensions of the runner not visible"
 blocked 'echo x > "$HOME/.pi/agent/extensions/provider.ts"'
+# a token subscription's env token wins over a stale saved .credentials.json in the per-agent home
+mkdir -p /data/agent-homes/agent1/.claude && echo '{"claudeAiOauth":{"accessToken":"stale"}}' > /data/agent-homes/agent1/.claude/.credentials.json
+(cd "$root/workdir" && env "${task_env[@]}" CLAUDE_CONFIG_DIR=/home/agent/.claude \
+  CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-test AGENT_SANDBOX_PASS_ENV=CLAUDE_CODE_OAUTH_TOKEN \
+  agent-sandbox bash -c '[ ! -s /home/agent/.claude/.credentials.json ]') \
+  || fail "token env did not hide a stale Claude credentials file"
+grep -q stale /data/agent-homes/agent1/.claude/.credentials.json || fail "stale Claude credentials file was changed on disk"
+rm -f /data/agent-homes/agent1/.claude/.credentials.json
 S 'cd repo && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m sandbox' || fail "worktree commit"
 (cd "$root/workdir" && env "${task_env[@]}" agent-sandbox bash -c 'cat /tmp/multica-mcp-test/mcp.json' \
   --mcp-config /tmp/multica-mcp-test/mcp.json) >/dev/null || fail "daemon temp file from the arguments not visible"

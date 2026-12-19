@@ -46,7 +46,7 @@ use crate::{AppError, AppState, page};
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/agents", get(list).post(create))
-        .route("/agents/{id}", post(update))
+        .route("/agents/{id}", get(detail).post(update))
         .route("/agents/{id}/delete", post(delete))
         .route("/agents/{id}/activity", get(activity))
         .route("/agents/{id}/stream", get(live))
@@ -442,6 +442,10 @@ impl AgentRow {
     pub fn uses(&self, profile: &str) -> bool {
         self.profiles.iter().any(|p| p == profile)
     }
+
+    pub fn missing(&self, profile: &str) -> bool {
+        self.missing_profiles.iter().any(|p| p == profile)
+    }
 }
 
 /// A subscription as the agent forms offer it.
@@ -768,6 +772,188 @@ pub fn union_models(lists: &[&[ModelEntry]]) -> Vec<ModelEntry> {
     out
 }
 
+/// One effective environment variable of an agent's task.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EnvVarView {
+    pub name: String,
+    pub value: String,
+    /// Credential from a subscription or shared provider: the agent detail page never prints it.
+    pub hidden: bool,
+    pub sources: Vec<String>,
+}
+
+/// One effective MCP server of an agent's task.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentMcpView {
+    pub name: String,
+    pub kind: String,
+    pub description: String,
+    pub sources: Vec<String>,
+    pub missing: bool,
+    /// Placeholders the server needs that the agent's effective variables do not provide.
+    pub missing_vars: Vec<String>,
+}
+
+/// One effective skill set of an agent's task.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentSkillSetView {
+    pub name: String,
+    pub skills: Vec<String>,
+    pub sources: Vec<String>,
+    pub missing: bool,
+}
+
+/// Effective task environment of an agent in application order: shared provider, subscription,
+/// then its agent profiles (later entries win, matching `agent-env-profile` on the machine).
+/// Values of subscriptions and shared-provider keys stay hidden on the page.
+pub fn effective_env(
+    stored: &BTreeMap<String, Value>,
+    subscription: &str,
+    shared: &str,
+    profiles: &[String],
+    shared_key_var: Option<&str>,
+) -> Vec<EnvVarView> {
+    let mut out: BTreeMap<String, EnvVarView> = BTreeMap::new();
+    let mut apply = |source: String, vars: BTreeMap<String, String>, hidden: bool| {
+        for (name, value) in vars {
+            match out.get_mut(&name) {
+                Some(v) => {
+                    v.value = value;
+                    v.hidden = if hidden { v.hidden } else { false };
+                    if !v.sources.contains(&source) {
+                        v.sources.push(source.clone());
+                    }
+                }
+                None => {
+                    out.insert(
+                        name.clone(),
+                        EnvVarView {
+                            name,
+                            value,
+                            hidden,
+                            sources: vec![source.clone()],
+                        },
+                    );
+                }
+            }
+        }
+    };
+    if let Some(var) = shared_key_var {
+        apply(
+            format!("shared provider {shared}"),
+            BTreeMap::from([(var.to_string(), String::new())]),
+            true,
+        );
+    }
+    if !subscription.is_empty() {
+        let entry = crate::subscriptions::entry_name(subscription);
+        if let Some(p) = stored.get(&entry) {
+            apply(
+                format!("subscription {subscription}"),
+                crate::secrets::vars_of(p),
+                true,
+            );
+        }
+    }
+    for name in profiles {
+        if !crate::secrets::is_profile(name) {
+            continue;
+        }
+        if let Some(p) = stored.get(name) {
+            apply(format!("profile {name}"), crate::secrets::vars_of(p), false);
+        }
+    }
+    out.into_values().collect()
+}
+
+/// Effective MCP servers an agent's profiles name, with their sources and unresolved variables.
+pub fn effective_mcp(
+    stored: &BTreeMap<String, Value>,
+    profiles: &[String],
+    views: &[crate::secrets::McpView],
+    env_names: &[String],
+) -> Vec<AgentMcpView> {
+    let mut out: BTreeMap<String, AgentMcpView> = BTreeMap::new();
+    for profile in profiles {
+        if !crate::secrets::is_profile(profile) {
+            continue;
+        }
+        let Some(entry) = stored.get(profile) else {
+            continue;
+        };
+        for name in crate::secrets::mcp_of(entry) {
+            let view = views.iter().find(|v| v.name == name);
+            let e = out.entry(name.clone()).or_insert_with(|| AgentMcpView {
+                name: name.clone(),
+                kind: String::new(),
+                description: String::new(),
+                sources: vec![],
+                missing: view.is_none(),
+                missing_vars: vec![],
+            });
+            if let Some(v) = view {
+                e.kind = v.kind.clone();
+                e.description = v.description.clone();
+                e.missing = false;
+                e.missing_vars = v
+                    .needs
+                    .iter()
+                    .filter(|n| !env_names.iter().any(|x| x == *n))
+                    .cloned()
+                    .collect();
+            }
+            let source = format!("profile {profile}");
+            if !e.sources.contains(&source) {
+                e.sources.push(source);
+            }
+        }
+    }
+    out.into_values().collect()
+}
+
+/// Effective skill sets of an agent's profiles, with the skills each set installs. `personal`
+/// maps a personal set's short name to its skills; `shared` maps a shared set's name to its skills.
+pub fn effective_skills(
+    stored: &BTreeMap<String, Value>,
+    profiles: &[String],
+    personal: &BTreeMap<String, Vec<String>>,
+    shared: &BTreeMap<String, Vec<String>>,
+) -> Vec<AgentSkillSetView> {
+    let mut order: Vec<String> = vec![];
+    let mut out: BTreeMap<String, AgentSkillSetView> = BTreeMap::new();
+    for profile in profiles {
+        if !crate::secrets::is_profile(profile) {
+            continue;
+        }
+        let Some(entry) = stored.get(profile) else {
+            continue;
+        };
+        for name in crate::secrets::skillsets_of(entry) {
+            if !order.contains(&name) {
+                order.push(name.clone());
+            }
+            let e = out.entry(name.clone()).or_insert_with(|| {
+                let skills = match name.strip_prefix("user-") {
+                    Some(short) => personal.get(short).cloned(),
+                    None => shared.get(&name).cloned(),
+                };
+                let missing = skills.is_none();
+                AgentSkillSetView {
+                    name: name.clone(),
+                    skills: skills.unwrap_or_default(),
+                    sources: vec![],
+                    missing,
+                }
+            });
+            let source = format!("profile {profile}");
+            if !e.sources.contains(&source) {
+                e.sources.push(source);
+            }
+        }
+    }
+    order.into_iter().filter_map(|n| out.remove(&n)).collect()
+}
+
 async fn list(
     State(st): State<AppState>,
     User(user): User,
@@ -897,6 +1083,177 @@ async fn list(
         ws,
         agents,
         error: q.error,
+    })?
+    .into_response())
+}
+
+#[derive(Deserialize, Default)]
+struct DetailQuery {
+    #[serde(default)]
+    ws: String,
+}
+
+#[derive(Template)]
+#[template(path = "agent_detail.html")]
+struct AgentDetailPage {
+    csrf: Option<String>,
+    user: Session,
+    machine_usage: Option<crate::machines::NavUsage>,
+    agent: AgentRow,
+    env: Vec<EnvVarView>,
+    mcp: Vec<AgentMcpView>,
+    skills: Vec<AgentSkillSetView>,
+    ws: String,
+}
+
+/// Agent detail: what the agent is doing and its effective task configuration — environment
+/// variables, MCP servers and skills — resolved from its subscription and agent profiles.
+async fn detail(
+    State(st): State<AppState>,
+    User(user): User,
+    Path(id): Path<String>,
+    Query(q): Query<DetailQuery>,
+) -> Result<Response, AppError> {
+    let a = match account(&st, &user).await? {
+        Ok(a) => a,
+        Err(r) => return Ok(r),
+    };
+    let server = st.0.config.multica_server_url.clone();
+    let acc = a.name_any();
+    let (workspaces, machines, stored, shared_all, all_mcp, shared_providers_all) = tokio::join!(
+        async {
+            let c = client(&st, &a).await?;
+            let w = c.workspaces().await.map_err(|e| multica_err(&server, e))?;
+            Ok::<_, AppError>((c, w))
+        },
+        fleet_runtimes(&st, &a),
+        crate::secrets::load_profiles(&st, &acc),
+        crate::shared_skillsets::all(&st),
+        crate::secrets::all_mcp(&st),
+        crate::shared_providers::all(&st),
+    );
+    let (c, workspaces) = workspaces?;
+    let (machines, stored) = (machines?, stored?);
+    let (shared_all, all_mcp, shared_providers_all) =
+        (shared_all?, all_mcp?, shared_providers_all?);
+    let Some(first) = workspaces.first().map(|w| w.id.clone()) else {
+        return Err(AppError(
+            StatusCode::NOT_FOUND,
+            "You are not a member of any Multica workspace.".into(),
+        ));
+    };
+    let mut candidates: Vec<String> = vec![];
+    if !q.ws.is_empty() && workspaces.iter().any(|w| w.id == q.ws) {
+        candidates.push(q.ws.clone());
+    }
+    for w in &workspaces {
+        if !candidates.contains(&w.id) {
+            candidates.push(w.id.clone());
+        }
+    }
+    if candidates.is_empty() {
+        candidates.push(first);
+    }
+    let mut found = None;
+    for ws in candidates {
+        let list = c.agents(&ws).await.map_err(|e| multica_err(&server, e))?;
+        if let Some(ag) = list.into_iter().find(|ag| ag.id == id) {
+            if machines.contains_key(&ag.runtime_id) {
+                found = Some((ws, ag));
+            }
+            break;
+        }
+    }
+    let Some((ws, ag)) = found else {
+        return Err(AppError(
+            StatusCode::NOT_FOUND,
+            "No such agent on your machines.".into(),
+        ));
+    };
+    let (runtimes, tasks) = tokio::join!(c.my_runtimes(&ws), c.agent_tasks(&ws, &id, 1));
+    let runtimes = runtimes.map_err(|e| multica_err(&server, e))?;
+    let rt = runtimes.iter().find(|r| r.id == ag.runtime_id);
+    let now = time::OffsetDateTime::now_utc();
+    let activity = match &tasks {
+        Ok(t) => activity_of(t.first(), now),
+        Err(e) => Activity {
+            state: "unknown".into(),
+            what: format!("status unavailable ({})", e.reason()),
+            when: String::new(),
+        },
+    };
+    let (subscription, shared, profiles) = assignment_of(&stored, &id);
+    let shared_providers =
+        crate::shared_providers::system_views(&shared_providers_all, &user.groups, false);
+    let shared_missing = !shared.is_empty() && !shared_providers.iter().any(|v| v.name == shared);
+    let shared_key_var =
+        (!shared.is_empty() && !shared_missing).then(|| api::pi_shared_provider::key_var(&shared));
+    let skillsets = effective_skillsets(&stored, &profiles);
+    let row = AgentRow {
+        skillsets,
+        missing_profiles: profiles
+            .iter()
+            .filter(|p| !stored.contains_key(*p))
+            .cloned()
+            .collect(),
+        subscription_missing: !subscription.is_empty()
+            && !stored.contains_key(&crate::subscriptions::entry_name(&subscription)),
+        shared_missing,
+        subscription,
+        shared,
+        profiles,
+        activity,
+        runtime: rt
+            .map(|r| r.custom_name.clone().unwrap_or_else(|| r.name.clone()))
+            .unwrap_or_default(),
+        provider: rt.map(|r| r.provider.clone()).unwrap_or_default(),
+        machine: machines.get(&ag.runtime_id).cloned().unwrap_or_default(),
+        handoff_direct_max_tokens: handoff_threshold_of(&stored, &id),
+        auto_compact_threshold: auto_compact_threshold_of(&stored, &id),
+        id: ag.id,
+        name: ag.name,
+        runtime_id: ag.runtime_id,
+        model: ag.model,
+        thinking_level: ag.thinking_level,
+        context: None,
+    };
+    let env = effective_env(
+        &stored,
+        &row.subscription,
+        &row.shared,
+        &row.profiles,
+        shared_key_var.as_deref(),
+    );
+    let env_names: Vec<String> = env.iter().map(|v| v.name.clone()).collect();
+    let mut mcp_views = crate::secrets::visible_mcp(&all_mcp, &user.groups);
+    mcp_views.extend(crate::secrets::user_views(&stored));
+    let mcp = effective_mcp(&stored, &row.profiles, &mcp_views, &env_names);
+    let personal: BTreeMap<String, Vec<String>> =
+        crate::skills::Store::new(&st.0.config.portal_skills_dir, &acc)
+            .ok()
+            .map(|s| s.list().into_iter().map(|x| (x.name, x.skills)).collect())
+            .unwrap_or_default();
+    let shared_skills: BTreeMap<String, Vec<String>> =
+        crate::shared_skillsets::system_views(&shared_all, &user.groups, false)
+            .into_iter()
+            .map(|v| {
+                (
+                    v.name,
+                    v.skills.into_iter().map(|s| s.name).collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+    let skills = effective_skills(&stored, &row.profiles, &personal, &shared_skills);
+    let machine_usage = Some(crate::machines::usage_for(&st, &a).await?);
+    Ok(page(AgentDetailPage {
+        csrf: Some(user.csrf.clone()),
+        user,
+        machine_usage,
+        agent: row,
+        env,
+        mcp,
+        skills,
+        ws,
     })?
     .into_response())
 }
@@ -1934,6 +2291,96 @@ mod tests {
     #[test]
     fn urls_and_profile_lists() {
         assert_eq!(urlencode("a b&c"), "a%20b%26c");
+    }
+
+    #[test]
+    fn effective_agent_configuration() {
+        let stored = BTreeMap::from([
+            (
+                "sub_max".to_string(),
+                json!({"harness": "claude", "vars": {
+                    "CLAUDE_CODE_OAUTH_TOKEN": "sk-secret", "SHARED": "same"
+                }}),
+            ),
+            (
+                "p1".to_string(),
+                json!({"vars": {"X": "1", "SHARED": "same"},
+                       "mcpServers": ["gitea", "gone"],
+                       "skillsets": ["user-mine", "team", "lost"]}),
+            ),
+        ]);
+        let env = effective_env(
+            &stored,
+            "max",
+            "",
+            &["p1".to_string()],
+            Some("FLEET_PI_GATEWAY_KEY"),
+        );
+        let env = env
+            .iter()
+            .map(|v| {
+                (
+                    v.name.as_str(),
+                    (v.hidden, v.value.as_str(), v.sources.clone()),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(
+            env["CLAUDE_CODE_OAUTH_TOKEN"],
+            (true, "sk-secret", vec!["subscription max".to_string()])
+        );
+        assert_eq!(env["X"], (false, "1", vec!["profile p1".to_string()]));
+        assert_eq!(
+            env["SHARED"].2,
+            vec!["subscription max".to_string(), "profile p1".to_string()]
+        );
+        assert!(!env["SHARED"].0);
+        assert_eq!(
+            env["FLEET_PI_GATEWAY_KEY"],
+            (true, "", vec!["shared provider ".to_string()])
+        );
+
+        let views = vec![crate::secrets::McpView {
+            name: "gitea".into(),
+            description: "Gitea".into(),
+            kind: "stdio".into(),
+            needs: vec!["GITEA_TOKEN".into(), "X".into()],
+            groups: vec![],
+            valid: Ok(()),
+        }];
+        let mcp = effective_mcp(
+            &stored,
+            &["p1".to_string()],
+            &views,
+            &env.keys().map(|s| s.to_string()).collect::<Vec<_>>(),
+        );
+        assert_eq!(mcp.len(), 2);
+        assert_eq!(mcp[0].name, "gitea");
+        assert_eq!(mcp[0].kind, "stdio");
+        assert_eq!(mcp[0].sources, ["profile p1"]);
+        assert_eq!(mcp[0].missing_vars, ["GITEA_TOKEN"]);
+        assert!(!mcp[0].missing);
+        assert_eq!(mcp[1].name, "gone");
+        assert!(mcp[1].missing);
+
+        let skills = effective_skills(
+            &stored,
+            &["p1".to_string()],
+            &BTreeMap::from([("mine".to_string(), vec!["s1".to_string()])]),
+            &BTreeMap::from([("team".to_string(), vec!["t1".to_string()])]),
+        );
+        let skills = skills
+            .iter()
+            .map(|s| (s.name.as_str(), s.skills.clone(), s.missing))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            skills,
+            vec![
+                ("user-mine", vec!["s1".to_string()], false),
+                ("team", vec!["t1".to_string()], false),
+                ("lost", vec![], true),
+            ]
+        );
     }
 
     fn plain<'a>(

@@ -546,6 +546,52 @@ async fn agents_on_own_machines() {
     assert_eq!(st, StatusCode::BAD_REQUEST);
 }
 
+#[tokio::test]
+async fn agent_detail_shows_effective_configuration() {
+    let (k, m) = (kube().await, multica().await);
+    let mut s = Session::new(
+        "kanidm",
+        "sub-1",
+        "a@x",
+        "Alice",
+        false,
+        Duration::from_secs(600),
+    );
+    s.groups = vec!["dev".into()];
+    let get = |uri: &str| {
+        Request::get(uri)
+            .header(header::COOKIE, cookie(&s))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let (st, _, body) = call(app(&k.uri(), &m.uri()), get("/agents/ag-1?ws=ws-1")).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(
+        body.contains("Coder") && body.contains("Claude Code"),
+        "{body}"
+    );
+    assert!(
+        body.contains("profile gitea") && body.contains("<code>X</code>"),
+        "{body}"
+    );
+    assert!(body.contains(r#"<code class="wrap">1</code>"#), "{body}");
+    assert!(body.contains("gitea") && body.contains("stdio"), "{body}");
+    assert!(body.contains("gone?"), "{body}");
+    assert!(
+        body.contains("Environment variables")
+            && body.contains("MCP servers")
+            && body.contains("Skills"),
+        "{body}"
+    );
+    // an agent on another machine's runtime is not visible here
+    let (st, _, _) = call(app(&k.uri(), &m.uri()), get("/agents/ag-2?ws=ws-1")).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    // without ws the route still finds the agent (single-workspace account)
+    let (st, _, body) = call(app(&k.uri(), &m.uri()), get("/agents/ag-1")).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(body.contains("Coder"), "{body}");
+}
+
 /// The working agent's context window from its machine's fleet-agent: an inline meter in the
 /// list and a `context` event in the live dialog (HOME-56).
 #[tokio::test]
