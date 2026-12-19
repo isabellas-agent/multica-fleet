@@ -984,3 +984,144 @@ async fn workspaces_and_maintenance_are_forwarded() {
         "{body}"
     );
 }
+
+#[tokio::test]
+async fn admin_blocks_and_unblocks_account() {
+    let mut web = common::machine("web", "Online", false, &[]);
+    web["metadata"]["namespace"] = json!("fleet-alice-1");
+    let k = kube(vec![web]).await;
+    let admin = Session::new(
+        "kanidm",
+        "sub-9",
+        "root@x",
+        "Root",
+        true,
+        Duration::from_secs(600),
+    );
+    let self_admin = Session::new(
+        "kanidm",
+        "sub-1",
+        "a@x",
+        "Alice admin",
+        true,
+        Duration::from_secs(600),
+    );
+    // self-block is refused (must come from another admin's account)
+    let (st, _, body) = call(
+        app(&k.uri()),
+        post("/admin/accounts/alice-1/block", &self_admin, "reason=self"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("cannot block your own account"), "{body}");
+    assert!(common::applied(&k).await.is_empty());
+
+    // another admin can block with force-stop and a reason
+    let (st, loc, _) = call(
+        app(&k.uri()),
+        post(
+            "/admin/accounts/alice-1/block",
+            &admin,
+            "reason=incident+42&force_stop=1",
+        ),
+    )
+    .await;
+    assert_eq!(
+        (st, loc.as_deref()),
+        (StatusCode::SEE_OTHER, Some("/admin"))
+    );
+    let applied = common::applied(&k).await;
+    assert_eq!(applied[0].0, format!("PATCH {}/alice-1", common::ACCOUNTS));
+    assert_eq!(
+        applied[0].1,
+        json!({"spec": {
+            "blocked": true,
+            "blockedReason": "incident 42",
+            "forceStop": true
+        }})
+    );
+    assert_eq!(
+        applied[1].0,
+        format!("PATCH {}/fleet-alice-1/machines/web", common::NS_API)
+    );
+    assert_eq!(applied[1].1, json!({"spec": {"paused": true}}));
+
+    // unblock clears the flags (machines stay paused for an explicit resume)
+    let (st, _, _) = call(
+        app(&k.uri()),
+        post("/admin/accounts/alice-1/unblock", &admin, ""),
+    )
+    .await;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    let applied = common::applied(&k).await;
+    assert_eq!(
+        applied.last().unwrap().0,
+        format!("PATCH {}/alice-1", common::ACCOUNTS)
+    );
+    assert_eq!(
+        applied.last().unwrap().1,
+        json!({"spec": {"blocked": false, "blockedReason": null, "forceStop": false}})
+    );
+}
+
+#[tokio::test]
+async fn blocked_account_denied_everywhere_but_admin_can_manage() {
+    let mut account = common::account("alice-1", ISSUER, "sub-1", "u1");
+    account["spec"]["blocked"] = json!(true);
+    account["spec"]["blockedReason"] = json!("incident 42");
+    let mut web = common::machine("web", "Online", false, &[]);
+    web["metadata"]["namespace"] = json!("fleet-alice-1");
+    let k = common::kube_with(vec![account], vec![web]).await;
+    let alice = alice();
+    // existing session and all pages are refused, with a clear blocked page and cleared cookie
+    for path in ["/", "/machines/web", "/account", "/admin"] {
+        let r = app(&k.uri()).oneshot(get(path, &alice)).await.unwrap();
+        assert_eq!(r.status(), StatusCode::FORBIDDEN, "{path}");
+        assert!(
+            r.headers()
+                .get_all(header::SET_COOKIE)
+                .iter()
+                .any(|v| v.to_str().unwrap().contains("Max-Age=0")),
+            "{path}"
+        );
+        let body = r.into_body().collect().await.unwrap().to_bytes();
+        let body = String::from_utf8_lossy(&body);
+        assert!(
+            body.contains("Account blocked") && body.contains("incident 42"),
+            "{path}: {body}"
+        );
+    }
+    // static assets stay reachable so the blocked page renders
+    let r = app(&k.uri())
+        .oneshot(
+            Request::get("/static/portal.css")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+
+    // admin page shows the blocked account and refuses to resume its machines
+    let admin = Session::new(
+        "kanidm",
+        "sub-9",
+        "root@x",
+        "Root",
+        true,
+        Duration::from_secs(600),
+    );
+    let (st, _, body) = call(app(&k.uri()), get("/admin", &admin)).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(
+        body.contains("blocked") && body.contains("incident 42") && body.contains("/unblock"),
+        "{body}"
+    );
+    let (st, _, body) = call(
+        app(&k.uri()),
+        post("/admin/machines/fleet-alice-1/web/resume", &admin, ""),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.contains("unblock it before resuming"), "{body}");
+}

@@ -125,6 +125,7 @@ pub fn router(portal: Portal) -> Router {
     // the first portal of the process wins (there is one per process outside of tests)
     let mark = brand_mark(&name);
     let _ = BRAND.set((name, mark));
+    let state = AppState(Arc::new(portal));
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/login", get(login))
@@ -176,8 +177,68 @@ pub fn router(portal: Portal) -> Router {
         .merge(admin::routes())
         .merge(audit::routes())
         .merge(usage::routes())
+        // Checked on every request: a blocked account gets no page, form action or terminal,
+        // even with an existing session cookie. Login/static/health stay reachable.
+        .layer(middleware::from_fn_with_state(state.clone(), block_gate))
         .layer(middleware::map_response(security_headers))
-        .with_state(AppState(Arc::new(portal)))
+        .with_state(state)
+}
+
+#[derive(Template)]
+#[template(path = "blocked.html")]
+struct BlockedPage {
+    csrf: Option<String>,
+    reason: Option<String>,
+}
+
+/// Server-side account block gate for every authenticated route (the cookie itself is stateless).
+async fn block_gate(
+    State(st): State<AppState>,
+    req: axum::extract::Request,
+    next: middleware::Next,
+) -> Response {
+    let path = req.uri().path();
+    let exempt = path == "/healthz"
+        || path == "/login"
+        || path == "/logout"
+        || path.starts_with("/static/")
+        || path.starts_with("/auth/");
+    if exempt {
+        return next.run(req).await;
+    }
+    let cfg = &st.0.cookie;
+    let jar = PrivateCookieJar::from_headers(req.headers(), cfg.key.clone());
+    let Some(s) = session::load(&jar, cfg) else {
+        return next.run(req).await;
+    };
+    match st.0.account_of(&s).await {
+        Ok(Some(a)) if a.spec.blocked => {
+            let reason = a
+                .spec
+                .blocked_reason
+                .clone()
+                .map(|r| r.trim().to_string())
+                .filter(|r| !r.is_empty());
+            let html = BlockedPage {
+                csrf: Some(s.csrf.clone()),
+                reason,
+            }
+            .render()
+            .unwrap_or_else(|_| "This account has been blocked by an administrator.".into());
+            let mut res = (StatusCode::FORBIDDEN, Html(html)).into_response();
+            let cookie = format!(
+                "{}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{}",
+                cfg.name(),
+                if cfg.secure { "; Secure" } else { "" }
+            );
+            if let Ok(v) = HeaderValue::from_str(&cookie) {
+                res.headers_mut().append(header::SET_COOKIE, v);
+            }
+            res
+        }
+        Ok(_) => next.run(req).await,
+        Err(e) => e.into_response(),
+    }
 }
 
 /// Errors shown to the user as a plain page; details go to the log.
@@ -588,6 +649,27 @@ async fn auth_callback(
             s.groups.dedup();
             // keep the account's groups current: they decide its MCP servers
             match st.0.account_of(&s).await {
+                Ok(Some(a)) if a.spec.blocked => {
+                    tracing::info!(provider = %id, subject = %s.subject, "blocked account login denied");
+                    st.0.audit
+                        .record(audit::Audit::event(
+                            &s,
+                            "login.blocked",
+                            &id,
+                            a.spec.blocked_reason.clone().unwrap_or_default(),
+                        ))
+                        .await;
+                    let jar = jar.remove(Cookie::build(cfg.name()).path("/"));
+                    return (
+                        jar,
+                        login_failed(
+                            &st,
+                            StatusCode::FORBIDDEN,
+                            "This account has been blocked by an administrator.",
+                        ),
+                    )
+                        .into_response();
+                }
                 Ok(Some(a)) => {
                     if let Err(e) = account::sync_groups(&st.0.kube, &a, &s.groups).await {
                         tracing::warn!(error = %e, "recording the login's groups failed");

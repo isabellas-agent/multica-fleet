@@ -585,7 +585,12 @@ pub fn desired(
     let statefulset = StatefulSet {
         metadata: meta.clone(),
         spec: Some(StatefulSetSpec {
-            replicas: Some(if spec.paused { 0 } else { 1 }),
+            // A blocked account is effectively paused, regardless of the machine's own flag.
+            replicas: Some(if spec.paused || account.spec.blocked {
+                0
+            } else {
+                1
+            }),
             service_name: Some(name.clone()),
             selector: LabelSelector {
                 match_labels: Some(labels.clone()),
@@ -1132,6 +1137,14 @@ egress:
             Some("claude,codex,pi,omp,gh")
         );
         assert_eq!(env_of(&o, "FLEET_SHELL_IDLE_TIMEOUT_SECONDS"), Some("1800"));
+    }
+
+    #[test]
+    fn blocked_account_forces_zero_replicas() {
+        let mut a = account("{}");
+        a.spec.blocked = true;
+        let o = desired(&machine(""), &profile("image: img:1"), &a, &cfg());
+        assert_eq!(o.statefulset.spec.as_ref().unwrap().replicas, Some(0));
     }
 
     #[test]

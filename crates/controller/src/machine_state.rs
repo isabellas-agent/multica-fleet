@@ -41,6 +41,8 @@ pub struct Observed {
 pub struct Wanted {
     pub hash: String,
     pub paused: bool,
+    /// Stop now: skip the drain and let the controller force-delete the pod.
+    pub force_stop: bool,
     pub update_wait: Duration,
     pub start_timeout: Duration,
 }
@@ -84,6 +86,7 @@ pub fn decide(o: &Observed, w: &Wanted) -> Plan {
             };
         }
         // Pausing stops the pod: drain first, then scale to 0 (grace period lets tasks finish).
+        // Force-stop (admin blocking an account) skips the drain and stops the pod immediately.
         return Plan {
             phase: if idle {
                 MachinePhase::Paused
@@ -91,7 +94,7 @@ pub fn decide(o: &Observed, w: &Wanted) -> Plan {
                 MachinePhase::Draining
             },
             apply: true,
-            drain: o.daemon_reachable && !idle && !o.drain_requested,
+            drain: !w.force_stop && o.daemon_reachable && !idle && !o.drain_requested,
             ..Default::default()
         };
     }
@@ -153,6 +156,7 @@ mod tests {
         Wanted {
             hash: "new".into(),
             paused: false,
+            force_stop: false,
             update_wait: Duration::from_secs(6 * 3600),
             start_timeout: Duration::from_secs(600),
         }
@@ -309,6 +313,16 @@ mod tests {
         assert!(p.apply && p.drain);
         let p = decide(&online(0), &w);
         assert_eq!(p.phase, MachinePhase::Paused);
+        assert!(p.apply && !p.drain);
+        // force-stop skips the drain even with running tasks
+        let p = decide(
+            &online(1),
+            &Wanted {
+                force_stop: true,
+                ..w.clone()
+            },
+        );
+        assert_eq!(p.phase, MachinePhase::Draining);
         assert!(p.apply && !p.drain);
         let paused = Observed {
             replicas: 0,

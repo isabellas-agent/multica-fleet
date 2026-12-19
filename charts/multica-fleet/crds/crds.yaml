@@ -31,6 +31,18 @@ spec:
         properties:
           spec:
             properties:
+              blocked:
+                description: |-
+                  Admin only. `true`: the account is blocked: all its machines are stopped and the portal
+                  refuses access (see `docs/portal.md`).
+                type: boolean
+              blockedReason:
+                description: Admin only. Why the account was blocked (shown on the admin page and the blocked page).
+                nullable: true
+                type: string
+              forceStop:
+                description: 'Admin only. With `blocked`: skip the graceful drain and stop the machines immediately.'
+                type: boolean
               limits:
                 description: 'Admin only. Empty: installation defaults (`FLEET_DEFAULT_*`).'
                 nullable: true

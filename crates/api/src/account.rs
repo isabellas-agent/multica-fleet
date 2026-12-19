@@ -35,6 +35,20 @@ pub struct AccountSpec {
     /// Set by the user, clamped to the admin limits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retention: Option<Retention>,
+    /// Admin only. `true`: the account is blocked: all its machines are stopped and the portal
+    /// refuses access (see `docs/portal.md`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub blocked: bool,
+    /// Admin only. Why the account was blocked (shown on the admin page and the blocked page).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_reason: Option<String>,
+    /// Admin only. With `blocked`: skip the graceful drain and stop the machines immediately.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub force_stop: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// How the account's machines share session-handoff data (`FLEET_HANDOFF_MODE`).
