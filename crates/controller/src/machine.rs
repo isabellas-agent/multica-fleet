@@ -395,7 +395,7 @@ pub fn desired(
         });
     }
 
-    // env profiles (portal, copied from fleet-system); optional, updates reach the pod without a restart
+    // env profiles (portal, copied from the system namespace); optional, updates reach the pod without a restart
     volumes.push(Volume {
         name: "env-profiles".into(),
         secret: Some(SecretVolumeSource {

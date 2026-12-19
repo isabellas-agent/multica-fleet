@@ -1,11 +1,12 @@
 //! Onboarding: the user pastes a Multica personal access key, the
-//! portal checks it with `GET /api/me`, stores it in a Secret in `fleet-system` and writes the
-//! `Account`. The controller does the rest (namespace, key copy, machines).
+//! portal checks it with `GET /api/me`, stores it in a Secret in the system namespace
+//! (`FLEET_SYSTEM_NAMESPACE`) and writes the `Account`. The controller does the rest (namespace,
+//! key copy, machines).
 
 use std::collections::BTreeMap;
 
 use api::account::{MulticaLink, Owner};
-use api::{ACCOUNT_LABEL, Account, AccountSpec, NamespacedSecretRef, SYSTEM_NAMESPACE};
+use api::{ACCOUNT_LABEL, Account, AccountSpec, NamespacedSecretRef};
 use k8s_openapi::ByteString;
 use k8s_openapi::api::core::v1::Secret;
 use kube::api::{ListParams, ObjectMeta, Patch, PatchParams};
@@ -96,7 +97,8 @@ fn labels(n: &NewAccount) -> BTreeMap<String, String> {
 }
 
 /// The fields of an `Account` the portal owns (server-side apply; admin fields stay untouched).
-pub fn desired_account(n: &NewAccount) -> Account {
+/// `system_namespace`: namespace holding the key Secret (`FLEET_SYSTEM_NAMESPACE`).
+pub fn desired_account(n: &NewAccount, system_namespace: &str) -> Account {
     let mut a = Account::new(
         n.name,
         AccountSpec {
@@ -109,7 +111,7 @@ pub fn desired_account(n: &NewAccount) -> Account {
             multica: MulticaLink {
                 user_id: n.multica_user_id.into(),
                 key_secret_ref: NamespacedSecretRef {
-                    namespace: SYSTEM_NAMESPACE.into(),
+                    namespace: system_namespace.into(),
                     name: key_secret_name(n.name),
                 },
             },
@@ -121,11 +123,16 @@ pub fn desired_account(n: &NewAccount) -> Account {
 }
 
 /// `token_id`: Multica id of the key if the portal created it ([`TOKEN_ID_ANNOTATION`]).
-pub fn key_secret(n: &NewAccount, key: &str, token_id: Option<&str>) -> Secret {
+pub fn key_secret(
+    n: &NewAccount,
+    key: &str,
+    token_id: Option<&str>,
+    system_namespace: &str,
+) -> Secret {
     Secret {
         metadata: ObjectMeta {
             name: Some(key_secret_name(n.name)),
-            namespace: Some(SYSTEM_NAMESPACE.into()),
+            namespace: Some(system_namespace.into()),
             labels: Some(labels(n)),
             annotations: token_id
                 .map(|id| BTreeMap::from([(TOKEN_ID_ANNOTATION.into(), id.into())])),
@@ -151,6 +158,7 @@ pub async fn sync_groups(
     client: &kube::Client,
     account: &Account,
     groups: &[String],
+    system_namespace: &str,
 ) -> Result<bool, kube::Error> {
     let mut sorted = groups.to_vec();
     sorted.sort();
@@ -169,7 +177,11 @@ pub async fn sync_groups(
         groups: &sorted,
     };
     Api::<Account>::all(client.clone())
-        .patch(&name, &ssa(), &Patch::Apply(&desired_account(&n)))
+        .patch(
+            &name,
+            &ssa(),
+            &Patch::Apply(&desired_account(&n, system_namespace)),
+        )
         .await?;
     Ok(true)
 }
@@ -210,8 +222,12 @@ pub async fn linked_elsewhere(
 
 /// Multica id of the portal-created key currently in an account's key Secret, if any (best
 /// effort: `None` when the Secret is missing or unreadable).
-pub async fn created_token_id(client: &kube::Client, account: &str) -> Option<String> {
-    let secrets: Api<Secret> = Api::namespaced(client.clone(), SYSTEM_NAMESPACE);
+pub async fn created_token_id(
+    client: &kube::Client,
+    account: &str,
+    system_namespace: &str,
+) -> Option<String> {
+    let secrets: Api<Secret> = Api::namespaced(client.clone(), system_namespace);
     match secrets.get_opt(&key_secret_name(account)).await {
         Ok(s) => s?.annotations().get(TOKEN_ID_ANNOTATION).cloned(),
         Err(e) => {
@@ -227,15 +243,20 @@ pub async fn save(
     n: &NewAccount<'_>,
     key: &str,
     token_id: Option<&str>,
+    system_namespace: &str,
 ) -> Result<(), kube::Error> {
-    let secrets: Api<Secret> = Api::namespaced(client.clone(), SYSTEM_NAMESPACE);
-    let secret = key_secret(n, key, token_id);
+    let secrets: Api<Secret> = Api::namespaced(client.clone(), system_namespace);
+    let secret = key_secret(n, key, token_id, system_namespace);
     secrets
         .patch(&key_secret_name(n.name), &ssa(), &Patch::Apply(&secret))
         .await?;
     let accounts: Api<Account> = Api::all(client.clone());
     accounts
-        .patch(n.name, &ssa(), &Patch::Apply(&desired_account(n)))
+        .patch(
+            n.name,
+            &ssa(),
+            &Patch::Apply(&desired_account(n, system_namespace)),
+        )
         .await?;
     Ok(())
 }
@@ -289,9 +310,17 @@ mod tests {
             multica_user_id: "u-1",
             groups: &["dev".to_string()],
         };
-        let a = desired_account(&n);
+        let a = desired_account(&n, "fleet-system");
         assert_eq!(a.spec.multica.key_secret_ref.name, "key-alice-abc123");
         assert_eq!(a.spec.multica.key_secret_ref.namespace, "fleet-system");
+        assert_eq!(
+            desired_account(&n, "agents-system")
+                .spec
+                .multica
+                .key_secret_ref
+                .namespace,
+            "agents-system"
+        );
         assert!(a.spec.limits.is_none() && a.spec.shell.is_none());
         assert_eq!(a.spec.owner.groups, ["dev"]);
         let l = a.metadata.labels.as_ref().unwrap();
@@ -300,10 +329,12 @@ mod tests {
         // admin-owned fields are not in the applied object at all
         let json = serde_json::to_value(&a).unwrap();
         assert!(json["spec"].get("limits").is_none(), "{json}");
-        let s = key_secret(&n, " key\n", None);
+        let s = key_secret(&n, " key\n", None, "fleet-system");
         assert!(s.metadata.annotations.is_none());
+        assert_eq!(s.metadata.namespace.as_deref(), Some("fleet-system"));
         assert_eq!(s.data.unwrap()["token"].0, b"key");
-        let s = key_secret(&n, "key", Some("t-1"));
+        let s = key_secret(&n, "key", Some("t-1"), "agents-system");
+        assert_eq!(s.metadata.namespace.as_deref(), Some("agents-system"));
         assert_eq!(s.metadata.annotations.unwrap()[TOKEN_ID_ANNOTATION], "t-1");
     }
 }

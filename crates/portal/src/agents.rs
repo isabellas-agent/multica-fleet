@@ -37,7 +37,7 @@ use multica_client::{AgentTask, Client, ModelEntry, NewAgent, TaskMessage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use api::{Account, Machine, PiSharedProvider, SYSTEM_NAMESPACE};
+use api::{Account, Machine, PiSharedProvider};
 use k8s_openapi::api::core::v1::Secret;
 
 use crate::session::{Session, User};
@@ -581,16 +581,17 @@ async fn account(st: &AppState, user: &Session) -> Result<Result<Account, Respon
         .ok_or_else(|| Redirect::to("/account").into_response()))
 }
 
-/// Multica client with the account's own key (from its key Secret in fleet-system).
+/// Multica client with the account's own key (from its key Secret in the system namespace).
 pub(crate) async fn client(st: &AppState, a: &Account) -> Result<Client, AppError> {
     let r = &a.spec.multica.key_secret_ref;
-    if r.namespace != SYSTEM_NAMESPACE {
+    let system_ns = &st.0.config.system_namespace;
+    if &r.namespace != system_ns {
         return Err(AppError(
             StatusCode::CONFLICT,
             "account key is misconfigured".into(),
         ));
     }
-    let key = Api::<Secret>::namespaced(st.0.kube.clone(), SYSTEM_NAMESPACE)
+    let key = Api::<Secret>::namespaced(st.0.kube.clone(), system_ns)
         .get_opt(&r.name)
         .await
         .map_err(AppError::kube)?

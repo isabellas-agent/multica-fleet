@@ -22,6 +22,10 @@ pub struct Config {
     /// Application name shown to users in the portal (page titles, brand, messages). Display
     /// only: resource names, labels, field managers and paths keep `multica-fleet`.
     pub app_name: String,
+    /// Namespace of the installation (portal/controller, Account key Secrets, OIDC client secrets,
+    /// declarative profiles/MCP servers/shared providers/skill sets). `FLEET_SYSTEM_NAMESPACE`;
+    /// default `fleet-system` (the chart sets it to the release namespace).
+    pub system_namespace: String,
     // Multica and login
     pub multica_server_url: String,
     pub multica_app_url: Option<String>,
@@ -187,6 +191,18 @@ impl Config {
         let machine_runtime_class = r.string("FLEET_MACHINE_RUNTIME_CLASS", "kata-qemu");
         Ok(Self {
             app_name: r.string("FLEET_APP_NAME", DEFAULT_APP_NAME),
+            system_namespace: {
+                let var = "FLEET_SYSTEM_NAMESPACE";
+                let ns = r.string(var, crate::SYSTEM_NAMESPACE);
+                if !valid_namespace(&ns) {
+                    return Err(ConfigError::Invalid {
+                        var,
+                        value: ns,
+                        expected: "a Kubernetes namespace name (DNS label) like fleet-system",
+                    });
+                }
+                ns
+            },
             multica_server_url: r
                 .opt("FLEET_MULTICA_SERVER_URL")
                 .map(|u| u.trim_end_matches('/').to_string())
@@ -473,6 +489,16 @@ impl Reader<'_> {
     }
 }
 
+/// Kubernetes namespace name: DNS label (lowercase alphanumerics and `-`, starts/ends with an
+/// alphanumeric, at most 63 characters).
+pub fn valid_namespace(n: &str) -> bool {
+    (1..=63).contains(&n.len())
+        && n.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && n.ends_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && n.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
 /// Value of a Kubernetes quantity in base units (cores, bytes): `2`, `500m`, `16Gi`, `1.5T`.
 /// Only the plain decimal and binary suffixes; `None` for anything else or values ≤ 0.
 pub fn parse_quantity(q: &str) -> Option<f64> {
@@ -571,9 +597,38 @@ mod tests {
     }
 
     #[test]
+    fn system_namespace_is_configurable_and_validated() {
+        assert_eq!(
+            cfg(&[("FLEET_SYSTEM_NAMESPACE", " agents ")])
+                .unwrap()
+                .system_namespace,
+            "agents"
+        );
+        assert_eq!(
+            cfg(&[("FLEET_SYSTEM_NAMESPACE", "  ")])
+                .unwrap()
+                .system_namespace,
+            "fleet-system"
+        );
+        for bad in ["Bad_NS", "-fleet", "fleet-", "a.b", &"a".repeat(64)] {
+            assert!(
+                matches!(
+                    cfg(&[("FLEET_SYSTEM_NAMESPACE", bad)]),
+                    Err(ConfigError::Invalid {
+                        var: "FLEET_SYSTEM_NAMESPACE",
+                        ..
+                    })
+                ),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
     fn defaults_match_the_plan() {
         let c = cfg(&[]).unwrap();
         assert_eq!(c.app_name, "multica-fleet");
+        assert_eq!(c.system_namespace, "fleet-system");
         assert_eq!(c.multica_server_url, "http://multica:8080");
         assert!(c.portal_require_email_match);
         assert_eq!(c.portal_listen, "0.0.0.0:8080");

@@ -90,7 +90,7 @@ fn https_or_loopback(url: &str) -> bool {
     }
 }
 
-/// Secret in the portal's namespace (`fleet-system`).
+/// Secret in the portal's namespace (`FLEET_SYSTEM_NAMESPACE`).
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SecretKeyRef {

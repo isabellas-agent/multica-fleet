@@ -1,7 +1,8 @@
 //! Machine image prefetch (Admin page, HOME-25/28): pulls machine images onto every node ahead of
 //! time, so the next machine start or update does not wait for a multi-GB pull.
 //!
-//! One DaemonSet per image, `machine-image-prefetch-<hash>` in `fleet-system`: a single container
+//! One DaemonSet per image, `machine-image-prefetch-<hash>` in the system namespace
+//! (`FLEET_SYSTEM_NAMESPACE`): a single container
 //! (`imagePullPolicy: Always`, `sleep infinity`) keeps the pod, and with it the image, on every node,
 //! so the kubelet's image GC keeps it. A new click changes a pod-template annotation: the pods are
 //! replaced and pull the current digest of moving tags (e.g. `:main`) again. Prefetching one image
@@ -26,8 +27,6 @@ use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
 use kube::Api;
 use kube::api::{DeleteParams, ListParams, ObjectMeta, Patch, PatchParams};
 
-use api::SYSTEM_NAMESPACE;
-
 pub const NAME: &str = "machine-image-prefetch";
 const STAMP: &str = "fleet.multica-community.github.io/prefetch-at";
 
@@ -41,8 +40,8 @@ pub fn name_for(image: &str) -> String {
     format!("{NAME}-{:08x}", h as u32)
 }
 
-/// The DaemonSet for one image; `stamp` forces new pods.
-pub fn daemonset(image: &str, stamp: &str) -> DaemonSet {
+/// The DaemonSet for one image in `system_namespace`; `stamp` forces new pods.
+pub fn daemonset(image: &str, stamp: &str, system_namespace: &str) -> DaemonSet {
     let name = name_for(image);
     let labels = BTreeMap::from([
         ("app.kubernetes.io/name".to_string(), NAME.to_string()),
@@ -84,7 +83,7 @@ pub fn daemonset(image: &str, stamp: &str) -> DaemonSet {
     DaemonSet {
         metadata: ObjectMeta {
             name: Some(name),
-            namespace: Some(SYSTEM_NAMESPACE.into()),
+            namespace: Some(system_namespace.into()),
             labels: Some(labels.clone()),
             ..Default::default()
         },
@@ -161,13 +160,13 @@ impl Status {
     }
 }
 
-fn api(kube: &kube::Client) -> Api<DaemonSet> {
-    Api::namespaced(kube.clone(), SYSTEM_NAMESPACE)
+fn api(kube: &kube::Client, system_namespace: &str) -> Api<DaemonSet> {
+    Api::namespaced(kube.clone(), system_namespace)
 }
 
 /// Current state per image (a missing DaemonSet or an API error = not running).
-pub async fn status(kube: &kube::Client, images: Vec<String>) -> Status {
-    let list = match api(kube)
+pub async fn status(kube: &kube::Client, system_namespace: &str, images: Vec<String>) -> Status {
+    let list = match api(kube, system_namespace)
         .list(&ListParams::default().labels(&format!("app.kubernetes.io/name={NAME}")))
         .await
     {
@@ -216,37 +215,45 @@ pub async fn status(kube: &kube::Client, images: Vec<String>) -> Status {
 /// no longer in `images` (an all-image refresh); a single-image start keeps the others.
 pub async fn start(
     kube: &kube::Client,
+    system_namespace: &str,
     images: &[String],
     stamp: &str,
     prune_stale: bool,
 ) -> Result<(), kube::Error> {
     let wanted: std::collections::BTreeSet<String> = images.iter().map(|i| name_for(i)).collect();
     for image in images {
-        api(kube)
+        api(kube, system_namespace)
             .patch(
                 &name_for(image),
                 &PatchParams::apply(crate::account::MANAGER).force(),
-                &Patch::Apply(&daemonset(image, stamp)),
+                &Patch::Apply(&daemonset(image, stamp, system_namespace)),
             )
             .await?;
     }
     if prune_stale {
-        let list = api(kube)
+        let list = api(kube, system_namespace)
             .list(&ListParams::default().labels(&format!("app.kubernetes.io/name={NAME}")))
             .await?;
         for d in list.items {
             if let Some(n) = d.metadata.name
                 && !wanted.contains(&n)
             {
-                delete(kube, &n).await?;
+                delete(kube, system_namespace, &n).await?;
             }
         }
     }
     Ok(())
 }
 
-async fn delete(kube: &kube::Client, name: &str) -> Result<(), kube::Error> {
-    match api(kube).delete(name, &DeleteParams::background()).await {
+async fn delete(
+    kube: &kube::Client,
+    system_namespace: &str,
+    name: &str,
+) -> Result<(), kube::Error> {
+    match api(kube, system_namespace)
+        .delete(name, &DeleteParams::background())
+        .await
+    {
         Ok(_) => Ok(()),
         Err(kube::Error::Api(e)) if e.code == 404 => Ok(()),
         Err(e) => Err(e),
@@ -254,16 +261,20 @@ async fn delete(kube: &kube::Client, name: &str) -> Result<(), kube::Error> {
 }
 
 /// Removes the prefetch of one image, or of all images no longer in use.
-pub async fn stop(kube: &kube::Client, image: Option<&str>) -> Result<(), kube::Error> {
+pub async fn stop(
+    kube: &kube::Client,
+    system_namespace: &str,
+    image: Option<&str>,
+) -> Result<(), kube::Error> {
     if let Some(image) = image {
-        return delete(kube, &name_for(image)).await;
+        return delete(kube, system_namespace, &name_for(image)).await;
     }
-    let list = api(kube)
+    let list = api(kube, system_namespace)
         .list(&ListParams::default().labels(&format!("app.kubernetes.io/name={NAME}")))
         .await?;
     for d in list.items {
         if let Some(n) = d.metadata.name {
-            delete(kube, &n).await?;
+            delete(kube, system_namespace, &n).await?;
         }
     }
     Ok(())
@@ -275,7 +286,7 @@ mod tests {
 
     #[test]
     fn one_daemonset_per_image_that_holds_it() {
-        let ds = daemonset("b:main", "t1");
+        let ds = daemonset("b:main", "t1", "agents-system");
         let pod = ds.spec.as_ref().unwrap().template.spec.as_ref().unwrap();
         assert!(pod.init_containers.is_none());
         assert_eq!(pod.containers.len(), 1);
@@ -301,7 +312,7 @@ mod tests {
             .as_ref()
             .unwrap();
         assert_eq!(ann[STAMP], "t1");
-        assert_eq!(ds.metadata.namespace.as_deref(), Some("fleet-system"));
+        assert_eq!(ds.metadata.namespace.as_deref(), Some("agents-system"));
         assert_eq!(ds.metadata.name, Some(name_for("b:main")));
         assert_ne!(name_for("b:main"), name_for("a:1"));
         assert_eq!(name_for("b:main"), name_for("b:main"));

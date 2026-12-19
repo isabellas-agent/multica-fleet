@@ -1,5 +1,6 @@
 //! Machine profiles page (read-only). Profiles are declarative: admins manage `MachineProfile`
-//! resources in `fleet-system` with kubectl / GitOps; every account may use every profile. The
+//! resources in the system namespace (`FLEET_SYSTEM_NAMESPACE`) with kubectl / GitOps; every
+//! account may use every profile. The
 //! portal never writes them; it lists them with their settings, validation result and usage.
 
 use std::collections::BTreeMap;
@@ -12,7 +13,7 @@ use axum::routing::get;
 use kube::api::ListParams;
 use kube::{Api, ResourceExt};
 
-use api::{Account, Machine, MachineProfile, SYSTEM_NAMESPACE};
+use api::{Account, Machine, MachineProfile};
 
 use crate::session::{Session, User};
 use crate::{AppError, AppState, page};
@@ -98,11 +99,12 @@ pub fn row(p: &MachineProfile, cfg: &api::Config) -> ProfileRow {
 
 /// All profiles (sorted), as machine forms offer them.
 pub async fn shared(st: &AppState) -> Result<Vec<MachineProfile>, AppError> {
-    let mut items = Api::<MachineProfile>::namespaced(st.0.kube.clone(), SYSTEM_NAMESPACE)
-        .list(&ListParams::default())
-        .await
-        .map_err(AppError::kube)?
-        .items;
+    let mut items =
+        Api::<MachineProfile>::namespaced(st.0.kube.clone(), &st.0.config.system_namespace)
+            .list(&ListParams::default())
+            .await
+            .map_err(AppError::kube)?
+            .items;
     items.sort_by_key(|p| p.name_any());
     Ok(items)
 }
@@ -181,7 +183,7 @@ mod tests {
 
     fn profile(yaml: &str) -> MachineProfile {
         let mut p = MachineProfile::new("p", serde_yaml::from_str(yaml).unwrap());
-        p.metadata.namespace = Some(SYSTEM_NAMESPACE.into());
+        p.metadata.namespace = Some(api::SYSTEM_NAMESPACE.into());
         p
     }
 

@@ -1,9 +1,9 @@
-//! Read-only views of admin-defined `SharedSkillset` resources (`fleet-system`). The portal never
+//! Read-only views of admin-defined `SharedSkillset` resources (system namespace). The portal never
 //! writes them: users see the sets their OIDC groups allow (admins also see invalid/unavailable
 //! ones), can read their markdown skills on the Skills page and pick them in agent profiles.
 
+use api::SharedSkillset;
 use api::shared_skillset;
-use api::{SYSTEM_NAMESPACE, SharedSkillset};
 use kube::api::ListParams;
 use kube::{Api, ResourceExt};
 
@@ -76,13 +76,14 @@ pub fn allowed_names(all: &[SharedSkillset], groups: &[String]) -> Vec<String> {
     names
 }
 
-/// All `SharedSkillset`s in `fleet-system` (sorted).
+/// All `SharedSkillset` resources in the system namespace (sorted).
 pub async fn all(st: &AppState) -> Result<Vec<SharedSkillset>, crate::AppError> {
-    let mut items = Api::<SharedSkillset>::namespaced(st.0.kube.clone(), SYSTEM_NAMESPACE)
-        .list(&ListParams::default())
-        .await
-        .map_err(crate::AppError::kube)?
-        .items;
+    let mut items =
+        Api::<SharedSkillset>::namespaced(st.0.kube.clone(), &st.0.config.system_namespace)
+            .list(&ListParams::default())
+            .await
+            .map_err(crate::AppError::kube)?
+            .items;
     items.sort_by_key(|s| s.name_any());
     Ok(items)
 }

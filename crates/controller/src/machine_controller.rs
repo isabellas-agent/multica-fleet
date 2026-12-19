@@ -12,7 +12,7 @@ use std::time::Duration;
 use api::machine::RuntimeRef;
 use api::{
     Account, Condition, MACHINE_LABEL, Machine, MachinePhase, MachineProfile, MachineProfileSpec,
-    MachineStatus, SYSTEM_NAMESPACE,
+    MachineStatus,
 };
 use futures::StreamExt;
 use k8s_openapi::api::apps::v1::StatefulSet;
@@ -313,10 +313,11 @@ pub fn pending_changes(current: &StatefulSet, wanted: &StatefulSet) -> Vec<Strin
     out
 }
 
-/// The machine's profile: profiles are declarative, admin-managed resources in `fleet-system` only.
+/// The machine's profile: profiles are declarative, admin-managed resources in the system
+/// namespace only.
 async fn load_profile(ctx: &Ctx, name: &str) -> Result<Option<MachineProfileSpec>, Error> {
     Ok(
-        Api::<MachineProfile>::namespaced(ctx.client.clone(), SYSTEM_NAMESPACE)
+        Api::<MachineProfile>::namespaced(ctx.client.clone(), &ctx.config.system_namespace)
             .get_opt(name)
             .await?
             .map(|p| p.spec),
@@ -616,8 +617,8 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
     };
     let Some(profile) = load_profile(ctx, &machine.spec.profile).await? else {
         let msg = format!(
-            "MachineProfile {} not found in {SYSTEM_NAMESPACE}",
-            machine.spec.profile
+            "MachineProfile {} not found in {}",
+            machine.spec.profile, cfg.system_namespace
         );
         return not_ready(ctx, &machine, &prev, "ProfileNotFound", msg).await;
     };

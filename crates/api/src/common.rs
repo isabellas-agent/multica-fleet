@@ -11,7 +11,8 @@ pub const VERSION: &str = "v1alpha1";
 pub const ACCOUNT_LABEL: &str = "fleet.multica-community.github.io/account";
 /// Label on machine-owned objects, value = machine name.
 pub const MACHINE_LABEL: &str = "fleet.multica-community.github.io/machine";
-/// Namespace of the installation (portal, controller, key Secrets, shared profiles).
+/// Default namespace of the installation (portal, controller, key Secrets, shared profiles);
+/// `FLEET_SYSTEM_NAMESPACE` overrides it at runtime.
 pub const SYSTEM_NAMESPACE: &str = "fleet-system";
 
 /// Label on Secrets in `fleet-system` the controller copies into the account namespace

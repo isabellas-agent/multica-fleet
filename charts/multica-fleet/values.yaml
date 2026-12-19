@@ -1,5 +1,8 @@
 # Every value below ends up as a FLEET_* environment variable (ConfigMap <release>-config).
 # Empty values use the built-in defaults of crates/api/src/config.rs.
+# The installation namespace is the Helm release namespace (`helm install -n <namespace>`); it
+# becomes FLEET_SYSTEM_NAMESPACE and holds the Accounts' key Secrets, OIDC secrets and shared
+# profiles (default in the examples: fleet-system). Account machine namespaces stay fleet-<account>.
 
 multica:
   serverUrl: ""            # FLEET_MULTICA_SERVER_URL (required), e.g. http://multica-backend.multica.svc:8080
@@ -169,7 +172,7 @@ backup:
 extraConfig: {}
 
 # Private CA for the OIDC issuers / the Multica server (e.g. a trust-manager Bundle synced as a
-# ConfigMap into fleet-system). Mounted into portal and controller at /etc/fleet/ca/<key> and set
+# ConfigMap into the release namespace). Mounted into portal and controller at /etc/fleet/ca/<key> and set
 # as SSL_CERT_FILE, which REPLACES the system roots: the bundle must also hold the public roots you
 # need (trust-manager: `useDefaultCAs: true`).
 caBundle:

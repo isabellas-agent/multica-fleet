@@ -33,8 +33,8 @@ admin (`admins`). An empty `access` means everyone the provider authenticates.
 The first step after login is linking a Multica key (`GET /api/me`). Until then every page leads to
 `/account`, which shows only the key dialog — no navigation — and says where in Multica to create a
 personal access key. The `Account` is keyed by
-`(issuer, subject)`; the key Secret lives in `fleet-system` and the controller copies it into the
-account namespace. If `FLEET_PORTAL_REQUIRE_EMAIL_MATCH` is on, the Multica email must match the
+`(issuer, subject)`; the key Secret lives in the system namespace (`FLEET_SYSTEM_NAMESPACE`, the chart release
+namespace; default `fleet-system`) and the controller copies it into the account namespace. If `FLEET_PORTAL_REQUIRE_EMAIL_MATCH` is on, the Multica email must match the
 OIDC email.
 
 ### Connect with SSO (optional)
@@ -115,7 +115,7 @@ the incident requires it. See `operations.md` for the runbook.
 ## Agent profiles and MCP servers
 
 An agent profile is one entry `<name>.json` = `{description, vars, mcpServers, skillsets}` in the
-account's Secret `envp-<account>` (fleet-system); the controller copies it to `env-profiles` in
+account's Secret `envp-<account>` (system namespace, `FLEET_SYSTEM_NAMESPACE`); the controller copies it to `env-profiles` in
 `fleet-<account>`, where every machine mounts it. `mcpServers` only holds *names*: the controller
 resolves them against the `McpServer` resources in `fleet-system` and the account owner's OIDC groups
 (`Account.spec.owner.groups`, refreshed at every login) and writes the full MCP configuration into

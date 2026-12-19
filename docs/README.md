@@ -23,7 +23,9 @@ why it works that way. `../README.md` is the short project README and install gu
 
 - API group `fleet.multica-community.github.io`, version `v1alpha1`, kinds `Account` (cluster-scoped),
   `Machine`, `MachineProfile`, `McpServer`, `PiSharedProvider`, `SharedSkillset`.
-- Installation lives in namespace `fleet-system`; each account gets `fleet-<account>`.
+- The installation lives in its system namespace (the Helm release namespace, exposed as
+  `FLEET_SYSTEM_NAMESPACE`; default `fleet-system` in the examples); each account gets
+  `fleet-<account>`.
 - Installation settings are environment variables with the `FLEET_` prefix
   (`crates/api/src/config.rs`, chart `charts/multica-fleet/values.yaml`).
 - Every controller/portal decision that a human may need to understand is written to the object's

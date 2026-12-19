@@ -10,7 +10,9 @@
   one node), `local` or `off` —, and a CNI that enforces NetworkPolicy (e.g. Cilium).
 - A Multica server ≥ v0.15.0 reachable from the portal and the controller.
 - An OIDC provider (Kanidm, Entra ID, …) for the portal.
-- The chart is installed into namespace `fleet-system`; it refuses any other namespace.
+- The chart can be installed into any namespace; its Helm release namespace becomes the system
+  namespace (`FLEET_SYSTEM_NAMESPACE`, examples use `fleet-system`) for key Secrets, OIDC secrets
+  and shared profiles/MCP servers/skill sets. Account namespaces remain `fleet-<account>`.
 
 Quick install: see `../README.md` → "Install". The rest of this page is about running it.
 
@@ -25,6 +27,7 @@ operation:
 | `multica.appUrl` | Multica web app URL, passed to machines as `MULTICA_APP_URL` |
 | `portal.appName` | `FLEET_APP_NAME`: the name users see in the portal (page titles, brand and its initials mark, login-denied message, the "do not edit" note in Multica agent descriptions); unset = `multica-fleet`. Display only: chart, labels, images, CRD group, field managers and paths keep `multica-fleet` |
 | `portal.machineLogLines` | `FLEET_PORTAL_MACHINE_LOG_LINES`: number of container log lines shown in a machine's Logs tab (default `500`, positive integer); "Download log" still returns the full current pod log |
+| release namespace | `FLEET_SYSTEM_NAMESPACE` (chart: always `.Release.Namespace`; install with `helm -n <namespace>`): namespace of the portal/controller, Account key Secrets, OIDC client secrets and declarative profiles/MCP servers/shared providers/skill sets; unset defaults to `fleet-system`. Account namespaces stay `fleet-<account>` |
 | `portal.claudeLimitsUrl`, `portal.opencodeGoUrl` | endpoints the portal asks for subscription plan limits (defaults: Anthropic's OAuth usage, OpenCode Go usage); the portal needs HTTPS egress to them; `off` disables one |
 | `portal.claudeProbeUrl`, `portal.claudeProbeModel` | Claude plan-limit fallback when the OAuth usage endpoint refuses (429, or 403 for `claude setup-token` tokens): a 1-token Messages API request whose `anthropic-ratelimit-unified-*` headers carry the 5-hour and weekly windows (defaults: `https://api.anthropic.com/v1/messages`, `claude-haiku-5-5`); at most one request per subscription per 5 minutes while the Usage page is open; `off` disables it |
 | `machine.maxMachinesPerUser` | `pods` quota per account and the portal's machine limit |
@@ -117,7 +120,7 @@ spec:
   groups: [developers]                 # empty: every user; matching providers are merged
   baseUrl: https://llm.${SECRET_DOMAIN}/v1
   api: openai-completions              # Pi talks to the gateway as OpenAI-compatible
-  apiKeySecretRef: {name: gateway-key, key: token}  # Secret in fleet-system; or apiKey: $LLM_API_KEY
+  apiKeySecretRef: {name: gateway-key, key: token}  # Secret in the system namespace; or apiKey: $LLM_API_KEY
   compat: {supportsDeveloperRole: false}
   models:
     - id: qwen3-coder
@@ -344,12 +347,12 @@ Restores are a manual step of the backup tool: stop the machine (pause), restore
 | Symptom | Where to look |
 |---|---|
 | `Machine` stuck in `Pending` | `kubectl -n fleet-<acc> describe machine <name>`, conditions `Ready`, `StorageApplied`; controller log; machine detail → **Logs** tab (or its **Download log** button) for the pod's entrypoint/fleet-agent/daemon log |
-| `ProfileNotFound` / `ProfileInvalid` | the `MachineProfile` must be in `fleet-system`; Docker needs a Kata runtime class (`machine.kataRuntimeClasses`) |
+| `ProfileNotFound` / `ProfileInvalid` | the `MachineProfile` must be in the system namespace (`FLEET_SYSTEM_NAMESPACE`, the Helm release namespace); Docker needs a Kata runtime class (`machine.kataRuntimeClasses`) |
 | Update never applied | `status.pendingChanges` + `status.updateWaitingSince`; updates wait for active tasks, and `machine.maxParallelUpdates` limits parallel restarts |
 | Runtime stays online after machine deletion | finalizer conditions `Deleting` — `AgentsBound` means an agent is still bound to the runtime; finish or move it, then the controller deletes it and removes the finalizer |
 | Machine cannot be created | the create page maps quota refusals to a readable message; check `kubectl -n fleet-<acc> get resourcequota fleet -o yaml` |
 | Claude tasks say "Not logged in" | open the agent's detail page → Environment variables and check `CLAUDE_CODE_OAUTH_TOKEN` is set: pick a Claude subscription on the agent (or an agent profile with the token). A stale saved login cannot shadow the token (the sandbox hides `.credentials.json` while a token is set) |
-| Portal login redirects or 500s | client secret in `fleet-system`, redirect URI `<portal.url>/auth/<id>/callback`, `portal.url` must be the public URL (cookies are `__Host-` over https) |
+| Portal login redirects or 500s | client secret in the system namespace, redirect URI `<portal.url>/auth/<id>/callback`, `portal.url` must be the public URL (cookies are `__Host-` over https) |
 | Portal cannot reach Multica / OIDC | NetworkPolicy, `SSL_CERT_FILE`/`caBundle` with a private CA |
 | Controller restarts with a failed liveness probe | its log names the loop (`machine loop has not reconciled for …`); usually a lost watch or an API server problem |
 | `StorageApplied` false with `backup <Kind> …` | the backup kind is not installed or `backup.rbacRules` misses it |

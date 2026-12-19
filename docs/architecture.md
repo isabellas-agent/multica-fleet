@@ -19,8 +19,8 @@ rejected (per-task pods, a daemon "worker mode") are listed in the open points i
 
 | Component | Where | Role |
 |---|---|---|
-| **portal** (`crates/portal`) | Deployment in `fleet-system` | OIDC login, links a user to their Multica key, all UI (machines, profiles read-only, agent profiles, agents with activity, usage, audit, admin, terminal). Writes `Account`/`Machine` CRs and Secrets; never pods or profiles. |
-| **controller** (`crates/controller`) | Deployment in `fleet-system` | Reconciles `Account` (namespace, ServiceAccount, NetworkPolicies, quota, key Secret copy, kept-volume expiry) and `Machine` (PVCs, Service, egress policy, StatefulSet, token Secret, status, drain/update, deletion). Validates `MachineProfile`. |
+| **portal** (`crates/portal`) | Deployment in the system namespace (`FLEET_SYSTEM_NAMESPACE`, default/example `fleet-system`) | OIDC login, links a user to their Multica key, all UI (machines, profiles read-only, agent profiles, agents with activity, usage, audit, admin, terminal). Writes `Account`/`Machine` CRs and Secrets; never pods or profiles. |
+| **controller** (`crates/controller`) | Deployment in the system namespace (`FLEET_SYSTEM_NAMESPACE`, default/example `fleet-system`) | Reconciles `Account` (namespace, ServiceAccount, NetworkPolicies, quota, key Secret copy, kept-volume expiry) and `Machine` (PVCs, Service, egress policy, StatefulSet, token Secret, status, drain/update, deletion). Validates `MachineProfile`. |
 | **fleet-agent** (`crates/fleet-agent`) | inside every machine pod | Token-authenticated HTTP server: `/healthz`, daemon `/health` proxy (`/v1/status`), drain, disk usage, CPU/memory/process/network history (`/v1/stats`), plan limits of the machine's CLI logins (`/v1/usage`), running agent CLIs with their context window usage and history (`/v1/tasks`, `context.rs`), workspace data scan/delete (`/v1/workspaces`), maintenance actions (`/v1/maintenance`), subscription login files (`/v1/login-file(s)`), PTY terminal over WebSocket, file upload; syncs the mounted profiles into the runner home; subcommands for the task-start shims (`env-profile`, `cold-resume`, `handoff`, `history`, `cli-proxy`, `profiles-summary`, `sync-profiles`). |
 | **api** (`crates/api`) | library | CRD types, shared config (`FLEET_*`), pure helpers (agent tokens, URLs, quantities), CRD generation (`crdgen`). |
 | **multica-client** (`crates/multica-client`) | library | The handful of Multica REST calls the controller and portal make with a user's key. |
@@ -74,7 +74,7 @@ so the finalizer vanished and the runtimes stayed in Multica (cluster test R3). 
 not done yet now return `Error::CleanupPending`, which `error_policy` maps to a short requeue
 without a warning. The finalizer is removed only after the runtimes are gone (or when there is
 nothing to delete). The `Account` cleanup uses the same pending-error rule while its machines are
-still being deleted, then removes the namespace and the account-owned Secrets in `fleet-system`.
+still being deleted, then removes the namespace and the account-owned Secrets in the system namespace.
 
 ## Storage and retention
 
@@ -102,7 +102,7 @@ machine; the machine limit is enforced by the quota's `pods` count and by the po
 
 ## Secrets
 
-The portal writes Secrets only in `fleet-system` (its only Secret namespace): the Multica key
+The portal writes Secrets only in the system namespace (its only Secret namespace): the Multica key
 (`key-<account>`) and the single agent profiles Secret (`envp-<account>`). The account controller
 copies it into `fleet-<account>` as `env-profiles`, resolving each profile's `mcpServers` names into
 MCP configuration from the `McpServer`s the owner's groups may use, and adding the allowed
@@ -237,7 +237,7 @@ a profile's egress reach running machines. It still needs destination addresses:
 server, registries, git hosts and LLM gateway must be included when restricting egress (hostnames
 are not matched by NetworkPolicy). The portal and controller must reach the Multica server, the
 OIDC issuer and the machines' `fleet-agent` port; the cluster's NetworkPolicy in front of Multica
-must admit `fleet-system`.
+must admit the system namespace.
 
 ## Security model
 

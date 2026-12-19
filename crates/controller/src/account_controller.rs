@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use api::{Account, Condition, Machine, SYSTEM_NAMESPACE, account_namespace};
+use api::{Account, Condition, Machine, account_namespace};
 use futures::StreamExt;
 use k8s_openapi::api::core::v1::{
     Namespace, PersistentVolumeClaim, ResourceQuota, Secret, ServiceAccount,
@@ -52,12 +52,14 @@ pub fn cleanup_pending_duration(e: &Error) -> Option<Duration> {
     }
 }
 
-/// Agent profiles the portal keeps in `fleet-system`: copied into the
-/// account namespace, with the profiles' MCP servers resolved from the `McpServer`s in
-/// `fleet-system` and the allowed `SharedSkillset`s added; copies whose source is gone are deleted.
+/// Agent profiles the portal keeps in the system namespace (`ctx.config.system_namespace`):
+/// copied into the account namespace, with the profiles' MCP servers resolved from the
+/// `McpServer`s there and the allowed `SharedSkillset`s added; copies whose source is gone are
+/// deleted.
 async fn sync_copies(account: &Account, ctx: &Ctx, ns: &str) -> Result<(), Error> {
     let name = account.name_any();
-    let sources = Api::<Secret>::namespaced(ctx.client.clone(), SYSTEM_NAMESPACE)
+    let system_ns = &ctx.config.system_namespace;
+    let sources = Api::<Secret>::namespaced(ctx.client.clone(), system_ns)
         .list(&ListParams::default().labels(&format!(
             "{}={name},{}=true",
             api::ACCOUNT_LABEL,
@@ -65,10 +67,9 @@ async fn sync_copies(account: &Account, ctx: &Ctx, ns: &str) -> Result<(), Error
         )))
         .await?
         .items;
-    let server_api = Api::<api::McpServer>::namespaced(ctx.client.clone(), SYSTEM_NAMESPACE);
-    let provider_api =
-        Api::<api::PiSharedProvider>::namespaced(ctx.client.clone(), SYSTEM_NAMESPACE);
-    let shared_api = Api::<api::SharedSkillset>::namespaced(ctx.client.clone(), SYSTEM_NAMESPACE);
+    let server_api = Api::<api::McpServer>::namespaced(ctx.client.clone(), system_ns);
+    let provider_api = Api::<api::PiSharedProvider>::namespaced(ctx.client.clone(), system_ns);
+    let shared_api = Api::<api::SharedSkillset>::namespaced(ctx.client.clone(), system_ns);
     let lp = ListParams::default();
     let (servers, pi_providers, shared_skillsets) = tokio::try_join!(
         server_api.list(&lp),
@@ -78,7 +79,7 @@ async fn sync_copies(account: &Account, ctx: &Ctx, ns: &str) -> Result<(), Error
     // Resolve the API keys of shared providers that reference a Secret, so the per-task
     // `shared_<name>` profiles carry them. A missing Secret/key leaves the variable unset (the
     // provider's catalog still exists and the portal lists a CRD fallback).
-    let secret_api = Api::<Secret>::namespaced(ctx.client.clone(), SYSTEM_NAMESPACE);
+    let secret_api = Api::<Secret>::namespaced(ctx.client.clone(), system_ns);
     let mut shared_keys = std::collections::BTreeMap::new();
     for p in &pi_providers.items {
         if !api::pi_shared_provider::allowed(&p.spec, &account.spec.owner.groups)
@@ -144,6 +145,7 @@ async fn sync_copies(account: &Account, ctx: &Ctx, ns: &str) -> Result<(), Error
 
 pub async fn run(ctx: Arc<Ctx>) {
     let client = ctx.client.clone();
+    let system_ns = ctx.config.system_namespace.clone();
     let metrics = ctx.metrics.clone();
     metrics.accounts_loop.start();
     let accounts: Api<Account> = Api::all(client.clone());
@@ -151,9 +153,9 @@ pub async fn run(ctx: Arc<Ctx>) {
     Controller::new(accounts, watcher::Config::default())
         .owns(Api::<Secret>::all(client.clone()), owned.clone())
         .owns(Api::<ResourceQuota>::all(client.clone()), owned.clone())
-        // key, tokens and env profiles the portal writes in fleet-system
+        // key, tokens and env profiles the portal writes in the system namespace
         .watches(
-            Api::<Secret>::namespaced(client.clone(), SYSTEM_NAMESPACE),
+            Api::<Secret>::namespaced(client.clone(), &system_ns),
             owned,
             |s: Secret| {
                 s.labels()
@@ -165,7 +167,7 @@ pub async fn run(ctx: Arc<Ctx>) {
         // profiles are resolved again
         .reconcile_all_on(
             watcher(
-                Api::<api::McpServer>::namespaced(client.clone(), SYSTEM_NAMESPACE),
+                Api::<api::McpServer>::namespaced(client.clone(), &system_ns),
                 watcher::Config::default(),
             )
             .touched_objects()
@@ -173,7 +175,7 @@ pub async fn run(ctx: Arc<Ctx>) {
         )
         .reconcile_all_on(
             watcher(
-                Api::<api::PiSharedProvider>::namespaced(client.clone(), SYSTEM_NAMESPACE),
+                Api::<api::PiSharedProvider>::namespaced(client.clone(), &system_ns),
                 watcher::Config::default(),
             )
             .touched_objects()
@@ -181,16 +183,16 @@ pub async fn run(ctx: Arc<Ctx>) {
         )
         .reconcile_all_on(
             watcher(
-                Api::<api::SharedSkillset>::namespaced(client.clone(), SYSTEM_NAMESPACE),
+                Api::<api::SharedSkillset>::namespaced(client.clone(), &system_ns),
                 watcher::Config::default(),
             )
             .touched_objects()
             .filter_map(|r| async move { r.ok().map(|_| ()) }),
         )
-        // a rotated shared-provider API key Secret in fleet-system reaches running machines
+        // a rotated shared-provider API key Secret in the system namespace reaches running machines
         .reconcile_all_on(
             watcher(
-                Api::<Secret>::namespaced(client.clone(), SYSTEM_NAMESPACE),
+                Api::<Secret>::namespaced(client.clone(), &system_ns),
                 watcher::Config::default(),
             )
             .touched_objects()
@@ -270,10 +272,12 @@ async fn apply(account: &Account, ctx: &Ctx) -> Result<Action, Error> {
     let ns = account_namespace(&name);
     let client = &ctx.client;
 
-    // The key Secret must live in fleet-system: the portal cannot point the controller elsewhere.
+    // The key Secret must live in the system namespace: the portal cannot point the controller
+    // elsewhere.
+    let system_ns = &ctx.config.system_namespace;
     let key_ref = &account.spec.multica.key_secret_ref;
-    let token = if key_ref.namespace == SYSTEM_NAMESPACE {
-        Api::<Secret>::namespaced(client.clone(), SYSTEM_NAMESPACE)
+    let token = if &key_ref.namespace == system_ns {
+        Api::<Secret>::namespaced(client.clone(), system_ns)
             .get_opt(&key_ref.name)
             .await?
             .and_then(|s| s.data)
@@ -330,12 +334,12 @@ async fn apply(account: &Account, ctx: &Ctx) -> Result<Action, Error> {
     // kept volumes of deleted machines expire (R4); also runs while the account is idle
     crate::machine_controller::sweep_volumes(account, ctx, &ns).await?;
 
-    let ready = if key_ref.namespace != SYSTEM_NAMESPACE {
+    let ready = if &key_ref.namespace != system_ns {
         Condition::new(
             "Ready",
             false,
             "KeySecretNamespace",
-            format!("key Secret must be in {SYSTEM_NAMESPACE}"),
+            format!("key Secret must be in {system_ns}"),
         )
     } else if objs.key_secret.is_none() {
         Condition::new(
@@ -343,7 +347,7 @@ async fn apply(account: &Account, ctx: &Ctx) -> Result<Action, Error> {
             false,
             "KeySecretMissing",
             format!(
-                "Secret {SYSTEM_NAMESPACE}/{} has no key {KEY_SOURCE_FIELD:?}",
+                "Secret {system_ns}/{} has no key {KEY_SOURCE_FIELD:?}",
                 key_ref.name
             ),
         )
@@ -416,10 +420,10 @@ async fn cleanup(account: &Account, ctx: &Ctx) -> Result<Action, Error> {
         Err(kube::Error::Api(e)) if e.code == 404 => {}
         Err(e) => return Err(e.into()),
     }
-    // The namespace is going away; also remove the account-owned Secrets in fleet-system (the
-    // Multica key and the agent profiles), so recreating the same identity does not inherit stale
-    // credentials or profiles.
-    let secrets = Api::<Secret>::namespaced(ctx.client.clone(), SYSTEM_NAMESPACE);
+    // The namespace is going away; also remove the account-owned Secrets in the system namespace
+    // (the Multica key and the agent profiles), so recreating the same identity does not inherit
+    // stale credentials or profiles.
+    let secrets = Api::<Secret>::namespaced(ctx.client.clone(), &ctx.config.system_namespace);
     let sources = match secrets
         .list(&ListParams::default().labels(&format!(
             "{}={}",

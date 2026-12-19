@@ -173,7 +173,12 @@ async fn overview(State(st): State<AppState>, User(user): User) -> Result<Respon
         .map_err(AppError::kube)?
         .items;
     let nodes = capacity(&nodes, &machines, &shared, &st.0.config);
-    let prefetch = crate::prefetch::status(kube, machine_images(&shared, &st.0.config)).await;
+    let prefetch = crate::prefetch::status(
+        kube,
+        &st.0.config.system_namespace,
+        machine_images(&shared, &st.0.config),
+    )
+    .await;
     let machine_usage = crate::machines::nav_usage(&st, &user).await?;
     Ok(page(AdminPage {
         prefetch,
@@ -427,13 +432,13 @@ async fn prefetch_action(
             let stamp = time::OffsetDateTime::now_utc()
                 .format(&time::format_description::well_known::Rfc3339)
                 .unwrap_or_default();
-            crate::prefetch::start(kube, &images, &stamp, !only)
+            crate::prefetch::start(kube, &st.0.config.system_namespace, &images, &stamp, !only)
                 .await
                 .map_err(AppError::kube)?;
             images.join(",")
         }
         "stop" => {
-            crate::prefetch::stop(kube, one)
+            crate::prefetch::stop(kube, &st.0.config.system_namespace, one)
                 .await
                 .map_err(AppError::kube)?;
             one.unwrap_or_default().to_string()
@@ -459,7 +464,7 @@ async fn machine_action(
 ) -> Result<Response, AppError> {
     require_admin(&user)?;
     csrf_check(&user, &f.csrf)?;
-    if !ns.starts_with("fleet-") || ns == api::SYSTEM_NAMESPACE {
+    if !ns.starts_with("fleet-") || ns == st.0.config.system_namespace {
         return Err(AppError(
             StatusCode::BAD_REQUEST,
             "not a fleet namespace".into(),

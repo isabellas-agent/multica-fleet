@@ -570,8 +570,9 @@ pub(crate) async fn store_link(
     detail: &str,
 ) -> Result<Response, AppError> {
     let p = &st.0;
+    let system_ns = &p.config.system_namespace;
     let previous = if replace {
-        account::created_token_id(&p.kube, name).await
+        account::created_token_id(&p.kube, name, system_ns).await
     } else {
         None
     };
@@ -583,7 +584,7 @@ pub(crate) async fn store_link(
         multica_user_id: &me.id,
         groups: &user.groups,
     };
-    account::save(&p.kube, &new, key, token_id)
+    account::save(&p.kube, &new, key, token_id, system_ns)
         .await
         .map_err(AppError::kube)?;
     // The replaced key was created by the portal and never shown to anyone: nothing else uses it.
@@ -780,7 +781,14 @@ async fn auth_callback(
                         .into_response();
                 }
                 Ok(Some(a)) => {
-                    if let Err(e) = account::sync_groups(&st.0.kube, &a, &s.groups).await {
+                    if let Err(e) = account::sync_groups(
+                        &st.0.kube,
+                        &a,
+                        &s.groups,
+                        &st.0.config.system_namespace,
+                    )
+                    .await
+                    {
                         tracing::warn!(error = %e, "recording the login's groups failed");
                     }
                 }

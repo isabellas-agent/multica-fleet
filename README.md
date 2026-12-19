@@ -54,8 +54,8 @@ design and a few copied rootfs scripts is
 
 | Component | Runs as | Role |
 |---|---|---|
-| **portal** (`crates/portal`) | Deployment in `fleet-system` | OIDC login, links a user to their Multica key, all UI (machines + kept volumes, machine profiles read-only, agent profiles, subscriptions, agents with model picker, activity, direct-handoff threshold, usage, audit log, admin, terminal). Writes `Account`/`Machine` CRs and Secrets, never pods or profiles. |
-| **controller** (`crates/controller`) | Deployment in `fleet-system` | Reconciles `Account` (namespace, ServiceAccount, NetworkPolicies, quota, key Secret copy, shared RWX handoff PVC, kept-volume expiry) and `Machine` (PVCs with optional backup labels/objects, Service, egress policy, StatefulSet, token Secret, status, drain/update, deletion). Validates `MachineProfile`. Serves `/healthz`, `/readyz` and Prometheus `/metrics` on `:8081`. |
+| **portal** (`crates/portal`) | Deployment in the system namespace (Helm release namespace; example `fleet-system`) | OIDC login, links a user to their Multica key, all UI (machines + kept volumes, machine profiles read-only, agent profiles, subscriptions, agents with model picker, activity, direct-handoff threshold, usage, audit log, admin, terminal). Writes `Account`/`Machine` CRs and Secrets, never pods or profiles. |
+| **controller** (`crates/controller`) | Deployment in the system namespace (Helm release namespace; example `fleet-system`) | Reconciles `Account` (namespace, ServiceAccount, NetworkPolicies, quota, key Secret copy, shared RWX handoff PVC, kept-volume expiry) and `Machine` (PVCs with optional backup labels/objects, Service, egress policy, StatefulSet, token Secret, status, drain/update, deletion). Validates `MachineProfile`. Serves `/healthz`, `/readyz` and Prometheus `/metrics` on `:8081`. |
 | **machine** (`images/machine`) | StatefulSet, 1 replica | Multica daemon with a user key in a Kata VM: CLIs, OmniSession, rootful or rootless Docker, Nix, Chrome/Playwright, `fleet-agent`. |
 | **fleet-agent** (`crates/fleet-agent`) | process inside the machine pod | Bearer-token HTTP on `:8443`: `GET /healthz`, `/v1/status` (daemon `/health`), `/v1/disk`, `/v1/stats` (CPU/memory/processes/network history), `/v1/usage` (machine CLI plan limits), `/v1/tasks` (running CLIs, context window usage), `POST /v1/drain`, `GET /v1/terminal` (WebSocket PTY), `PUT /v1/files`, `GET /v1/login-file`, `GET /v1/login-files`, `/v1/workspaces`, `/v1/workspaces/delete`, `POST /v1/maintenance`; task-start subcommands (`env-profile`, `cold-resume`, `handoff`, `history`, `cli-proxy`, `profiles-summary`, `sync-profiles`). |
 
@@ -65,10 +65,10 @@ API group `fleet.multica-community.github.io/v1alpha1`:
 |---|---|---|
 | `Account` (`fa`) | cluster | one per login identity (`issuer`+`subject`) and Multica user; owns the namespace `fleet-<account>`, quota, NetworkPolicies and the copy of the key Secret |
 | `Machine` (`fm`) | namespaced (`fleet-<account>`) | one machine: display name, machine profile, paused |
-| `MachineProfile` (`fmp`) | namespaced, **`fleet-system` only** | what a machine runs: image, runtime class, Docker, CLIs, parallel tasks, resources, storage sizes, env, files, node selector, tolerations, egress presets, description. Declarative: admins apply them with kubectl / GitOps; every account may use every profile; profiles elsewhere are ignored |
-| `McpServer` | namespaced, **`fleet-system` only** | an MCP server (stdio command or http/sse url, env/headers with `${VAR}` placeholders) visible to the listed OIDC `groups` (empty = everyone). Declarative only; users add visible servers to their agent profiles |
-| `PiSharedProvider` | namespaced, **`fleet-system` only** | a Pi/Oh My Pi model provider (`baseUrl`, `api`, `apiKey` or `apiKeySecretRef`, `compat`, `models`) visible to the listed OIDC `groups` (empty = everyone); matching providers are merged into the generated Pi/OMP catalogs and can be picked (with a model) on the Agents page without a personal subscription |
-| `SharedSkillset` (`fss`) | namespaced, **`fleet-system` only** | an admin-defined skill set (`description`, `groups`, `skills: {name: markdown}`) visible read-only to the listed OIDC `groups` (empty = everyone); the controller copies allowed sets into the account profiles Secret and users can pick them in agent profiles next to their own sets |
+| `MachineProfile` (`fmp`) | namespaced, **system namespace only** | what a machine runs: image, runtime class, Docker, CLIs, parallel tasks, resources, storage sizes, env, files, node selector, tolerations, egress presets, description. Declarative: admins apply them with kubectl / GitOps; every account may use every profile; profiles elsewhere are ignored |
+| `McpServer` | namespaced, **system namespace only** | an MCP server (stdio command or http/sse url, env/headers with `${VAR}` placeholders) visible to the listed OIDC `groups` (empty = everyone). Declarative only; users add visible servers to their agent profiles |
+| `PiSharedProvider` | namespaced, **system namespace only** | a Pi/Oh My Pi model provider (`baseUrl`, `api`, `apiKey` or `apiKeySecretRef`, `compat`, `models`) visible to the listed OIDC `groups` (empty = everyone); matching providers are merged into the generated Pi/OMP catalogs and can be picked (with a model) on the Agents page without a personal subscription |
+| `SharedSkillset` (`fss`) | namespaced, **system namespace only** | an admin-defined skill set (`description`, `groups`, `skills: {name: markdown}`) visible read-only to the listed OIDC `groups` (empty = everyone); the controller copies allowed sets into the account profiles Secret and users can pick them in agent profiles next to their own sets |
 
 Naming: a **machine profile** (`MachineProfile`) describes the machine (VM, image, Docker, CLIs,
 resources). An **agent profile** (portal page "Agent profiles"; "env profile" inside the image) is a user's named set of variables — tokens and API keys included — plus MCP servers
@@ -83,8 +83,8 @@ Machine phases: `Pending`, `Starting`, `Online`, `UpdatePending`, `Draining`, `R
 
 Isolation and storage:
 
-- Namespace per account `fleet-<account>`; default-deny ingress+egress, ingress only from `fleet-system`,
-  DNS allowed. Each machine gets a `<machine>-egress` NetworkPolicy generated from its profile's
+- Namespace per account `fleet-<account>`; default-deny ingress+egress, ingress only from the
+  system namespace (Helm release namespace / `FLEET_SYSTEM_NAMESPACE`), DNS allowed. Each machine gets a `<machine>-egress` NetworkPolicy generated from its profile's
   `spec.egress` presets: empty keeps allow-all egress; non-empty restricts it to the presets'
   destinations (CIDR blocks or namespace/pod selectors) and ports. Preset rules are unioned and the
   namespace's DNS rule stays active.
@@ -131,9 +131,10 @@ Isolation and storage:
   its handlers: the server must be **`v0.15.0` or newer**. Controller and portal read the server version
   from `GET /api/config` at startup and log a warning when it is older (or unreachable).
 - **Network:** not only the machines but also the **portal and controller** (pods
-  `app.kubernetes.io/name: multica-fleet` in `fleet-system`) must reach `multica.serverUrl`. A
-  NetworkPolicy in front of the Multica backend must admit `fleet-system`, otherwise the key paste fails
-  with "Multica is not reachable … (timed out)" after the 10 s client timeout.
+  `app.kubernetes.io/name: multica-fleet` in the system namespace) must reach
+  `multica.serverUrl`. A NetworkPolicy in front of the Multica backend must admit the system
+  namespace (Helm release namespace / `FLEET_SYSTEM_NAMESPACE`), otherwise the key paste fails with
+  "Multica is not reachable … (timed out)" after the 10 s client timeout.
 
 ### OIDC
 
@@ -169,19 +170,21 @@ Pin `sha-<short>` instead of `main` for a reproducible install (`controller.imag
 
 ## Install
 
-The chart **must** be installed in namespace `fleet-system` (the controller and portal use it for
-`Account`s, key Secrets, OIDC secrets and shared profiles); it refuses any other namespace. It ships the
-CRDs (`charts/multica-fleet/crds/`), the controller, the portal and generated-once Secrets (agent key,
-session key — kept across upgrades).
+The chart can be installed in **any namespace**. Its release namespace becomes the system namespace
+(passed to the controller and portal as `FLEET_SYSTEM_NAMESPACE`): it holds the `Account` key
+Secrets, OIDC client secrets and shared profiles/MCP servers/skill sets. Account machine namespaces
+stay `fleet-<account>`. The examples below use `fleet-system`; substitute your namespace. The chart
+ships the CRDs (`charts/multica-fleet/crds/`), the controller, the portal and generated-once Secrets
+(agent key, session key — kept across upgrades).
 
 ```sh
-kubectl create namespace fleet-system
+kubectl create namespace <namespace>   # e.g. fleet-system
 ```
 
 1. OIDC client secret (name/key as referenced from `portal.providers`):
 
    ```sh
-   kubectl -n fleet-system create secret generic portal-oidc-kanidm \
+   kubectl -n <namespace> create secret generic portal-oidc-kanidm \
      --from-literal=client-secret='<oidc client secret>'
    ```
 
@@ -222,8 +225,8 @@ kubectl create namespace fleet-system
 3. Install and watch:
 
    ```sh
-   helm install fleet charts/multica-fleet -n fleet-system -f my-values.yaml
-   kubectl -n fleet-system rollout status deploy/fleet-controller deploy/fleet-portal
+   helm install fleet charts/multica-fleet -n <namespace> -f my-values.yaml
+   kubectl -n <namespace> rollout status deploy/fleet-controller deploy/fleet-portal
    kubectl get crd | grep fleet.multica-community
    ```
 
@@ -296,8 +299,9 @@ cargo test --workspace --locked          # unit + wiremock tests: no cluster nee
 - `rust`: `cargo fmt --check`, `clippy -D warnings`, `cargo test`.
 - `deny`: `cargo deny` (`deny.toml`) — licenses, crate sources and bans fail the run; RustSec
   advisories only warn.
-- `chart-and-scripts`: `helm lint` (namespace `fleet-system`), `helm template` with the optional
-  metrics/backup parts, and `shellcheck`.
+- `chart-and-scripts`: `helm lint` (namespace `fleet-system`), `helm template` in another
+  namespace (checks `FLEET_SYSTEM_NAMESPACE`) with the optional metrics/backup parts, and
+  `shellcheck`.
 - `images` (pull requests only): matrix build of controller, portal and machine images; no GHCR
   login, no `packages: write` permission and `push: false` — PR builds never push images.
 - `images-push` (pushes to `main` only): builds and pushes the three images (`sha-<short>`), then
@@ -318,16 +322,16 @@ manual.
 | Symptom | Cause / fix |
 |---|---|
 | `Machine` condition `WrongNamespace` | `Machine`s belong in `fleet-<account>`, never elsewhere. |
-| `ProfileNotFound` / `ProfileInvalid` | Apply the `MachineProfile` in `fleet-system` (profiles in other namespaces are ignored); Docker needs a Kata runtime class (`FLEET_MACHINE_KATA_RUNTIME_CLASSES`). The portal's "Machine profiles" page shows why a profile is invalid. |
+| `ProfileNotFound` / `ProfileInvalid` | Apply the `MachineProfile` in the system namespace (`FLEET_SYSTEM_NAMESPACE`, the Helm release namespace; example `fleet-system`); profiles in other namespaces are ignored. Docker needs a Kata runtime class (`FLEET_MACHINE_KATA_RUNTIME_CLASSES`). The portal's "Machine profiles" page shows why a profile is invalid. |
 | Machine has no egress (daemon offline, registries/LLM unreachable) | `MachineProfile.spec.egress` presets replaced the allow-all rule: check `kubectl -n fleet-<account> get netpol <machine>-egress -o yaml` and include the Multica server, registries, git hosts and LLM gateway as CIDRs/selectors and ports (`docs/operations.md` → "Egress presets") |
 | Pod `Pending` | No node with the runtime class (`kubectl get runtimeclass`), block-mode class missing (`docker` PVC stays `Pending`) or not enough CPU/memory for the requests. |
 | `ImagePullBackOff` | The `main` tag moved or the image was never built: use an existing `sha-<short>`/tag and check `kubectl -n fleet-<account> describe pod <machine>-0`. |
-| `Account` not `Ready` | Controller logs (`kubectl -n fleet-system logs deploy/fleet-controller`); the key Secret must be in `fleet-system`. |
-| Portal login redirects back / `500` after OIDC | Client secret missing in `fleet-system`, wrong redirect URI (`<portal.url>/auth/<id>/callback`), or `portal.url` not the public URL (cookie is `__Host-` when `https`). |
+| `Account` not `Ready` | Controller logs (`kubectl -n <namespace> logs deploy/fleet-controller`); the key Secret must be in the system namespace (`FLEET_SYSTEM_NAMESPACE`, the Helm release namespace). |
+| Portal login redirects back / `500` after OIDC | Client secret missing in the system namespace, wrong redirect URI (`<portal.url>/auth/<id>/callback`), or `portal.url` not the public URL (cookie is `__Host-` when `https`). |
 | Terminal opens but stays blank | `shell` disabled for the account (`Account.spec.shell.enabled`, `shell.users`/`shell.admins`) or the browser origin ≠ `portal.url`. |
-| Key paste / agents page: "Multica is not reachable at … (timed out)" | Portal → Multica blocked, usually a NetworkPolicy in front of the Multica backend that does not admit `fleet-system` (see Requirements → Multica). |
+| Key paste / agents page: "Multica is not reachable at … (timed out)" | Portal → Multica blocked, usually a NetworkPolicy in front of the Multica backend that does not admit the system namespace (see Requirements → Multica). |
 | Controller/portal log "Multica server … is vX, older than 0.15.0" | Upgrade the Multica server (back up its database first). |
-| Machines unreachable from portal/controller | `fleet-<account>` NetworkPolicy ingress is only from `fleet-system`; keep the portal there. |
+| Machines unreachable from portal/controller | `fleet-<account>` NetworkPolicy ingress is only from the system namespace; install the portal there. |
 | `helm upgrade` loses sessions | It does not: the session key Secret is kept (`helm.sh/resource-policy: keep`). Rotating it logs everyone out. |
 | Controller pod restarts (liveness) | A reconcile loop stopped or went silent; see its log and `docs/operations.md` → Metrics and health. |
 | Machines keep an old image after a CI push | A moved tag is not re-pulled (`main` with `IfNotPresent`). Pin `sha-<short>` in the profile and edit the profile: the machine updates once no task runs. Same for the controller/portal `image.tag` per upgrade. |

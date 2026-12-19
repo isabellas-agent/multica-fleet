@@ -3,7 +3,8 @@
 //! several of them on the Agents page (stored in the agents map), and the machine image applies
 //! them per task.
 //!
-//! Storage: one Secret `envp-<account>` in `fleet-system` (the portal's only Secret namespace), one
+//! Storage: one Secret `envp-<account>` in the system namespace (the portal's only Secret
+//! namespace), one
 //! key `<profile>.json` per profile:
 //! `{"description", "vars", "mcpServers": [names], "skillsets": [names]}`. The controller copies it
 //! into `fleet-<account>` as `env-profiles` and resolves the MCP server names from the `McpServer`
@@ -30,10 +31,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use api::mcp::PROFILE_REFS;
-use api::{
-    ACCOUNT_LABEL, Account, COPY_AS_ANNOTATION, COPY_LABEL, ENV_PROFILES_SECRET, McpServer,
-    SYSTEM_NAMESPACE,
-};
+use api::{ACCOUNT_LABEL, Account, COPY_AS_ANNOTATION, COPY_LABEL, ENV_PROFILES_SECRET, McpServer};
 
 use crate::account::MANAGER;
 use crate::session::{Session, User};
@@ -112,11 +110,15 @@ pub fn env_profiles_secret_name(account: &str) -> String {
     format!("envp-{account}")
 }
 
-pub fn env_profiles_secret(account: &str, profiles: &BTreeMap<String, Value>) -> Secret {
+pub fn env_profiles_secret(
+    account: &str,
+    profiles: &BTreeMap<String, Value>,
+    system_namespace: &str,
+) -> Secret {
     Secret {
         metadata: ObjectMeta {
             name: Some(env_profiles_secret_name(account)),
-            namespace: Some(SYSTEM_NAMESPACE.into()),
+            namespace: Some(system_namespace.into()),
             labels: Some(BTreeMap::from([
                 (ACCOUNT_LABEL.into(), account.into()),
                 (COPY_LABEL.into(), "true".into()),
@@ -288,9 +290,9 @@ pub fn user_views(stored: &BTreeMap<String, Value>) -> Vec<McpView> {
         .collect()
 }
 
-/// All `McpServer`s in `fleet-system` (sorted).
+/// All `McpServer`s in the system namespace (sorted).
 pub async fn all_mcp(st: &AppState) -> Result<Vec<McpServer>, AppError> {
-    let mut items = Api::<McpServer>::namespaced(st.0.kube.clone(), SYSTEM_NAMESPACE)
+    let mut items = Api::<McpServer>::namespaced(st.0.kube.clone(), &st.0.config.system_namespace)
         .list(&ListParams::default())
         .await
         .map_err(AppError::kube)?
@@ -319,7 +321,7 @@ async fn account(st: &AppState, user: &Session) -> Result<Result<Account, Respon
 }
 
 pub(crate) fn api_(st: &AppState) -> Api<Secret> {
-    Api::namespaced(st.0.kube.clone(), SYSTEM_NAMESPACE)
+    Api::namespaced(st.0.kube.clone(), &st.0.config.system_namespace)
 }
 
 pub(crate) fn ssa() -> PatchParams {
@@ -389,7 +391,11 @@ pub(crate) async fn save_profiles(
         api.patch(
             &env_profiles_secret_name(acc),
             &ssa(),
-            &Patch::Apply(&env_profiles_secret(acc, profiles)),
+            &Patch::Apply(&env_profiles_secret(
+                acc,
+                profiles,
+                &st.0.config.system_namespace,
+            )),
         )
         .await
         .map(|_| ())
@@ -760,8 +766,9 @@ mod tests {
         assert_eq!(p["description"], "Gitea");
         assert_eq!(skillsets_of(&p), ["user-ops"]);
         let all = BTreeMap::from([("gitea".to_string(), p)]);
-        let s = env_profiles_secret("alice-1", &all);
+        let s = env_profiles_secret("alice-1", &all, "agents-system");
         assert_eq!(s.metadata.name.as_deref(), Some("envp-alice-1"));
+        assert_eq!(s.metadata.namespace.as_deref(), Some("agents-system"));
         assert_eq!(
             s.metadata.annotations.as_ref().unwrap()[COPY_AS_ANNOTATION],
             "env-profiles"
@@ -774,7 +781,7 @@ mod tests {
             AGENTS_ENTRY.into(),
             json!({"ag-1": {"profiles": ["gitea"]}}),
         );
-        let s2 = env_profiles_secret("alice-1", &with_map);
+        let s2 = env_profiles_secret("alice-1", &with_map, "fleet-system");
         assert!(s2.data.as_ref().unwrap().contains_key(api::AGENTS_MAP_KEY));
         assert_eq!(profiles_of(Some(&s2)), with_map);
         assert!(!is_profile(AGENTS_ENTRY) && !is_profile("sub_x") && is_profile("gitea"));

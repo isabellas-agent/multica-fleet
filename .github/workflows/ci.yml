@@ -43,8 +43,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: azure/setup-helm@v5
-      # the chart refuses any namespace but fleet-system
       - run: helm lint charts/multica-fleet -n fleet-system -f charts/multica-fleet/ci-values.yaml
+      # any release namespace works and becomes FLEET_SYSTEM_NAMESPACE
+      - run: |
+          helm template fleet charts/multica-fleet -n agents-system -f charts/multica-fleet/ci-values.yaml \
+            | grep -q 'FLEET_SYSTEM_NAMESPACE: "agents-system"'
       # optional parts: metrics Service/ServiceMonitor/PrometheusRule, backup config and RBAC
       - run: |
           helm template fleet charts/multica-fleet -n fleet-system -f charts/multica-fleet/ci-values.yaml \

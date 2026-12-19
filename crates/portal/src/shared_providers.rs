@@ -1,10 +1,10 @@
-//! Read-only views of admin-defined `PiSharedProvider` resources (`fleet-system`). The portal never
+//! Read-only views of admin-defined `PiSharedProvider` resources (system namespace). The portal never
 //! writes them and never exposes their keys: users see the providers their OIDC groups allow, with
 //! the model catalog, so they can pick a shared provider on the Agents page without a personal
 //! subscription.
 
+use api::PiSharedProvider;
 use api::pi_shared_provider;
-use api::{PiSharedProvider, SYSTEM_NAMESPACE};
 use kube::api::ListParams;
 use kube::{Api, ResourceExt};
 
@@ -77,13 +77,14 @@ pub fn system_views(
     views
 }
 
-/// All `PiSharedProvider`s in `fleet-system` (sorted).
+/// All `PiSharedProvider` resources in the system namespace (sorted).
 pub async fn all(st: &AppState) -> Result<Vec<PiSharedProvider>, crate::AppError> {
-    let mut items = Api::<PiSharedProvider>::namespaced(st.0.kube.clone(), SYSTEM_NAMESPACE)
-        .list(&ListParams::default())
-        .await
-        .map_err(crate::AppError::kube)?
-        .items;
+    let mut items =
+        Api::<PiSharedProvider>::namespaced(st.0.kube.clone(), &st.0.config.system_namespace)
+            .list(&ListParams::default())
+            .await
+            .map_err(crate::AppError::kube)?
+            .items;
     items.sort_by_key(|p| p.name_any());
     Ok(items)
 }

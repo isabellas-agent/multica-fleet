@@ -50,7 +50,7 @@ async fn main() {
         secure: url.starts_with("https://"),
         ttl: config.portal_session_ttl,
     };
-    let secrets = client_secrets(&providers)
+    let secrets = client_secrets(&providers, &config.system_namespace)
         .await
         .unwrap_or_else(|e| fail(format!("OIDC client secrets: {e}")));
     let oidc = Oidc::new(&url, secrets);
@@ -111,12 +111,16 @@ async fn main() {
         .unwrap_or_else(|e| fail(e));
 }
 
-/// Reads each provider's `clientSecretRef` from the portal's namespace (`fleet-system`).
-async fn client_secrets(providers: &[Provider]) -> Result<HashMap<String, String>, String> {
+/// Reads each provider's `clientSecretRef` from the portal's namespace
+/// (`FLEET_SYSTEM_NAMESPACE`).
+async fn client_secrets(
+    providers: &[Provider],
+    system_namespace: &str,
+) -> Result<HashMap<String, String>, String> {
     let client = kube::Client::try_default()
         .await
         .map_err(|e| format!("kube client: {e}"))?;
-    let api: Api<Secret> = Api::namespaced(client, api::SYSTEM_NAMESPACE);
+    let api: Api<Secret> = Api::namespaced(client, system_namespace);
     let mut out = HashMap::new();
     for p in providers {
         let r = &p.client_secret_ref;

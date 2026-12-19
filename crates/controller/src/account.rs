@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use api::{ACCOUNT_LABEL, Account, Config, HandoffMode, SYSTEM_NAMESPACE, account_namespace};
+use api::{ACCOUNT_LABEL, Account, Config, HandoffMode, account_namespace};
 use k8s_openapi::ByteString;
 use k8s_openapi::api::core::v1::{
     Namespace, PersistentVolumeClaim, PersistentVolumeClaimSpec, ResourceQuota, ResourceQuotaSpec,
@@ -21,7 +21,7 @@ use serde_json::json;
 
 /// Name of the copied key Secret in `fleet-<user>`; machines use it as `envFrom` (`MULTICA_TOKEN`).
 pub const KEY_SECRET: &str = "multica-key";
-/// Key of the personal access key in the source Secret in `fleet-system`.
+/// Key of the personal access key in the source Secret in the system namespace.
 pub const KEY_SOURCE_FIELD: &str = "token";
 /// ServiceAccount of machine pods (no token mounted, no RBAC).
 pub const MACHINE_SERVICE_ACCOUNT: &str = "machine";
@@ -192,22 +192,22 @@ pub fn desired(account: &Account, token: Option<&[u8]>, cfg: &Config) -> Account
     AccountObjects {
         namespace,
         service_account,
-        network_policies: network_policies(account),
+        network_policies: network_policies(account, &cfg.system_namespace),
         quota,
         key_secret,
         handoff_pvc: handoff_pvc(account, cfg),
     }
 }
 
-/// Default deny in the user namespace; ingress only from `fleet-system` (portal, controller →
+/// Default deny in the user namespace; ingress only from the system namespace (portal, controller →
 /// fleet-agent); egress only DNS here. Machines get their egress presets per machine.
-fn network_policies(account: &Account) -> Vec<NetworkPolicy> {
+fn network_policies(account: &Account, system_namespace: &str) -> Vec<NetworkPolicy> {
     let all_pods = LabelSelector::default();
     let system = NetworkPolicyPeer {
         namespace_selector: Some(LabelSelector {
             match_labels: Some(BTreeMap::from([(
                 "kubernetes.io/metadata.name".to_string(),
-                SYSTEM_NAMESPACE.to_string(),
+                system_namespace.to_string(),
             )])),
             ..Default::default()
         }),
@@ -266,7 +266,7 @@ mod copy_tests {
         Secret {
             metadata: ObjectMeta {
                 name: Some(format!("src-{}", target.unwrap_or("x"))),
-                namespace: Some(SYSTEM_NAMESPACE.into()),
+                namespace: Some(api::SYSTEM_NAMESPACE.into()),
                 labels: Some(labels),
                 annotations: target.map(|t| {
                     BTreeMap::from([(api::COPY_AS_ANNOTATION.to_string(), t.to_string())])
@@ -592,6 +592,33 @@ spec:
         let deny = o.network_policies[0].spec.as_ref().unwrap();
         assert!(deny.ingress.is_none() && deny.egress.is_none());
     }
+
+    #[test]
+    fn system_namespace_selects_the_ingress_peer() {
+        let c = Config::from_vars([
+            ("FLEET_MULTICA_SERVER_URL", "http://m"),
+            ("FLEET_SYSTEM_NAMESPACE", "agents-system"),
+        ])
+        .unwrap();
+        let o = desired(&account(None), None, &c);
+        let from = o.network_policies[1]
+            .spec
+            .as_ref()
+            .unwrap()
+            .ingress
+            .as_ref()
+            .unwrap()[0]
+            .from
+            .as_ref()
+            .unwrap()[0]
+            .namespace_selector
+            .as_ref()
+            .unwrap()
+            .match_labels
+            .as_ref()
+            .unwrap();
+        assert_eq!(from["kubernetes.io/metadata.name"], "agents-system");
+    }
 }
 
 /// Names a copy may not take (controller-managed Secrets in the account namespace).
@@ -685,7 +712,7 @@ pub fn resolve_profiles(
     out
 }
 
-/// Copies of the account's Secrets in `fleet-system` marked with [`api::COPY_LABEL`] (agent
+/// Copies of the account's Secrets in the system namespace marked with [`api::COPY_LABEL`] (agent
 /// profiles), named by [`api::COPY_AS_ANNOTATION`]. Invalid or reserved names
 /// are skipped. The agent profiles get their MCP servers resolved ([`resolve_profiles`]).
 pub fn copies(

@@ -467,7 +467,7 @@ struct FormPage {
     error: Option<String>,
 }
 
-/// Profiles a machine may use: the declarative ones in `fleet-system`.
+/// Profiles a machine may use: the declarative ones in the system namespace.
 async fn profiles(st: &AppState) -> Result<Vec<MachineProfile>, AppError> {
     crate::profiles::shared(st).await
 }
