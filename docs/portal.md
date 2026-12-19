@@ -20,7 +20,7 @@ the browser never talks to Kubernetes, and no page needs inline JavaScript or st
 | Subscriptions | `/subscriptions` | user | CLI logins: one subscription = one CLI (harness) + one credential (a token, an API key or the CLI's login file, see below); "Open login terminal" runs a CLI's login command on a running machine |
 | Account | `/account` | user | without a linked Multica user: only the onboarding dialog (no navigation; says where in Multica to create a key); linked: account facts and "Replace Multica key" |
 | Audit log | `/audit` | admin | the whole audit log with filters (action, who) |
-| Admin | `/admin` | admin | all accounts (limits, shell), all machines (pause/delete), machine profiles, machine images with per-image and all-image prefetch (see `operations.md`); each table is a tab (Accounts, Machines, Machine profiles, Machine images, MCP servers, Capacity), MCP servers (read-only, with an example), capacity per node |
+| Admin | `/admin` | admin | all accounts (limits, shell, handoff mode — `default` or `rwx`/`rwo`/`local`/`off`, see `architecture.md`; a change restarts the account's machines), all machines (pause/delete), machine profiles, machine images with per-image and all-image prefetch (see `operations.md`); each table is a tab (Accounts, Machines, Machine profiles, Machine images, MCP servers, Capacity), MCP servers (read-only, with an example), capacity per node |
 
 ## Identity and permissions
 

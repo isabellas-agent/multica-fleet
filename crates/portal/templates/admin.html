@@ -28,10 +28,10 @@
 </nav>
 
 <section class="card" data-tab-panel="accounts">
-  <div class="card-header"><div><h2>Accounts</h2><p class="hint">Empty limit = installation default ({{ default_max }}); shell "default" = {% if shell_users %}on{% else %}off{% endif %} for users, admins per installation setting.</p></div></div>
+  <div class="card-header"><div><h2>Accounts</h2><p class="hint">Empty limit = installation default ({{ default_max }}); shell "default" = {% if shell_users %}on{% else %}off{% endif %} for users, admins per installation setting; handoff "default" = {{ handoff_default }} (rwx: shared RWX volume · rwo: RWO volume, all machines on one node · local: within one machine only · off). Changing the handoff mode restarts the account's machines.</p></div></div>
   <div class="table-wrap">
   <table class="machines">
-    <thead><tr><th>Account</th><th>Email</th><th>Machines</th><th>State</th><th>Limit · Shell</th></tr></thead>
+    <thead><tr><th>Account</th><th>Email</th><th>Machines</th><th>State</th><th>Limit · Shell · Handoff</th></tr></thead>
     <tbody>
     {% for a in accounts %}
     <tr><td><code>{{ a.name }}</code></td><td>{{ a.email }}</td><td>{{ a.machines }}</td><td>{{ a.ready }}</td>
@@ -39,6 +39,7 @@
         <input type="hidden" name="csrf" value="{{ user.csrf }}">
         <input class="narrow" name="max_machines" value="{{ a.max_machines }}" size="3" inputmode="numeric" placeholder="{{ default_max }}">
         <select name="shell">{% for v in ["default", "on", "off"] %}<option value="{{ v }}"{% if a.shell == *v %} selected{% endif %}>{{ v }}</option>{% endfor %}</select>
+        <select name="handoff" title="Handoff mode">{% for v in handoff_modes %}<option value="{{ v }}"{% if a.handoff == *v %} selected{% endif %}>{{ v }}</option>{% endfor %}</select>
         <button class="secondary" type="submit">Save</button>
       </form></td></tr>
     {% else %}<tr><td colspan="5" class="empty">No accounts.</td></tr>{% endfor %}

@@ -723,7 +723,11 @@ async fn admin_page() {
 
     let (st, _, _) = call(
         app(&k.uri()),
-        post("/admin/accounts/alice-1", &admin, "max_machines=5&shell=on"),
+        post(
+            "/admin/accounts/alice-1",
+            &admin,
+            "max_machines=5&shell=on&handoff=rwo",
+        ),
     )
     .await;
     assert_eq!(st, StatusCode::SEE_OTHER);
@@ -755,7 +759,8 @@ async fn admin_page() {
     assert_eq!(applied[0].0, format!("PATCH {}/alice-1", common::ACCOUNTS));
     assert_eq!(
         applied[0].1,
-        json!({"spec": {"limits": {"maxMachines": 5}, "shell": {"enabled": true}}})
+        json!({"spec": {"limits": {"maxMachines": 5}, "shell": {"enabled": true},
+            "handoff": {"mode": "rwo"}}})
     );
     assert_eq!(applied[1].1, json!({"spec": {"paused": true}}));
     assert_eq!(applied.len(), 2);

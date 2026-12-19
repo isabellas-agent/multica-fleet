@@ -35,6 +35,8 @@ pub struct AccountRow {
     pub machines: usize,
     pub max_machines: String,
     pub shell: String,
+    /// `default` or a [`api::HandoffMode`] override.
+    pub handoff: String,
     pub ready: String,
 }
 
@@ -56,6 +58,8 @@ struct AdminPage {
     nodes: Vec<NodeRow>,
     default_max: u32,
     shell_users: bool,
+    handoff_default: &'static str,
+    handoff_modes: Vec<&'static str>,
     prefetch: crate::prefetch::Status,
 }
 
@@ -130,6 +134,13 @@ async fn overview(State(st): State<AppState>, User(user): User) -> Result<Respon
                     .map(|n| n.to_string())
                     .unwrap_or_default(),
                 shell: shell_label(a),
+                handoff: a
+                    .spec
+                    .handoff
+                    .as_ref()
+                    .and_then(|h| h.mode)
+                    .map_or("default", |m| m.as_str())
+                    .into(),
                 ready: a
                     .status
                     .as_ref()
@@ -192,6 +203,10 @@ async fn overview(State(st): State<AppState>, User(user): User) -> Result<Respon
         nodes,
         default_max: st.0.config.default_max_machines_per_user,
         shell_users: st.0.config.shell_users,
+        handoff_default: st.0.config.handoff_mode.as_str(),
+        handoff_modes: std::iter::once("default")
+            .chain(api::HandoffMode::ALL.iter().map(|m| m.as_str()))
+            .collect(),
     })?
     .into_response())
 }
@@ -203,10 +218,13 @@ struct AccountForm {
     max_machines: String,
     #[serde(default)]
     shell: String,
+    #[serde(default)]
+    handoff: String,
 }
 
-/// Merge patch of the admin-owned fields (`limits`, `shell`); `null` = installation default.
-pub fn admin_patch(max_machines: &str, shell: &str) -> Result<Value, String> {
+/// Merge patch of the admin-owned fields (`limits`, `shell`, `handoff`); `null` = installation
+/// default.
+pub fn admin_patch(max_machines: &str, shell: &str, handoff: &str) -> Result<Value, String> {
     let max: Value = match max_machines.trim() {
         "" => Value::Null,
         v => match v.parse::<u32>() {
@@ -220,7 +238,18 @@ pub fn admin_patch(max_machines: &str, shell: &str) -> Result<Value, String> {
         "off" => json!(false),
         _ => return Err("Unknown shell setting.".into()),
     };
-    Ok(json!({"spec": {"limits": {"maxMachines": max}, "shell": {"enabled": shell}}}))
+    let handoff: Value = match handoff {
+        "" | "default" => Value::Null,
+        v => match api::HandoffMode::parse(v) {
+            Some(m) => json!(m.as_str()),
+            None => return Err("Unknown handoff mode.".into()),
+        },
+    };
+    Ok(json!({"spec": {
+        "limits": {"maxMachines": max},
+        "shell": {"enabled": shell},
+        "handoff": {"mode": handoff},
+    }}))
 }
 
 async fn account_settings(
@@ -231,7 +260,7 @@ async fn account_settings(
 ) -> Result<Response, AppError> {
     require_admin(&user)?;
     csrf_check(&user, &f.csrf)?;
-    let patch = admin_patch(&f.max_machines, &f.shell)
+    let patch = admin_patch(&f.max_machines, &f.shell, &f.handoff)
         .map_err(|e| AppError(StatusCode::UNPROCESSABLE_ENTITY, e))?;
     Api::<Account>::all(st.0.kube.clone())
         .patch(&name, &PatchParams::default(), &Patch::Merge(&patch))
@@ -242,7 +271,12 @@ async fn account_settings(
             &user,
             "admin.account",
             &name,
-            format!("maxMachines={} shell={}", f.max_machines.trim(), f.shell),
+            format!(
+                "maxMachines={} shell={} handoff={}",
+                f.max_machines.trim(),
+                f.shell,
+                f.handoff
+            ),
         ))
         .await;
     Ok(Redirect::to("/admin").into_response())
@@ -453,15 +487,18 @@ mod tests {
     #[test]
     fn patches() {
         assert_eq!(
-            admin_patch("5", "on").unwrap(),
-            json!({"spec": {"limits": {"maxMachines": 5}, "shell": {"enabled": true}}})
+            admin_patch("5", "on", "rwo").unwrap(),
+            json!({"spec": {"limits": {"maxMachines": 5}, "shell": {"enabled": true},
+                "handoff": {"mode": "rwo"}}})
         );
         assert_eq!(
-            admin_patch("", "default").unwrap(),
-            json!({"spec": {"limits": {"maxMachines": null}, "shell": {"enabled": null}}})
+            admin_patch("", "default", "default").unwrap(),
+            json!({"spec": {"limits": {"maxMachines": null}, "shell": {"enabled": null},
+                "handoff": {"mode": null}}})
         );
-        assert!(admin_patch("x", "on").is_err());
-        assert!(admin_patch("1", "maybe").is_err());
+        assert!(admin_patch("x", "on", "").is_err());
+        assert!(admin_patch("1", "maybe", "").is_err());
+        assert!(admin_patch("1", "on", "nfs").is_err());
     }
 
     #[test]

@@ -112,6 +112,7 @@ pub fn row(m: &Machine, profiles: &[MachineProfile], cfg: &api::Config) -> Row {
                                 | "AgentsBound"
                                 | "ProfileNotFound"
                                 | "ProfileInvalid"
+                                | "HandoffPlacement"
                         )
                     )
             })
