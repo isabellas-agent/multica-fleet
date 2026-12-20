@@ -441,8 +441,8 @@ Machine; the restic repository is never deleted by multica-fleet.
 ### Restore in place
 
 `backup.restore.inPlaceObjects` (`FLEET_BACKUP_RESTORE_IN_PLACE_OBJECTS`) overwrites the existing
-volumes of a machine with a backup. Admins start it on the *Admin → Machines* tab (*Restore home…*:
-optional *as of* time in UTC, optional source machine); it sets `Machine.spec.restoreRequest`
+volumes of a machine with a backup. Admins start it on the *Admin → Machines* tab (*Restore home…* opens a dialog for the
+restore settings: optional *as of* time in UTC, optional source machine); it sets `Machine.spec.restoreRequest`
 (`{id, asOf, from}`), which can also be written with kubectl/GitOps. The controller then
 
 1. stops the machine like a pause (drain, scale to 0; `status.restore.phase: Stopping`);

@@ -800,6 +800,14 @@ async fn admin_restore_in_place() {
         body.contains(r#"action="/admin/machines/fleet-alice-1/web/restore""#),
         "{body}"
     );
+    assert!(
+        body.contains(r#"data-open-dialog="restore-fleet-alice-1-web""#),
+        "{body}"
+    );
+    assert!(
+        body.contains(r#"<dialog id="restore-fleet-alice-1-web" class="modal">"#),
+        "{body}"
+    );
     let (_, _, body) = call(app(&k.uri()), get("/admin", &admin)).await;
     assert!(!body.contains("/web/restore"));
     // without in-place restore configured the action does not exist
