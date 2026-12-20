@@ -21,7 +21,7 @@ rules:
     verbs: [get, list, watch, create, patch, update, delete]
   # profiles are declarative (kubectl / GitOps); the portal only shows them
   - apiGroups: [fleet.multica-community.github.io]
-    resources: [machineprofiles, mcpservers, pisharedproviders, sharedskillsets, sharedagentprofiles]
+    resources: [machineprofiles, mcpservers, pisharedproviders, sharedskillsets, sharedagentprofiles, sharedusergroups]
     verbs: [get, list, watch]
   - apiGroups: [""]
     resources: [nodes]

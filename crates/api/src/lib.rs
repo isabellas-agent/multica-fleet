@@ -12,6 +12,7 @@ pub mod pi_shared_provider;
 pub mod profile;
 pub mod shared_agent_profile;
 pub mod shared_skillset;
+pub mod shared_user_group;
 
 pub use account::{Account, AccountSpec, AccountStatus, HandoffMode};
 pub use common::*;
@@ -22,6 +23,7 @@ pub use pi_shared_provider::{PiSecretKeyRef, PiSharedProvider, PiSharedProviderS
 pub use profile::{MachineProfile, MachineProfileSpec};
 pub use shared_agent_profile::{SecretVarRef, SharedAgentProfile, SharedAgentProfileSpec};
 pub use shared_skillset::{SharedSkillset, SharedSkillsetSpec};
+pub use shared_user_group::{SharedUserGroup, SharedUserGroupSpec};
 
 use kube::CustomResourceExt;
 
@@ -47,6 +49,7 @@ pub fn crds_yaml() -> String {
         PiSharedProvider::crd(),
         SharedSkillset::crd(),
         SharedAgentProfile::crd(),
+        SharedUserGroup::crd(),
     ]
     .iter()
     .map(|crd| serde_yaml::to_string(crd).expect("CRD serializes"))
@@ -103,9 +106,9 @@ mod tests {
     }
 
     #[test]
-    fn crds_yaml_has_seven_documents() {
+    fn crds_yaml_has_eight_documents() {
         let docs = crds_yaml();
-        assert_eq!(docs.matches("kind: CustomResourceDefinition").count(), 7);
+        assert_eq!(docs.matches("kind: CustomResourceDefinition").count(), 8);
     }
 
     // The example CustomResource manifests must parse.

@@ -23,7 +23,7 @@ why it works that way. `../README.md` is the short project README and install gu
 
 - API group `fleet.multica-community.github.io`, version `v1alpha1`, kinds `Account` (cluster-scoped),
   `Machine`, `MachineProfile`, `McpServer`, `PiSharedProvider`, `SharedSkillset`,
-  `SharedAgentProfile`.
+  `SharedAgentProfile`, `SharedUserGroup`.
 - The installation lives in its system namespace (the Helm release namespace, exposed as
   `FLEET_SYSTEM_NAMESPACE`; default `fleet-system` in the examples); each account gets
   `fleet-<account>`.

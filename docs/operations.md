@@ -69,6 +69,15 @@ profiles go by `user-<name>`); variables follow the same rules as in users' prof
 variable unset and logs a warning); agents pick them on the Agents page. Changing the resource or one
 of its Secrets reconciles every account.
 
+Shared user groups are `SharedUserGroup` resources in `fleet-system` (`kubectl -n fleet-system get
+sharedusergroups`, short `fug`): `spec.description`, `spec.groups` (OIDC groups whose users may share
+agents with it; empty = everyone) and `spec.members` (Multica users by email, at most 200). Names
+cannot start with `user-` (users' own groups go by `user-<name>`). A user shares an agent with one
+group (or keeps it private) on the Agents page; the account controller then sets the agent's Multica
+invocation permission to `public_to` with one `member` target per member found in the agent's
+workspace (members not in the workspace are skipped and named in the Account's `AgentSharing`
+condition). Changing the resource reconciles every account.
+
 Pi and Oh My Pi model providers are `PiSharedProvider` resources in `fleet-system`
 (`kubectl -n fleet-system get pisharedproviders`). Each provider has `spec.groups` (empty = everyone),
 `displayName`, `description`, `baseUrl`, `api`, `compat`, a hand-maintained `models` list (`id`,

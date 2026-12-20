@@ -293,6 +293,72 @@ pub struct Agent {
     pub extra: serde_json::Map<String, Value>,
 }
 
+impl Agent {
+    /// Multica user id of the agent's owner (empty when not sent).
+    pub fn owner_id(&self) -> &str {
+        self.extra
+            .get("owner_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    }
+
+    /// The invocation permission: `private` (owner only) or `public_to` (allow-list).
+    pub fn permission_mode(&self) -> &str {
+        self.extra
+            .get("permission_mode")
+            .and_then(Value::as_str)
+            .unwrap_or("private")
+    }
+
+    /// User ids of the `member` invocation targets, sorted.
+    pub fn member_targets(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .extra
+            .get("invocation_targets")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|t| t["target_type"] == "member")
+            .filter_map(|t| t["target_id"].as_str().map(String::from))
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// `true` when the agent has invocation targets other than members (workspace or teams).
+    pub fn has_other_targets(&self) -> bool {
+        self.extra
+            .get("invocation_targets")
+            .and_then(Value::as_array)
+            .is_some_and(|a| a.iter().any(|t| t["target_type"] != "member"))
+    }
+}
+
+/// `PUT /api/agents/{id}` body that limits invocation to the owner (no members) or to the owner
+/// and the given members.
+pub fn member_permission(members: &[String]) -> Value {
+    if members.is_empty() {
+        return serde_json::json!({"permission_mode": "private"});
+    }
+    let targets: Vec<Value> = members
+        .iter()
+        .map(|id| serde_json::json!({"target_type": "member", "target_id": id}))
+        .collect();
+    serde_json::json!({"permission_mode": "public_to", "invocation_targets": targets})
+}
+
+/// Element of `GET /api/workspaces/{id}/members` (`MemberWithUserResponse`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct WorkspaceMember {
+    pub user_id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub role: String,
+}
+
 /// Element of `GET /api/agents/{id}/tasks` (subset of `AgentTaskResponse`): one run of an agent.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 pub struct AgentTask {
@@ -582,6 +648,16 @@ impl Client {
         ))
         .await?;
         Ok(())
+    }
+
+    /// Members of a workspace with their name and email.
+    pub async fn workspace_members(&self, workspace: &str) -> Result<Vec<WorkspaceMember>> {
+        Self::json(self.req(
+            Method::GET,
+            &format!("/api/workspaces/{workspace}/members"),
+            Some(workspace),
+        ))
+        .await
     }
 
     pub async fn agents(&self, workspace: &str) -> Result<Vec<Agent>> {
@@ -877,6 +953,44 @@ mod tests {
         let rts = client.my_runtimes("ws1").await.unwrap();
         assert_eq!(rts[0].provider, "claude");
         assert_eq!(rts[0].daemon_id.as_deref(), Some("d1"));
+    }
+
+    #[tokio::test]
+    async fn lists_members_and_reads_agent_permission() {
+        let (server, client) = setup().await;
+        Mock::given(method("GET"))
+            .and(path("/api/workspaces/ws1/members"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+                "id": "m1", "workspace_id": "ws1", "user_id": "u2", "role": "member",
+                "created_at": "x", "name": "Bob", "email": "bob@x.io", "avatar_url": null
+            }])))
+            .mount(&server)
+            .await;
+        let m = client.workspace_members("ws1").await.unwrap();
+        assert_eq!(
+            (m[0].user_id.as_str(), m[0].email.as_str()),
+            ("u2", "bob@x.io")
+        );
+        let a: Agent = serde_json::from_value(json!({
+            "id": "a1", "workspace_id": "ws1", "name": "n", "owner_id": "u1",
+            "permission_mode": "public_to",
+            "invocation_targets": [
+                {"target_type": "member", "target_id": "u3"},
+                {"target_type": "member", "target_id": "u2"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!((a.owner_id(), a.permission_mode()), ("u1", "public_to"));
+        assert_eq!(a.member_targets(), ["u2", "u3"]);
+        assert!(!a.has_other_targets());
+        assert_eq!(
+            member_permission(&[]),
+            json!({"permission_mode": "private"})
+        );
+        assert_eq!(
+            member_permission(&["u2".into()])["invocation_targets"][0]["target_id"],
+            "u2"
+        );
     }
 
     #[tokio::test]

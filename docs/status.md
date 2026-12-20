@@ -6,7 +6,7 @@ What the code does today and what is still open. History lives in the git log an
 
 | Area | Notes |
 |---|---|
-| CRDs | `Account`, `Machine`, `MachineProfile`, `McpServer`, `PiSharedProvider`, `SharedSkillset`, `SharedAgentProfile`; `crdgen` keeps `charts/multica-fleet/crds/crds.yaml` generated (a test fails when stale) |
+| CRDs | `Account`, `Machine`, `MachineProfile`, `McpServer`, `PiSharedProvider`, `SharedSkillset`, `SharedAgentProfile`, `SharedUserGroup`; `crdgen` keeps `charts/multica-fleet/crds/crds.yaml` generated (a test fails when stale) |
 | Configuration | `FLEET_*` variables with defaults and validation in `crates/api/src/config.rs`; chart values map into the `<release>-config` ConfigMap |
 | Account reconcile | Namespace, ServiceAccount, default-deny NetworkPolicies, quota (`pods`, `limits.cpu/memory`; no PVC count), key Secret copy, agent-profile copy with MCP servers/shared skill sets, per-account `handoff` PVC by the installation handoff mode (RWX `handoff`, RWO `handoff-rwo`, none); admin block/unblock (`blocked`, `blockedReason`, `forceStop`) enforced by the machine controller and portal gate |
 | Machine reconcile | Per-machine RWO PVCs (`home`, `data`, `docker` block device), Service, egress NetworkPolicy from profile presets, fleet-agent token Secret, StatefulSet, status/conditions, drain/update/delete, mounting the shared handoff PVC |
