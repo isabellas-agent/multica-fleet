@@ -97,6 +97,7 @@ pub async fn sync(
     let mut changed = 0;
     let mut found = 0;
     let mut missing: Vec<String> = Vec::new();
+    let mut private: Vec<String> = Vec::new();
     for ws in &workspaces {
         let agents = match client.agents(&ws.id).await {
             Ok(a) => a,
@@ -129,6 +130,9 @@ pub async fn sync(
             found += 1;
             let (change, differs) = plan(agent, group, &own, shared, owner_groups, &pairs);
             missing.extend(change.missing.iter().cloned());
+            if change.members.is_empty() {
+                private.push(format!("{} ({group})", agent.name));
+            }
             if !differs {
                 continue;
             }
@@ -143,31 +147,45 @@ pub async fn sync(
             changed += 1;
         }
     }
+    Some(summary(found, changed, private, missing))
+}
+
+/// The `AgentSharing` condition after a sync: `Applied`, `MembersMissing` (some members are not
+/// in the agent's workspace) or `NobodyToShareWith` (an agent stays private: its group is gone,
+/// not allowed, or has nobody but the owner in the agent's workspace).
+pub fn summary(
+    found: usize,
+    changed: usize,
+    mut private: Vec<String>,
+    mut missing: Vec<String>,
+) -> Condition {
     missing.sort();
     missing.dedup();
-    let note = if changed > 0 {
-        format!(", {changed} updated")
+    private.sort();
+    let mut msg = format!("{found} shared agent(s) in sync");
+    if changed > 0 {
+        msg.push_str(&format!(", {changed} updated"));
+    }
+    if !private.is_empty() {
+        msg.push_str(&format!(
+            "; still private, no one else to share with: {}",
+            private.join(", ")
+        ));
+    }
+    if !missing.is_empty() {
+        msg.push_str(&format!(
+            "; not members of the agent's Multica workspace (guests count as not members): {}",
+            missing.join(", ")
+        ));
+    }
+    let reason = if !private.is_empty() {
+        "NobodyToShareWith"
+    } else if !missing.is_empty() {
+        "MembersMissing"
     } else {
-        String::new()
+        "Applied"
     };
-    Some(if missing.is_empty() {
-        Condition::new(
-            "AgentSharing",
-            true,
-            "Applied",
-            format!("{found} shared agent(s) in sync{note}"),
-        )
-    } else {
-        Condition::new(
-            "AgentSharing",
-            true,
-            "MembersMissing",
-            format!(
-                "{found} shared agent(s) in sync{note}; not in the agent's workspace: {}",
-                missing.join(", ")
-            ),
-        )
-    })
+    Condition::new("AgentSharing", true, reason, msg)
 }
 
 #[cfg(test)]
@@ -188,6 +206,28 @@ mod tests {
             ("a@x.io".into(), "u-a".into()),
             ("me@x.io".into(), "u-me".into()),
         ]
+    }
+
+    #[test]
+    fn summary_names_agents_that_stay_private() {
+        let c = summary(
+            2,
+            0,
+            vec!["haiku (owners)".into()],
+            vec!["b@x.io".into(), "b@x.io".into()],
+        );
+        assert_eq!(c.reason.as_deref(), Some("NobodyToShareWith"));
+        let m = c.message.unwrap();
+        assert!(
+            m.contains("haiku (owners)") && m.matches("b@x.io").count() == 1,
+            "{m}"
+        );
+        let c = summary(1, 1, vec![], vec!["b@x.io".into()]);
+        assert_eq!(c.reason.as_deref(), Some("MembersMissing"));
+        assert_eq!(
+            summary(1, 0, vec![], vec![]).reason.as_deref(),
+            Some("Applied")
+        );
     }
 
     #[test]

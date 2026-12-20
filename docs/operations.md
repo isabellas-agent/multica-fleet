@@ -75,8 +75,9 @@ agents with it; empty = everyone) and `spec.members` (Multica users by email, at
 cannot start with `user-` (users' own groups go by `user-<name>`). A user shares an agent with one
 group (or keeps it private) on the Agents page; the account controller then sets the agent's Multica
 invocation permission to `public_to` with one `member` target per member found in the agent's
-workspace (members not in the workspace are skipped and named in the Account's `AgentSharing`
-condition). Changing the resource reconciles every account.
+workspace (members not in the workspace, including workspace guests, are skipped and named in the
+Account's `AgentSharing` condition; the owner is always left out, so a group with nobody else keeps
+the agent private — reason `NobodyToShareWith`, also shown on the Agents page). Changing the resource reconciles every account.
 
 Pi and Oh My Pi model providers are `PiSharedProvider` resources in `fleet-system`
 (`kubectl -n fleet-system get pisharedproviders`). Each provider has `spec.groups` (empty = everyone),

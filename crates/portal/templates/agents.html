@@ -117,6 +117,7 @@
   </div>
 </div>
 {% if let Some(e) = error %}<div class="alert alert-error" role="alert"><p>{{ e }}</p></div>{% endif %}
+{% if let Some(n) = sharing_note %}<div class="alert alert-warn" role="status"><p><strong>Agent sharing:</strong> {{ n }}. Group members must be members (not guests) of the agent's Multica workspace; you yourself are always left out.</p></div>{% endif %}
 
 <section class="card">
   {% if agents.is_empty() %}

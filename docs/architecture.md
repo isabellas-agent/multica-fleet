@@ -127,8 +127,11 @@ the account's Multica key. When the agent's invocation permission differs, it se
 /api/agents/{id}` with `permission_mode: public_to` and one `member` target per member found (the
 owner left out), or `permission_mode: private` when the group is gone, not allowed or nobody was
 found. Agents without a group are not touched. The result is the Account's `AgentSharing` condition
-(`Applied`, `MembersMissing` with the emails not in the workspace, or `MulticaError`; False only
-for errors). A change to a `SharedUserGroup` reconciles every account.
+(`Applied`; `MembersMissing` with the emails not in the workspace — workspace guests are not
+listed to API clients and count as missing; `NobodyToShareWith` naming the agents that stay private
+because their group is gone, not allowed or has nobody but the owner in the workspace; or
+`MulticaError`; False only for errors). The Agents page shows the message as a warning unless it is
+`Applied`. A change to a `SharedUserGroup` reconciles every account.
 Deleting an account also removes its `key-<account>` and `envp-<account>` Secrets from
 `fleet-system`. The per-machine fleet-agent token Secret is kept in sync when the installation key
 rotates, and `fleet-agent` reads its mounted token file on every request instead of only at start.

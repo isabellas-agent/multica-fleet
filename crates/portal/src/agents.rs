@@ -626,7 +626,20 @@ struct AgentsPage {
     shared_providers: Vec<crate::shared_providers::SharedProviderView>,
     /// Groups an agent can be shared with.
     user_groups: Vec<crate::groups::GroupOption>,
+    /// The controller could not share every grouped agent as asked (`AgentSharing` condition).
+    sharing_note: Option<String>,
     error: Option<String>,
+}
+
+/// The `AgentSharing` condition's message when sharing is not fully applied.
+pub fn sharing_note(a: &Account) -> Option<String> {
+    a.status
+        .as_ref()?
+        .conditions
+        .iter()
+        .find(|c| c.type_ == "AgentSharing")
+        .filter(|c| c.status != "True" || c.reason.as_deref() != Some("Applied"))
+        .and_then(|c| c.message.clone())
 }
 
 async fn account(st: &AppState, user: &Session) -> Result<Result<Account, Response>, AppError> {
@@ -1095,6 +1108,7 @@ async fn list(
         subscriptions: subscription_options(&stored, user.csrf.as_bytes(), &statuses),
         shared_providers,
         user_groups,
+        sharing_note: sharing_note(&a),
         workspaces: workspaces
             .iter()
             .map(|w| (w.id.clone(), w.name.clone()))
@@ -3075,6 +3089,26 @@ models:
         set_auto_compact_threshold(&mut st, "ag-3", "90%").unwrap();
         set_auto_compact_threshold(&mut st, "ag-3", "").unwrap();
         assert!(st[crate::secrets::AGENTS_ENTRY].get("ag-3").is_none());
+    }
+
+    #[test]
+    fn sharing_note_only_when_not_applied() {
+        let acc = |reason: &str| -> Account {
+            serde_json::from_value(json!({
+                "apiVersion": "fleet.multica-community.github.io/v1alpha1", "kind": "Account",
+                "metadata": {"name": "a"},
+                "spec": {"owner": {"issuer": "i", "subject": "s"},
+                         "multica": {"userID": "u", "keySecretRef": {"namespace": "n", "name": "k"}}},
+                "status": {"conditions": [{"type": "AgentSharing", "status": "True",
+                                           "reason": reason, "message": "m"}]}
+            }))
+            .unwrap()
+        };
+        assert_eq!(sharing_note(&acc("Applied")), None);
+        assert_eq!(
+            sharing_note(&acc("NobodyToShareWith")).as_deref(),
+            Some("m")
+        );
     }
 
     #[test]
