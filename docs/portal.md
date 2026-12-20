@@ -116,7 +116,18 @@ the incident requires it. See `operations.md` for the runbook.
 
 An agent profile is one entry `<name>.json` = `{description, vars, mcpServers, skillsets}` in the
 account's Secret `envp-<account>` (system namespace, `FLEET_SYSTEM_NAMESPACE`); the controller copies it to `env-profiles` in
-`fleet-<account>`, where every machine mounts it. `mcpServers` only holds *names*: the controller
+`fleet-<account>` as `user-<name>.json`, where every machine mounts it. Agents (the agents map) name
+own profiles `user-<name>`, like own MCP servers and skill sets.
+
+**Shared agent profiles.** The admins' `SharedAgentProfile` resources in `fleet-system`
+(`kubectl -n fleet-system get sharedagentprofiles`) are offered to the OIDC groups they list (empty =
+everyone) under their plain name (they cannot start with `user-`). The controller writes each allowed,
+valid one into `env-profiles` as `<name>.json`, with `secretVars` read from Secrets in `fleet-system`
+(a missing Secret/key leaves the variable unset) and its `mcpServers`/`skillsets` resolved with the
+same groups. The Agents dialog lists them next to the own profiles (marked "shared", only value
+fingerprints for the collision check); the agent detail page shows their plain variables and hides
+the `secretVars` values. A profile the user's groups no longer allow is quietly skipped: it is no
+longer written for the machine and is marked missing ("gone?") on the agent. `mcpServers` only holds *names*: the controller
 resolves them against the `McpServer` resources in `fleet-system` and the account owner's OIDC groups
 (`Account.spec.owner.groups`, refreshed at every login) and writes the full MCP configuration into
 the copy. A server the user may not see, or an invalid one, is dropped there. Users cannot write MCP

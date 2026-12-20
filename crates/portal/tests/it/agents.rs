@@ -101,7 +101,7 @@ async fn kube() -> MockServer {
                 "sub_max.json": enc(json!({"harness": "claude", "vars": {"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-secret"}})),
                 "sub_cx.json": enc(json!({"harness": "codex", "vars": {"OPENAI_API_KEY": "k"}})),
                 // which agent uses what (the machine looks up MULTICA_AGENT_ID here)
-                "agents.map": enc(json!({"ag-1": {"subscription": "", "profiles": ["gitea", "gone"]}}))
+                "agents.map": enc(json!({"ag-1": {"subscription": "", "profiles": ["user-gitea", "user-gone"]}}))
             }
         })))
         .with_priority(1)
@@ -238,7 +238,8 @@ async fn agents_on_own_machines() {
     let (st, _, body) = call(app(&k.uri(), &m.uri()), get).await;
     assert_eq!(st, StatusCode::OK, "{body}");
     assert!(
-        body.contains("Coder") && body.contains(r#"<span class="tag tag-profile">gitea</span>"#),
+        body.contains("Coder")
+            && body.contains(r#"<span class="tag tag-profile">user-gitea</span>"#),
         "{body}"
     );
     assert!(body.contains(r#"id="agent-ag-1""#), "{body}");
@@ -267,10 +268,19 @@ async fn agents_on_own_machines() {
     assert!(body.contains("state-working") && body.contains("HOME-22 · Implement the features"));
     // profiles as checkboxes with value fingerprints (never values) for the collision check
     assert!(
-        body.contains(r#"name="profile:gitea" data-profile="gitea" data-vars="{&#34;X&#34;:&#34;"#),
+        body.contains(
+            r#"name="profile:user-gitea" data-profile="user-gitea" data-vars="{&#34;X&#34;:&#34;"#
+        ),
         "{body}"
     );
     assert!(!body.contains(r#":&#34;1&#34;"#));
+    // a shared agent profile of the admins is offered next to the own ones, never its values
+    assert!(
+        body.contains(r#"name="profile:teamenv" data-profile="teamenv""#)
+            && !body.contains("https://team")
+            && !body.contains("(Secret team/token)"),
+        "{body}"
+    );
     // subscriptions: a select, never their values; an edit form only offers the agent's CLI's
     assert!(
         body.contains("data-subscription") && body.contains(r#"value="max" data-harness="claude""#)
@@ -386,7 +396,7 @@ async fn agents_on_own_machines() {
         post(
             "/agents",
             &s,
-            "ws=ws-1&name=Rev&runtime_id=rt-1&profile%3Agitea=on&profile%3Aother=on",
+            "ws=ws-1&name=Rev&runtime_id=rt-1&profile%3Auser-gitea=on&profile%3Auser-other=on",
         ),
     )
     .await;
@@ -396,7 +406,7 @@ async fn agents_on_own_machines() {
         post(
             "/agents",
             &s,
-            "ws=ws-1&name=Rev&runtime_id=rt-1&profile%3Agitea=on&profile%3Adocs=on",
+            "ws=ws-1&name=Rev&runtime_id=rt-1&profile%3Auser-gitea=on&profile%3Auser-docs=on",
         ),
     )
     .await;
@@ -427,7 +437,7 @@ async fn agents_on_own_machines() {
         post(
             "/agents",
             &s,
-            "ws=ws-1&name=Sub&runtime_id=rt-1&subscription=max&profile%3Adocs=on",
+            "ws=ws-1&name=Sub&runtime_id=rt-1&subscription=max&profile%3Auser-docs=on",
         ),
     )
     .await;
@@ -517,11 +527,11 @@ async fn agents_on_own_machines() {
     assert_eq!(maps.len(), 3, "{maps:?}");
     assert_eq!(
         maps[0]["ag-3"],
-        json!({"subscription": "", "profiles": ["docs", "gitea"]})
+        json!({"subscription": "", "profiles": ["user-docs", "user-gitea"]})
     );
     assert_eq!(
         maps[1]["ag-4"],
-        json!({"subscription": "max", "profiles": ["docs"]})
+        json!({"subscription": "max", "profiles": ["user-docs"]})
     );
     // ag-1 saved without anything: its entry (the only one) is gone
     assert!(maps[2].is_null(), "{}", maps[2]);
@@ -576,7 +586,7 @@ async fn agent_detail_shows_effective_configuration() {
         "{body}"
     );
     assert!(
-        body.contains("profile gitea") && body.contains("<code>X</code>"),
+        body.contains("profile user-gitea") && body.contains("<code>X</code>"),
         "{body}"
     );
     assert!(body.contains(r#"<code class="wrap">1</code>"#), "{body}");

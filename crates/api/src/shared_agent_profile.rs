@@ -228,7 +228,10 @@ mod tests {
     fn allowed_profiles_and_doc_with_secrets() {
         let all = [
             shared("team", "groups: [dev]\nvars: {A: '1'}"),
-            shared("open", "secretVars: {T: {name: s, key: k}, M: {name: s, key: gone}}"),
+            shared(
+                "open",
+                "secretVars: {T: {name: s, key: k}, M: {name: s, key: gone}}",
+            ),
             shared("broken", "vars: {'': x}"),
         ];
         let names = |g: &[String]| {

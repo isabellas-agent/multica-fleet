@@ -520,6 +520,9 @@ pub fn profile_options(profiles: &BTreeMap<String, Value>, key: &[u8]) -> Vec<Pr
             if !skillsets.is_empty() {
                 parts.push(format!("skills: {}", skillsets.join(", ")));
             }
+            if crate::shared_agent_profiles::is_shared(p) {
+                parts.insert(0, "shared".into());
+            }
             ProfileOption {
                 name: name.clone(),
                 description: p["description"].as_str().unwrap_or_default().into(),
@@ -861,7 +864,12 @@ pub fn effective_env(
             continue;
         }
         if let Some(p) = stored.get(name) {
-            apply(format!("profile {name}"), crate::secrets::vars_of(p), false);
+            let hidden = crate::shared_agent_profiles::secret_vars_of(p);
+            let (secret, plain): (BTreeMap<_, _>, BTreeMap<_, _>) = crate::secrets::vars_of(p)
+                .into_iter()
+                .partition(|(k, _)| hidden.contains(k));
+            apply(format!("profile {name}"), plain, false);
+            apply(format!("profile {name}"), secret, true);
         }
     }
     out.into_values().collect()
@@ -967,7 +975,7 @@ async fn list(
     let server = st.0.config.multica_server_url.clone();
     // independent lookups in parallel: the Multica key + workspaces, the machines, the profiles
     let name = a.name_any();
-    let (workspaces, machines, stored, shared_all) = tokio::join!(
+    let (workspaces, machines, stored, shared_all, shared_profiles) = tokio::join!(
         async {
             let c = client(&st, &a).await?;
             let w = c.workspaces().await.map_err(|e| multica_err(&server, e))?;
@@ -976,9 +984,12 @@ async fn list(
         fleet_runtimes(&st, &a),
         crate::secrets::load_profiles(&st, &name),
         crate::shared_providers::all(&st),
+        crate::shared_agent_profiles::all(&st),
     );
     let (c, workspaces) = workspaces?;
-    let (machines, stored) = (machines?, stored?);
+    let machines = machines?;
+    let stored =
+        crate::shared_agent_profiles::for_agents(&stored?, &shared_profiles?, &user.groups);
     let shared_providers = crate::shared_providers::system_views(&shared_all?, &user.groups, false);
     let statuses = if crate::subscriptions::subscriptions_of(&stored)
         .iter()
@@ -1121,7 +1132,7 @@ async fn detail(
     };
     let server = st.0.config.multica_server_url.clone();
     let acc = a.name_any();
-    let (workspaces, machines, stored, shared_all, all_mcp, shared_providers_all) = tokio::join!(
+    let (workspaces, machines, stored, shared_all, all_mcp, shared_providers_all, shared_profiles) = tokio::join!(
         async {
             let c = client(&st, &a).await?;
             let w = c.workspaces().await.map_err(|e| multica_err(&server, e))?;
@@ -1132,9 +1143,12 @@ async fn detail(
         crate::shared_skillsets::all(&st),
         crate::secrets::all_mcp(&st),
         crate::shared_providers::all(&st),
+        crate::shared_agent_profiles::all(&st),
     );
     let (c, workspaces) = workspaces?;
-    let (machines, stored) = (machines?, stored?);
+    let machines = machines?;
+    let stored =
+        crate::shared_agent_profiles::for_agents(&stored?, &shared_profiles?, &user.groups);
     let (shared_all, all_mcp, shared_providers_all) =
         (shared_all?, all_mcp?, shared_providers_all?);
     let Some(first) = workspaces.first().map(|w| w.id.clone()) else {
@@ -1563,11 +1577,16 @@ async fn create(
             stored.remove(crate::secrets::AGENTS_ENTRY);
         }
     }
-    let picked = f.picked(&stored);
+    let view = crate::shared_agent_profiles::for_agents(
+        &stored,
+        &crate::shared_agent_profiles::all(&st).await?,
+        &user.groups,
+    );
+    let picked = f.picked(&view);
     let (subscription, shared) = split_choice(&f.subscription);
     let shared_provider = shared_resource(&shared_all, &shared);
     if let Err(e) = checked_chain(
-        &stored,
+        &view,
         ChainInput {
             subscription: &subscription,
             shared: &shared,
@@ -1656,7 +1675,12 @@ async fn update(
     let mut stored = crate::secrets::load_profiles(&st, &acc).await?;
     let provider = provider_of(&c, &server, &f.ws, &current.runtime_id).await?;
     let machine = fleet.get(&current.runtime_id).cloned().unwrap_or_default();
-    let profiles = f.picked(&stored);
+    let view = crate::shared_agent_profiles::for_agents(
+        &stored,
+        &crate::shared_agent_profiles::all(&st).await?,
+        &user.groups,
+    );
+    let profiles = f.picked(&view);
     let (subscription, shared) = split_choice(&f.subscription);
     let shared_provider = shared_resource(&shared_all, &shared);
     if let Err(e) =
@@ -1678,7 +1702,7 @@ async fn update(
         }
     }
     let picked = match checked_chain(
-        &stored,
+        &view,
         ChainInput {
             subscription: &subscription,
             shared: &shared,

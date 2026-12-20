@@ -18,7 +18,7 @@ use kube::{Resource, ResourceExt};
 use serde_json::json;
 use tracing::{info, warn};
 
-use crate::account::{KEY_SECRET, KEY_SOURCE_FIELD, MANAGER, copies, desired};
+use crate::account::{Admin, KEY_SECRET, KEY_SOURCE_FIELD, MANAGER, copies, desired};
 
 pub const FINALIZER: &str = "fleet.multica-community.github.io/account";
 
@@ -70,11 +70,13 @@ async fn sync_copies(account: &Account, ctx: &Ctx, ns: &str) -> Result<(), Error
     let server_api = Api::<api::McpServer>::namespaced(ctx.client.clone(), system_ns);
     let provider_api = Api::<api::PiSharedProvider>::namespaced(ctx.client.clone(), system_ns);
     let shared_api = Api::<api::SharedSkillset>::namespaced(ctx.client.clone(), system_ns);
+    let profile_api = Api::<api::SharedAgentProfile>::namespaced(ctx.client.clone(), system_ns);
     let lp = ListParams::default();
-    let (servers, pi_providers, shared_skillsets) = tokio::try_join!(
+    let (servers, pi_providers, shared_skillsets, shared_profiles) = tokio::try_join!(
         server_api.list(&lp),
         provider_api.list(&lp),
-        shared_api.list(&lp)
+        shared_api.list(&lp),
+        profile_api.list(&lp)
     )?;
     // Resolve the API keys of shared providers that reference a Secret, so the per-task
     // `shared_<name>` profiles carry them. A missing Secret/key leaves the variable unset (the
@@ -114,14 +116,43 @@ async fn sync_copies(account: &Account, ctx: &Ctx, ns: &str) -> Result<(), Error
             ),
         }
     }
-    let wanted = copies(
-        account,
-        &sources,
-        &servers.items,
-        &pi_providers.items,
-        &shared_skillsets.items,
-        &shared_keys,
-    );
+    // Values of the `secretVars` of the shared agent profiles the account may use; a missing
+    // Secret/key leaves the variable unset.
+    let groups = &account.spec.owner.groups;
+    let mut secret_vars = std::collections::BTreeMap::new();
+    let mut secrets = std::collections::BTreeMap::new();
+    for p in api::shared_agent_profile::allowed_profiles(&shared_profiles.items, groups) {
+        for r in p.spec.secret_vars.values() {
+            if !secrets.contains_key(&r.name) {
+                let data = secret_api.get_opt(&r.name).await?.and_then(|s| s.data);
+                secrets.insert(r.name.clone(), data.unwrap_or_default());
+            }
+            match secrets[&r.name]
+                .get(&r.key)
+                .and_then(|v| String::from_utf8(v.0.clone()).ok())
+            {
+                Some(v) => {
+                    secret_vars.insert((r.name.clone(), r.key.clone()), v);
+                }
+                None => warn!(
+                    account = %name,
+                    profile = %p.name_any(),
+                    secret = %r.name,
+                    key = %r.key,
+                    "shared agent profile Secret/key is missing"
+                ),
+            }
+        }
+    }
+    let admin = Admin {
+        servers: &servers.items,
+        pi_providers: &pi_providers.items,
+        skillsets: &shared_skillsets.items,
+        profiles: &shared_profiles.items,
+        provider_keys: shared_keys,
+        secret_vars,
+    };
+    let wanted = copies(account, &sources, &admin);
     let target = Api::<Secret>::namespaced(ctx.client.clone(), ns);
     for s in &wanted {
         target
@@ -163,7 +194,7 @@ pub async fn run(ctx: Arc<Ctx>) {
                     .map(|a| kube::runtime::reflector::ObjectRef::<Account>::new(a))
             },
         )
-        // an admin changed an MCP server, Pi shared provider or shared skill set: every account's
+        // an admin changed an MCP server, Pi shared provider, shared skill set or agent profile: every account's
         // profiles are resolved again
         .reconcile_all_on(
             watcher(
@@ -184,6 +215,14 @@ pub async fn run(ctx: Arc<Ctx>) {
         .reconcile_all_on(
             watcher(
                 Api::<api::SharedSkillset>::namespaced(client.clone(), &system_ns),
+                watcher::Config::default(),
+            )
+            .touched_objects()
+            .filter_map(|r| async move { r.ok().map(|_| ()) }),
+        )
+        .reconcile_all_on(
+            watcher(
+                Api::<api::SharedAgentProfile>::namespaced(client.clone(), &system_ns),
                 watcher::Config::default(),
             )
             .touched_objects()

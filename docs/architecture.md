@@ -106,8 +106,10 @@ machine; the machine limit is enforced by the quota's `pods` count and by the po
 The portal writes Secrets only in the system namespace (its only Secret namespace): the Multica key
 (`key-<account>`) and the single agent profiles Secret (`envp-<account>`). The account controller
 copies it into `fleet-<account>` as `env-profiles`, resolving each profile's `mcpServers` names into
-MCP configuration from the `McpServer`s the owner's groups may use, and adding the allowed
-`SharedSkillset`s under `shared-skillsets`. Machines mount `env-profiles`.
+MCP configuration from the `McpServer`s the owner's groups may use, renaming the own profiles to
+`user-<name>.json`, adding the allowed `SharedAgentProfile`s as `<name>.json` (their `secretVars`
+read from Secrets in the system namespace) and the allowed `SharedSkillset`s under
+`shared-skillsets`. Machines mount `env-profiles`.
 Deleting an account also removes its `key-<account>` and `envp-<account>` Secrets from
 `fleet-system`. The per-machine fleet-agent token Secret is kept in sync when the installation key
 rotates, and `fleet-agent` reads its mounted token file on every request instead of only at start.
