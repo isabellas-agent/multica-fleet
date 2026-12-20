@@ -196,6 +196,9 @@ label.check { display: flex; gap: .5rem; align-items: center; font-weight: 500; 
 /* ---------- alerts */
 .alert { display: flex; gap: .6rem; padding: .75rem 1rem; border-radius: var(--radius-sm); border: 1px solid; font-size: .93rem; }
 .alert p { margin: 0; }
+.token-help { flex-direction: column; align-items: stretch; }
+.token-help .token-actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
+.token-help .token-actions[hidden] { display: none; }
 .error, .alert-error { color: var(--bad); }
 .ok, .alert-ok { color: var(--ok); }
 .terminal-down { padding: 2rem; font-size: 1.15rem; text-align: center; }

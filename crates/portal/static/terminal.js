@@ -35,15 +35,26 @@
       scanTimer = setTimeout(scan, 250);
     });
   };
-  const copyBtn = document.getElementById("copy-token");
-  if (copyBtn) copyBtn.addEventListener("click", async () => {
+  const copyToken = async () => {
     try { await navigator.clipboard.writeText(token); }
     catch (_) {
       const t = document.createElement("textarea");
       t.value = token; document.body.appendChild(t); t.select(); document.execCommand("copy"); t.remove();
     }
+  };
+  const copyBtn = document.getElementById("copy-token");
+  if (copyBtn) copyBtn.addEventListener("click", async () => {
+    await copyToken();
     copyBtn.textContent = "Copied ✓";
     setTimeout(() => (copyBtn.textContent = "Copy token"), 2500);
+  });
+  // copy, hand the token to the subscription dialog (this browser's storage only, picked up once and
+  // within 10 minutes; never sent to the portal) and go back to it
+  const copyBack = document.getElementById("copy-token-back");
+  if (copyBack) copyBack.addEventListener("click", async () => {
+    await copyToken();
+    try { localStorage.setItem("fleet.subscriptionToken", JSON.stringify({ token, at: Date.now() })); } catch (_) {}
+    location.href = copyBack.dataset.href;
   });
   ws.onclose = (e) => {
     term.write(`\r\n\x1b[2m[closed${e.reason ? ": " + e.reason : ""}]\x1b[0m\r\n`);

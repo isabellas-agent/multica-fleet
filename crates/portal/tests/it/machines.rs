@@ -754,6 +754,25 @@ async fn subscriptions() {
 }
 
 #[tokio::test]
+async fn claude_login_terminal_offers_copy_and_back() {
+    let k = kube(vec![common::machine("web", "Online", false, &[])]).await;
+    let (st, _, body) = call(
+        app(&k.uri()),
+        get("/machines/web/terminal?mode=login&login=claude", &alice()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(
+        body.contains(
+            r#"id="copy-token-back" data-href="/subscriptions?resume=1&amp;login=claude""#
+        ) && body.contains(
+            r#"href="/subscriptions?resume=1&amp;login=claude">Back to the subscription"#
+        ) && body.contains("terminal.js"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
 async fn terminal_of_a_stopped_machine_shows_an_error() {
     let k = kube(vec![common::machine("web", "Paused", true, &[])]).await;
     let s = alice();

@@ -507,11 +507,21 @@
     form.addEventListener('input', save);
     form.addEventListener('change', save);
     form.addEventListener('submit', clear);
+    // opening the login terminal keeps the dialog's state even when nothing was typed yet
+    form.querySelectorAll('[data-login-link]').forEach(function (a) { a.addEventListener('click', save); });
     dlg.querySelectorAll('[data-close-dialog]').forEach(function (b) { b.addEventListener('click', clear); });
     if (!/[?&]resume=1/.test(location.search) || dlg.hasAttribute('data-open-on-load')) return;
     var d;
     try { d = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { d = null; }
-    if (!d) return;
+    if (!d) {
+      // no draft (e.g. another browser tab): start from the login the terminal ran
+      var lm = /[?&]login=([^&]+)/.exec(location.search);
+      var link = lm && form.querySelector('[data-login-link="' + decodeURIComponent(lm[1]).replace(/"/g, '') + '"]');
+      var opt = link && link.closest('[data-cred-option]');
+      var blk = link && link.closest('[data-cred-for]');
+      if (!opt || !blk) return;
+      d = { name: '', description: '', harness: blk.getAttribute('data-cred-for'), method: opt.getAttribute('data-cred-option') };
+    }
     field('name').value = d.name || '';
     if (field('description')) field('description').value = d.description || '';
     var sel = field('harness');
@@ -522,6 +532,14 @@
     }
     openDialog('sub-new');
     var tok = form.querySelector('[data-cred-option]:not([hidden]) input[type=password]');
+    // a token handed over by the login terminal's "Copy token & go back" (this browser only, used once)
+    var TKEY = 'fleet.subscriptionToken';
+    var handed = null;
+    try { handed = JSON.parse(localStorage.getItem(TKEY) || 'null'); localStorage.removeItem(TKEY); } catch (e) {}
+    if (tok && handed && handed.token && Date.now() - (handed.at || 0) < 10 * 60 * 1000) {
+      tok.value = handed.token;
+      tok.dispatchEvent(new Event('input', { bubbles: true }));
+    }
     if (tok) tok.focus();
   }
   function initSubscriptionForms() {

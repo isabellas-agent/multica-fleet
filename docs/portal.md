@@ -270,7 +270,13 @@ other CLIs, providers outside the user's groups, missing models and mismatched m
 
 Login terminals are opened from the machine dropdown in the subscription credential block. The route
 `/subscriptions/login?machine=&login=` opens the CLI's login command on a running machine
-(`claude` runs `claude setup-token`).
+(`claude` runs `claude setup-token`). Clicking the link saves the dialog's draft (name, CLI,
+credential option; never a secret) in the browser. When the token appears, the terminal page offers
+**Copy token & go back** (copies it, hands it to the dialog through this browser's `localStorage` —
+read once, ignored after 10 minutes, never sent to the portal — and opens
+`/subscriptions?resume=1&login=<cli>`, which reopens the dialog with the token filled in) and **Copy
+token**. **Back to the subscription** is always shown; without a saved draft the dialog reopens with
+the CLI and credential option of that login.
 
 ## Agent activity
 

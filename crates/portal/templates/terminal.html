@@ -18,8 +18,13 @@
   <div class="actions"><a class="button" href="/machines/{{ machine }}">Back to {{ machine }}</a></div>
 </div>
 {% else %}
-{% if label == "claude" %}<div class="alert alert-info" id="token-help"><p>This prints a long-lived token and stores nothing. When it appears, a <strong>Copy token</strong> button shows up here (the token is only read in this browser tab, never sent to the portal). Then go back to the subscription dialog and paste it.</p>
-  <div class="actions" id="token-actions" hidden><button type="button" id="copy-token">Copy token</button><a class="button secondary" href="/subscriptions?resume=1">Back to the subscription</a></div></div>{% endif %}
+{% if label == "claude" %}<div class="alert alert-info token-help" id="token-help">
+  <p>This prints a long-lived token and stores nothing. When it appears, the token buttons show up here; the token is only read in this browser, never sent to the portal. <strong>Copy token &amp; go back</strong> returns to the subscription dialog with the token filled in.</p>
+  <div class="token-actions">
+    <span id="token-actions" class="token-actions" hidden><button type="button" id="copy-token-back" data-href="/subscriptions?resume=1&amp;login={{ label }}">Copy token &amp; go back</button><button type="button" class="secondary" id="copy-token">Copy token</button></span>
+    <a class="button secondary" href="/subscriptions?resume=1&amp;login={{ label }}">Back to the subscription</a>
+  </div>
+</div>{% endif %}
 <link rel="stylesheet" href="/static/xterm.css">
 <div id="terminal" data-ws="{{ ws_path }}"></div>
 <script src="/static/xterm.js" defer></script>
