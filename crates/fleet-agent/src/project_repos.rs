@@ -1,6 +1,7 @@
-//! Project repositories before a task CLI starts: every `github_repo` resource of the task's
-//! project is registered in the workspace repository registry (`multica repo add`) if missing and
-//! checked out into the task workdir (`multica repo checkout`) if not already there.
+//! Project repositories before a task CLI starts: every git repository resource of the task's
+//! project (Multica's `github_repo` type covers any git host: GitHub, GitLab, Gitea, Forgejo, …)
+//! is registered in the workspace repository registry (`multica repo add`) if missing and checked
+//! out into the task workdir (`multica repo checkout`) if not already there.
 //!
 //! Called from `fleet-agent env-profile` for real tasks (never probes), after the task's profiles
 //! are applied and the `multica` shim is wired so checkouts borrow the task's own git credential.
@@ -15,7 +16,32 @@ use crate::profiles::EnvMap;
 
 const RESOURCES: &str = ".multica/project/resources.json";
 
-/// Repository URLs from `.multica/project/resources.json` (`github_repo` resources, in order).
+fn looks_like_git_url(url: &str) -> bool {
+    let u = url.trim();
+    u.starts_with("https://")
+        || u.starts_with("http://")
+        || u.starts_with("ssh://")
+        || u.starts_with("git://")
+        || (u.contains('@') && u.contains(':') && !u.contains(char::is_whitespace))
+}
+
+fn is_git_repo_resource(resource: &serde_json::Value, url: &str) -> bool {
+    let kind = resource["resource_type"].as_str().unwrap_or_default();
+    if kind == "local_directory" {
+        return false;
+    }
+    let repo_kind = kind == "github_repo"
+        || kind == "git_repo"
+        || kind == "gitlab_repo"
+        || kind == "gitea_repo"
+        || kind == "forgejo_repo"
+        || kind == "bitbucket_repo"
+        || kind.ends_with("_repo")
+        || kind.contains("repository");
+    repo_kind && looks_like_git_url(url)
+}
+
+/// Repository URLs from `.multica/project/resources.json` (git repository resources, in order).
 pub fn project_repo_urls(workdir: &Path) -> Vec<String> {
     let path = workdir.join(RESOURCES);
     let Ok(text) = std::fs::read_to_string(&path) else {
@@ -27,13 +53,10 @@ pub fn project_repo_urls(workdir: &Path) -> Vec<String> {
     };
     let mut out: Vec<String> = Vec::new();
     for r in doc["resources"].as_array().into_iter().flatten() {
-        if r["resource_type"].as_str() != Some("github_repo") {
-            continue;
-        }
         let Some(url) = r["resource_ref"]["url"].as_str().map(str::trim) else {
             continue;
         };
-        if url.is_empty() || out.iter().any(|u| same_repo(u, url)) {
+        if !is_git_repo_resource(r, url) || out.iter().any(|u| same_repo(u, url)) {
             continue;
         }
         out.push(url.to_string());
@@ -258,14 +281,22 @@ mod tests {
                 {"resource_type":"local_directory","resource_ref":{"local_path":"/x"}},
                 {"resource_type":"github_repo","resource_ref":{"url":"https://github.com/org/a.git","ref":"main"}},
                 {"resource_type":"github_repo","resource_ref":{"url":"https://github.com/org/a"}},
-                {"resource_type":"github_repo","resource_ref":{"url":"https://github.com/org/b"}}
+                {"resource_type":"github_repo","resource_ref":{"url":"https://gitlab.example.com/team/b.git"}},
+                {"resource_type":"gitea_repo","resource_ref":{"url":"https://gitea.example.com/org/c"}},
+                {"resource_type":"forgejo_repo","resource_ref":{"url":"git@git.example.com:org/d.git"}},
+                {"resource_type":"docs","resource_ref":{"url":"https://docs.example.com/x"}}
               ]
             }"#,
         )
         .unwrap();
         assert_eq!(
             project_repo_urls(dir.path()),
-            ["https://github.com/org/a.git", "https://github.com/org/b"]
+            [
+                "https://github.com/org/a.git",
+                "https://gitlab.example.com/team/b.git",
+                "https://gitea.example.com/org/c",
+                "git@git.example.com:org/d.git"
+            ]
         );
         let none = tempfile::tempdir().unwrap();
         assert!(project_repo_urls(none.path()).is_empty());

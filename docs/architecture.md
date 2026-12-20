@@ -144,9 +144,10 @@ present in the pod env (the portal hides those shared-provider models unless tha
 ### Project repositories before a task
 
 Before the task CLI starts, `fleet-agent env-profile` (`crates/fleet-agent/src/project_repos.rs`)
-reads `.multica/project/resources.json` and, for every `github_repo` resource, registers its URL
-in the workspace repository registry with `multica repo add` when missing and checks it out into
-the task workdir with `multica repo checkout` unless a checkout of that remote is already there
+reads `.multica/project/resources.json` and, for every git repository resource (Multica's
+`github_repo` type covers GitHub, GitLab, Gitea, Forgejo and other hosts, over `http(s)` or `ssh`),
+registers its URL in the workspace repository registry with `multica repo add` when missing and
+checks it out into the task workdir with `multica repo checkout` unless a checkout of that remote is already there
 (the workdir itself or a direct child, matched by `remote.origin.url`). Checkouts only run in
 daemon-managed workdirs under `MULTICA_TASK_WORKSPACES_ROOT` (never in a `local_directory`
 project's folder). Everything is best effort (warnings only) and uses the task token and the
