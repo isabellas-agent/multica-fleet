@@ -902,11 +902,40 @@ const PORTAL_JS: &[u8] = include_bytes!("../static/portal.js");
 const SKILLS_JS: &[u8] = include_bytes!("../static/skills.js");
 const SKILLS_EDITOR_JS: &[u8] = include_bytes!("../static/skills-editor.js");
 
+/// Content hash of all embedded static assets; templates append it to asset URLs (?v=...).
+/// The HTML itself is not cached, so a new binary always points at fresh JS/CSS URLs.
+pub fn asset_version() -> u64 {
+    static V: OnceLock<u64> = OnceLock::new();
+    *V.get_or_init(|| {
+        let mut h = 0xcbf29ce484222325u64;
+        for asset in [
+            HTMX,
+            HTMX_SSE,
+            CSS,
+            XTERM_JS,
+            XTERM_FIT,
+            XTERM_CSS,
+            TERMINAL_JS,
+            PORTAL_JS,
+            SKILLS_JS,
+            SKILLS_EDITOR_JS,
+        ] {
+            for &b in asset {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x100000001b3);
+            }
+            h ^= 0xff;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        h
+    })
+}
+
 fn asset(body: &'static [u8], ty: &'static str) -> Response {
     (
         [
             (header::CONTENT_TYPE, ty),
-            (header::CACHE_CONTROL, "public, max-age=3600"),
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
         ],
         body,
     )

@@ -168,6 +168,6 @@
   </form>
 </dialog>
 {% endif %}
-<script src="/static/skills-editor.js" defer></script>
-<script src="/static/skills.js" defer></script>
+<script src="/static/skills-editor.js?v={{ crate::asset_version() }}" defer></script>
+<script src="/static/skills.js?v={{ crate::asset_version() }}" defer></script>
 {% endblock %}

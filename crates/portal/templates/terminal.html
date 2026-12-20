@@ -25,10 +25,10 @@
     <a class="button secondary" href="/subscriptions?resume=1&amp;login={{ label }}">Back to the subscription</a>
   </div>
 </div>{% endif %}
-<link rel="stylesheet" href="/static/xterm.css">
+<link rel="stylesheet" href="/static/xterm.css?v={{ crate::asset_version() }}">
 <div id="terminal" data-ws="{{ ws_path }}"></div>
-<script src="/static/xterm.js" defer></script>
-<script src="/static/xterm-addon-fit.js" defer></script>
-<script src="/static/terminal.js" defer></script>
+<script src="/static/xterm.js?v={{ crate::asset_version() }}" defer></script>
+<script src="/static/xterm-addon-fit.js?v={{ crate::asset_version() }}" defer></script>
+<script src="/static/terminal.js?v={{ crate::asset_version() }}" defer></script>
 {% endif %}
 {% endblock %}
