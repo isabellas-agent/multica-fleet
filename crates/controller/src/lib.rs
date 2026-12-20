@@ -2,6 +2,7 @@
 
 pub mod account;
 pub mod account_controller;
+pub mod agent_sharing;
 pub mod backup;
 pub mod machine;
 pub mod machine_controller;

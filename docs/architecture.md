@@ -118,6 +118,17 @@ MCP configuration from the `McpServer`s the owner's groups may use, renaming the
 `user-<name>.json`, adding the allowed `SharedAgentProfile`s as `<name>.json` (their `secretVars`
 read from Secrets in the system namespace) and the allowed `SharedSkillset`s under
 `shared-skillsets`. Machines mount `env-profiles`.
+
+Agent sharing: after the copies, the account controller reads the agents map and the personal groups
+(`user-groups.map`) from the portal's profiles Secret. For every agent with a `group` it resolves the
+group (a personal `user-<name>` group, or a `SharedUserGroup` the owner's OIDC groups allow) and
+matches its member emails against `GET /api/workspaces/{id}/members` of the agent's workspace, using
+the account's Multica key. When the agent's invocation permission differs, it sends `PUT
+/api/agents/{id}` with `permission_mode: public_to` and one `member` target per member found (the
+owner left out), or `permission_mode: private` when the group is gone, not allowed or nobody was
+found. Agents without a group are not touched. The result is the Account's `AgentSharing` condition
+(`Applied`, `MembersMissing` with the emails not in the workspace, or `MulticaError`; False only
+for errors). A change to a `SharedUserGroup` reconciles every account.
 Deleting an account also removes its `key-<account>` and `envp-<account>` Secrets from
 `fleet-system`. The per-machine fleet-agent token Secret is kept in sync when the installation key
 rotates, and `fleet-agent` reads its mounted token file on every request instead of only at start.

@@ -56,7 +56,8 @@ pub fn cleanup_pending_duration(e: &Error) -> Option<Duration> {
 /// copied into the account namespace, with the profiles' MCP servers resolved from the
 /// `McpServer`s there and the allowed `SharedSkillset`s added; copies whose source is gone are
 /// deleted.
-async fn sync_copies(account: &Account, ctx: &Ctx, ns: &str) -> Result<(), Error> {
+/// Returns the sources (the portal's Secrets of the account in the system namespace).
+async fn sync_copies(account: &Account, ctx: &Ctx, ns: &str) -> Result<Vec<Secret>, Error> {
     let name = account.name_any();
     let system_ns = &ctx.config.system_namespace;
     let sources = Api::<Secret>::namespaced(ctx.client.clone(), system_ns)
@@ -171,7 +172,50 @@ async fn sync_copies(account: &Account, ctx: &Ctx, ns: &str) -> Result<(), Error
                 .await?;
         }
     }
-    Ok(())
+    Ok(sources)
+}
+
+/// Applies the user groups of the account's agents in Multica (see `crate::agent_sharing`).
+async fn sync_sharing(
+    account: &Account,
+    ctx: &Ctx,
+    token: &[u8],
+    sources: &[Secret],
+) -> Result<Option<Condition>, Error> {
+    let Some(profiles) = sources.iter().find(|s| {
+        s.annotations()
+            .get(api::COPY_AS_ANNOTATION)
+            .map(String::as_str)
+            == Some(api::ENV_PROFILES_SECRET)
+    }) else {
+        return Ok(None);
+    };
+    let profiles: std::collections::BTreeMap<String, String> = profiles
+        .data
+        .clone()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(k, v)| (k, String::from_utf8_lossy(&v.0).into_owned()))
+        .collect();
+    if !profiles.contains_key(api::AGENTS_MAP_KEY) {
+        return Ok(None);
+    }
+    let shared =
+        Api::<api::SharedUserGroup>::namespaced(ctx.client.clone(), &ctx.config.system_namespace)
+            .list(&ListParams::default())
+            .await?
+            .items;
+    let key = String::from_utf8_lossy(token).trim().to_string();
+    let client =
+        multica_client::Client::with_http(ctx.http.clone(), &ctx.config.multica_server_url, &key);
+    Ok(crate::agent_sharing::sync(
+        &account.name_any(),
+        &client,
+        &profiles,
+        &shared,
+        &account.spec.owner.groups,
+    )
+    .await)
 }
 
 pub async fn run(ctx: Arc<Ctx>) {
@@ -223,6 +267,15 @@ pub async fn run(ctx: Arc<Ctx>) {
         .reconcile_all_on(
             watcher(
                 Api::<api::SharedAgentProfile>::namespaced(client.clone(), &system_ns),
+                watcher::Config::default(),
+            )
+            .touched_objects()
+            .filter_map(|r| async move { r.ok().map(|_| ()) }),
+        )
+        // an admin changed a shared user group: agents shared with it are applied again
+        .reconcile_all_on(
+            watcher(
+                Api::<api::SharedUserGroup>::namespaced(client.clone(), &system_ns),
                 watcher::Config::default(),
             )
             .touched_objects()
@@ -386,7 +439,11 @@ async fn apply(account: &Account, ctx: &Ctx) -> Result<Action, Error> {
             Err(e) => return Err(e.into()),
         }
     }
-    sync_copies(account, ctx, &ns).await?;
+    let sources = sync_copies(account, ctx, &ns).await?;
+    let sharing = match (&token, &objs.key_secret) {
+        (Some(t), Some(_)) => sync_sharing(account, ctx, t, &sources).await?,
+        _ => None,
+    };
     // kept volumes of deleted machines expire (R4); also runs while the account is idle
     crate::machine_controller::sweep_volumes(account, ctx, &ns).await?;
 
@@ -413,7 +470,7 @@ async fn apply(account: &Account, ctx: &Ctx) -> Result<Action, Error> {
     let ok = ready.status == "True";
     let wanted = json!({
         "namespace": ns,
-        "conditions": [ready],
+        "conditions": std::iter::once(ready).chain(sharing).collect::<Vec<_>>(),
         "observedGeneration": account.meta().generation,
     });
     // write only on change: every status write is a watch event that reconciles again
