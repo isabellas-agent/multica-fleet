@@ -32,8 +32,8 @@ use crate::Ctx;
 use crate::account::{KEY_SECRET, MANAGER};
 use crate::machine::{
     HASH_ANNOTATION, RELEASED_ANNOTATION, RELEASED_LABEL, RESTART_ANNOTATION, agent_secret_name,
-    agent_token_secret, desired, device_name, egress_name, machine_of_pvc, pvc_name,
-    validate_profile,
+    agent_token_secret, data_mode_mismatch, desired_keeping, device_name, egress_name,
+    machine_of_pvc, pvc_name, validate_profile,
 };
 use crate::machine_state::{Observed, Plan, Wanted, decide};
 use crate::metrics::{MachineMetrics, unix_of};
@@ -793,7 +793,19 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
     } else {
         &machine
     };
-    let objs = desired(machine_for_pod, &profile, &account, cfg);
+    // volumeMode is immutable: an existing data volume keeps its mode, a mismatch is a condition.
+    let existing_data_mode = Api::<PersistentVolumeClaim>::namespaced(ctx.client.clone(), &ns)
+        .get_opt(&pvc_name(&name, "data"))
+        .await?
+        .map(|p| {
+            api::machine::DataVolumeMode::of_volume_mode(
+                p.spec.as_ref().and_then(|s| s.volume_mode.as_deref()),
+            )
+        });
+    let data_mode_condition = existing_data_mode
+        .and_then(|m| data_mode_mismatch(&profile, cfg, m))
+        .map(|msg| Condition::new("DataVolumeMode", false, "ModeMismatch", msg));
+    let objs = desired_keeping(machine_for_pod, &profile, &account, cfg, existing_data_mode);
     let sts_api = Api::<StatefulSet>::namespaced(ctx.client.clone(), &ns);
     let current = sts_api.get_opt(&name).await?;
     let pod = Api::<Pod>::namespaced(ctx.client.clone(), &ns)
@@ -988,6 +1000,7 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
         },
         conditions: {
             let mut c = vec![ready, storage];
+            c.extend(data_mode_condition);
             if let Some(r) = restore.as_ref().filter(|r| r.running()) {
                 c.push(Condition::new(
                     "Restore",

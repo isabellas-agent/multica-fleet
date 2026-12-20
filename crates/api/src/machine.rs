@@ -140,6 +140,45 @@ pub struct MachineStorage {
     pub data: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docker: Option<String>,
+    /// How `/data` reaches the machine (`FLEET_DATA_VOLUME_MODE` when unset). `Block` needs a Kata
+    /// runtime class and a block-capable storage class (`FLEET_DATA_STORAGE_CLASS`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_volume_mode: Option<DataVolumeMode>,
+}
+
+/// `volumeMode` of the machine's data PVC. `Filesystem`: the kubelet mounts the volume at `/data`
+/// (under Kata through virtio-fs, with a high per-file-operation cost). `Block`: the volume is a raw
+/// device (`FLEET_DATA_DEVICE`) that the machine image formats as ext4 and mounts at `/data` inside
+/// the guest. Fixed per volume: an existing PVC keeps its mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum DataVolumeMode {
+    #[default]
+    Filesystem,
+    Block,
+}
+
+impl DataVolumeMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Filesystem => "Filesystem",
+            Self::Block => "Block",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        [Self::Filesystem, Self::Block]
+            .into_iter()
+            .find(|m| m.as_str() == s)
+    }
+
+    /// Mode of an existing PVC (`spec.volumeMode`; unset = `Filesystem`).
+    pub fn of_volume_mode(v: Option<&str>) -> Self {
+        if v == Some("Block") {
+            Self::Block
+        } else {
+            Self::Filesystem
+        }
+    }
 }
 
 /// Set on the volumes of a deleted machine when they are kept (`storage-reclaim-policy: Retain`):

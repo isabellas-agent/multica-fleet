@@ -103,6 +103,16 @@ machine:
 storage:
   storageClassName: ""          # FLEET_STORAGE_CLASS (home, data)
   dockerStorageClassName: ""    # FLEET_DOCKER_STORAGE_CLASS (must support volumeMode: Block)
+  # How /data (task workspaces, temp dirs, repo cache) reaches Kata machines:
+  #   Filesystem  the kubelet mounts the PVC (under Kata through virtio-fs: every file operation
+  #               crosses the VM boundary, ~70-100x slower for builds and tests)
+  #   Block       volumeMode: Block PVC; the machine image formats it as ext4 and mounts it inside
+  #               the VM (like the Docker disk). Needs a block-capable class (dataStorageClassName).
+  # Applies to new data volumes of machines on a Kata runtime class; a profile can override it
+  # (spec.storage.dataVolumeMode). An existing volume keeps its mode (volumeMode is immutable):
+  # switching needs a new data volume, see the README.
+  dataVolumeMode: Filesystem    # FLEET_DATA_VOLUME_MODE
+  dataStorageClassName: ""      # FLEET_DATA_STORAGE_CLASS (empty = storageClassName; Block: e.g. a zvol class)
   # RWX StorageClass for the per-account shared session-handoff volume (agents across machines).
   # Must support ReadWriteMany (e.g. cephfs, nfs-rwx); empty = cluster default.
   handoffStorageClassName: ""   # FLEET_HANDOFF_STORAGE_CLASS

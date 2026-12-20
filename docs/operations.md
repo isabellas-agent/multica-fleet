@@ -264,6 +264,39 @@ done per image. The portal's Role allows `get/list/patch/delete` on DaemonSets i
 names depend on the image, so no `resourceNames`). Kata runtime classes use the images the node's
 containerd pulled; with a confidential guest-pull setup nothing can be prefetched on the host.
 
+## Data volume in block mode
+
+Under Kata (QEMU) every filesystem PVC reaches the guest through virtio-fs, and every file operation
+crosses the VM boundary. `/data` holds the task workspaces (`MULTICA_WORKSPACES_ROOT=/data/workspaces`),
+temp directories (`MULTICA_AGENT_TEMP_BASE=/data/tmp`) and the repo cache, so builds and tests pay for
+it: creating 20,000 files took 22 s on a virtio-fs `/data` against 0.2 s on `/dev/shm`. With
+`storage.dataVolumeMode: Block` (`FLEET_DATA_VOLUME_MODE`) the controller creates `<machine>-data`
+with `volumeMode: Block` in `storage.dataStorageClassName` (`FLEET_DATA_STORAGE_CLASS`; empty =
+`storage.storageClassName`), passes it as `/dev/data-disk` (`FLEET_DATA_DEVICE`) instead of mounting
+it, and the image formats it ext4 on first use and mounts it at `/data` inside the VM — the same way
+as the Docker disk. Check on a machine: `findmnt /data` shows ext4 on `/dev/data-disk`, and with
+Docker `findmnt /data/docker` the Docker disk on top of it;
+`cd /data && time sh -c 'mkdir -p b && for i in $(seq 20000); do : > b/$i; done; rm -rf b'` drops
+from ~22 s to under a second.
+
+- **Requirements**: a storage class that supports `volumeMode: Block` (e.g. a ZFS zvol class) and a
+  Kata runtime class. The installation default applies to profiles on a Kata runtime class only
+  (others keep `Filesystem`); a profile can set `spec.storage.dataVolumeMode` (`Filesystem` |
+  `Block`), and `Block` on a non-Kata runtime class makes the profile invalid. Mounting the device
+  needs a privileged container, which is privileged inside the VM only.
+- **Existing machines** keep their data volume: `volumeMode` is immutable, so the controller keeps
+  building the pod for the existing volume's mode and reports the difference as condition
+  `DataVolumeMode=False` (`ModeMismatch`); nothing fails. To switch, recreate the data volume —
+  its contents are lost (checkouts, temp files and the repo cache are rebuilt; `/home/agent` is not
+  touched): pause the machine, `kubectl -n fleet-<acc> delete pvc <machine>-data`, resume it. The
+  controller creates the new volume in the wanted mode.
+- **Resize**: growing `storage.data` expands the PVC as before (the class must allow expansion); the
+  image runs `e2fsck -p` and `resize2fs` on every start, so the filesystem grows at the next restart.
+- **Backup**: `data` is not in `backup.volumes` by default; file-level movers (restic) cannot read a
+  block volume, so keep it out with `Block`.
+- **ZFS zvols**: set `primarycache=metadata` on the zvols (class parameter or parent dataset), so the
+  same data is not cached twice, in the guest's page cache and in the host's ARC.
+
 ## Kept volumes and quota
 
 With `Retain`, a deleted machine's `home`/`data`/`docker` PVCs stay in its namespace and are deleted
@@ -531,6 +564,7 @@ What lives where:
 |---|---|
 | `Machine` stuck in `Pending` | `kubectl -n fleet-<acc> describe machine <name>`, conditions `Ready`, `StorageApplied`; controller log; machine detail → **Logs** tab (or its **Download log** button) for the pod's entrypoint/fleet-agent/daemon log |
 | `ProfileNotFound` / `ProfileInvalid` | the `MachineProfile` must be in the system namespace (`FLEET_SYSTEM_NAMESPACE`, the Helm release namespace); Docker needs a Kata runtime class (`machine.kataRuntimeClasses`) |
+| `DataVolumeMode` false (`ModeMismatch`) | the data volume's `volumeMode` differs from `storage.dataVolumeMode` / the profile; the machine keeps the old mode until the data volume is recreated (see "Data volume in block mode") |
 | Update never applied | `status.pendingChanges` + `status.updateWaitingSince`; updates wait for active tasks, and `machine.maxParallelUpdates` limits parallel restarts |
 | Runtime stays online after machine deletion | finalizer conditions `Deleting` — `AgentsBound` means an agent is still bound to the runtime; finish or move it, then the controller deletes it and removes the finalizer |
 | Machine cannot be created | the create page maps quota refusals to a readable message; check `kubectl -n fleet-<acc> get resourcequota fleet -o yaml` |

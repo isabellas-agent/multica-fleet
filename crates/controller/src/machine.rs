@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use api::config::{ReclaimPolicy, go_duration};
+use api::machine::DataVolumeMode;
 use api::profile::{EgressPeer, EgressPort, EgressPreset};
 use api::{
     ACCOUNT_LABEL, Account, Config, HandoffMode, MACHINE_LABEL, Machine, MachineProfileSpec,
@@ -41,6 +42,8 @@ pub fn device_name(account: &str, machine: &str) -> String {
 
 /// Block device the entrypoint formats and mounts for Docker data.
 pub const DOCKER_DEVICE: &str = "/dev/docker-disk";
+/// Device path of the data volume in `Block` mode; the image mounts it at `/data`.
+pub const DATA_DEVICE: &str = "/dev/data-disk";
 /// Annotation on the pod template with the hash of all inputs (detects pending changes).
 pub const HASH_ANNOTATION: &str = "fleet.multica-community.github.io/applied-hash";
 /// Pod template annotation carrying `Machine.spec.restartRequest`: a new value changes the
@@ -195,6 +198,32 @@ pub fn handoff_affinity(account: &Account, cfg: &Config) -> Option<Affinity> {
     })
 }
 
+/// Storage class of the data volume: `FLEET_DATA_STORAGE_CLASS`, else `FLEET_STORAGE_CLASS`.
+fn data_storage_class(cfg: &Config) -> Option<String> {
+    cfg.data_storage_class
+        .clone()
+        .or_else(|| cfg.storage_class.clone())
+}
+
+/// Wanted data-volume mode differs from the existing PVC's (immutable) one: the message for the
+/// machine's `DataVolumeMode` condition, `None` when they match.
+pub fn data_mode_mismatch(
+    profile: &MachineProfileSpec,
+    cfg: &Config,
+    existing: DataVolumeMode,
+) -> Option<String> {
+    let wanted = api::profile::effective(profile, cfg).data_volume_mode;
+    (wanted != existing).then(|| {
+        format!(
+            "data volume is {}, the profile wants {}; volumeMode cannot change, so the machine \
+             keeps {} until the data volume is recreated (its contents are lost)",
+            existing.as_str(),
+            wanted.as_str(),
+            existing.as_str()
+        )
+    })
+}
+
 /// Builds the StatefulSet and headless Service of a machine.
 pub fn desired(
     machine: &Machine,
@@ -202,11 +231,28 @@ pub fn desired(
     account: &Account,
     cfg: &Config,
 ) -> MachineObjects {
+    desired_keeping(machine, profile, account, cfg, None)
+}
+
+/// [`desired`], with the mode of an already existing data PVC: `volumeMode` is immutable, so an
+/// existing volume keeps its mode and the pod is built for it; the wanted mode only applies to a new
+/// volume (see [`data_mode_mismatch`]).
+pub fn desired_keeping(
+    machine: &Machine,
+    profile: &MachineProfileSpec,
+    account: &Account,
+    cfg: &Config,
+    existing_data_mode: Option<DataVolumeMode>,
+) -> MachineObjects {
     let name = machine.name_any();
     let ns = machine.namespace().unwrap_or_default();
     let acc = account.name_any();
     let spec = &machine.spec;
-    let eff = api::profile::effective(profile, cfg);
+    let mut eff = api::profile::effective(profile, cfg);
+    if let Some(mode) = existing_data_mode {
+        eff.data_volume_mode = mode;
+    }
+    let data_block = eff.data_volume_mode == DataVolumeMode::Block;
     let handoff = cfg.handoff_mode;
 
     let labels = BTreeMap::from([
@@ -304,6 +350,9 @@ pub fn desired(
     if profile.docker.enabled {
         envs.push(env("FLEET_DOCKER_DEVICE", DOCKER_DEVICE));
     }
+    if data_block {
+        envs.push(env("FLEET_DATA_DEVICE", DATA_DEVICE));
+    }
     for (k, v) in &profile.env {
         if !envs.iter().any(|e| &e.name == k) {
             envs.push(env(k, v));
@@ -339,9 +388,11 @@ pub fn desired(
         mount_path: p.into(),
         ..Default::default()
     };
-    let mut mounts = vec![
-        mount("home", "/home/agent"),
-        mount("data", "/data"),
+    let mut mounts = vec![mount("home", "/home/agent")];
+    if !data_block {
+        mounts.push(mount("data", "/data"));
+    }
+    mounts.extend([
         mount("shm", "/dev/shm"),
         mount("tmp", "/tmp"),
         VolumeMount {
@@ -350,7 +401,7 @@ pub fn desired(
             read_only: Some(true),
             ..Default::default()
         },
-    ];
+    ]);
     let mut volumes = vec![
         Volume {
             name: "shm".into(),
@@ -455,9 +506,15 @@ pub fn desired(
     };
     let mut claims = vec![
         pvc("home", &eff.home_size, &cfg.storage_class, false),
-        pvc("data", &eff.data_size, &cfg.storage_class, false),
+        pvc("data", &eff.data_size, &data_storage_class(cfg), data_block),
     ];
-    let mut devices = None;
+    let mut devices = vec![];
+    if data_block {
+        devices.push(VolumeDevice {
+            name: "data".into(),
+            device_path: DATA_DEVICE.into(),
+        });
+    }
     if profile.docker.enabled {
         claims.push(pvc(
             "docker",
@@ -465,10 +522,10 @@ pub fn desired(
             &cfg.docker_storage_class,
             true,
         ));
-        devices = Some(vec![VolumeDevice {
+        devices.push(VolumeDevice {
             name: "docker".into(),
             device_path: DOCKER_DEVICE.into(),
-        }]);
+        });
     }
     for (vol, c) in ["home", "data", "docker"].into_iter().zip(&claims) {
         let claim = c.metadata.name.clone().unwrap_or_default();
@@ -502,13 +559,14 @@ pub fn desired(
         env_from: Some(env_from),
         resources: Some(resources),
         security_context: Some(SecurityContext {
-            // privileged inside the Kata VM only (privileged_without_host_devices = true)
-            privileged: Some(profile.docker.enabled),
+            // privileged inside the Kata VM only (privileged_without_host_devices = true): dockerd,
+            // and mounting the data device (Block mode is limited to Kata runtime classes)
+            privileged: Some(profile.docker.enabled || data_block),
             run_as_user: Some(0),
             ..Default::default()
         }),
         volume_mounts: Some(mounts),
-        volume_devices: devices,
+        volume_devices: (!devices.is_empty()).then_some(devices),
         ports: Some(vec![k8s_openapi::api::core::v1::ContainerPort {
             name: Some("fleet-agent".into()),
             container_port: FLEET_AGENT_PORT,
@@ -901,9 +959,136 @@ spec:
             c.volume_devices.as_ref().unwrap()[0].device_path,
             DOCKER_DEVICE
         );
+        assert_eq!(c.volume_devices.as_ref().unwrap().len(), 1);
+        // Filesystem data volume (default): mounted by the kubelet, no device
+        let data_pvc = claims[1].spec.as_ref().unwrap();
+        assert_eq!(data_pvc.volume_mode, None);
+        assert_eq!(data_pvc.storage_class_name, None);
+        assert!(
+            mounts(&o)
+                .iter()
+                .any(|m| m.name == "data" && m.mount_path == "/data")
+        );
+        assert_eq!(env_of(&o, "FLEET_DATA_DEVICE"), None);
         assert_eq!(
             o.statefulset.metadata.owner_references.as_ref().unwrap()[0].kind,
             "Machine"
+        );
+    }
+
+    fn block_cfg() -> Config {
+        Config::from_vars([
+            ("FLEET_MULTICA_SERVER_URL", "http://multica:8080"),
+            ("FLEET_DOCKER_STORAGE_CLASS", "zvol"),
+            ("FLEET_DATA_VOLUME_MODE", "Block"),
+            ("FLEET_DATA_STORAGE_CLASS", "zvol-data"),
+            ("FLEET_MACHINE_IMAGE", "img:1"),
+        ])
+        .unwrap()
+    }
+
+    fn data_pvc(o: &MachineObjects) -> &k8s_openapi::api::core::v1::PersistentVolumeClaimSpec {
+        o.pvcs
+            .iter()
+            .find(|p| p.metadata.name.as_deref() == Some("web-data"))
+            .unwrap()
+            .spec
+            .as_ref()
+            .unwrap()
+    }
+
+    fn device_paths(o: &MachineObjects) -> Vec<(String, String)> {
+        container(o)
+            .volume_devices
+            .iter()
+            .flatten()
+            .map(|d| (d.name.clone(), d.device_path.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn block_data_volume() {
+        let p = profile("image: img:1\ndocker: {enabled: false}");
+        let o = desired(&machine(""), &p, &account("{}"), &block_cfg());
+        let pvc = data_pvc(&o);
+        assert_eq!(pvc.volume_mode.as_deref(), Some("Block"));
+        assert_eq!(pvc.storage_class_name.as_deref(), Some("zvol-data"));
+        assert_eq!(device_paths(&o), [("data".into(), DATA_DEVICE.into())]);
+        assert!(!mounts(&o).iter().any(|m| m.name == "data"));
+        assert!(!mounts(&o).iter().any(|m| m.mount_path == "/data"));
+        assert_eq!(env_of(&o, "FLEET_DATA_DEVICE"), Some(DATA_DEVICE));
+        assert_eq!(env_of(&o, "FLEET_DOCKER_DEVICE"), None);
+        // mounting the device inside the VM needs privileges (Kata only)
+        assert_eq!(
+            container(&o).security_context.as_ref().unwrap().privileged,
+            Some(true)
+        );
+
+        // with Docker: both devices
+        let o = desired(
+            &machine(""),
+            &profile("image: img:1"),
+            &account("{}"),
+            &block_cfg(),
+        );
+        assert_eq!(
+            device_paths(&o),
+            [
+                ("data".into(), DATA_DEVICE.into()),
+                ("docker".into(), DOCKER_DEVICE.into())
+            ]
+        );
+        assert_eq!(env_of(&o, "FLEET_DOCKER_DEVICE"), Some(DOCKER_DEVICE));
+        assert_eq!(env_of(&o, "FLEET_DATA_DEVICE"), Some(DATA_DEVICE));
+    }
+
+    #[test]
+    fn data_volume_mode_from_profile_and_existing_volume() {
+        // profile override wins over the installation default
+        let p = profile("image: img:1\nstorage: {dataVolumeMode: Block}");
+        let o = desired(&machine(""), &p, &account("{}"), &cfg());
+        assert_eq!(data_pvc(&o).volume_mode.as_deref(), Some("Block"));
+        // data class falls back to FLEET_STORAGE_CLASS (unset here)
+        assert_eq!(data_pvc(&o).storage_class_name, None);
+        let p = profile("image: img:1\nstorage: {dataVolumeMode: Filesystem}");
+        let o = desired(&machine(""), &p, &account("{}"), &block_cfg());
+        assert_eq!(data_pvc(&o).volume_mode, None);
+        assert_eq!(env_of(&o, "FLEET_DATA_DEVICE"), None);
+
+        // installation default Block applies to Kata runtime classes only
+        let p = profile("image: img:1\ndocker: {enabled: false}\nruntimeClassName: runc");
+        let o = desired(&machine(""), &p, &account("{}"), &block_cfg());
+        assert_eq!(data_pvc(&o).volume_mode, None);
+        assert!(validate_profile(&p, &block_cfg()).is_ok());
+        let p = profile(
+            "image: img:1\ndocker: {enabled: false}\nruntimeClassName: runc\nstorage: {dataVolumeMode: Block}",
+        );
+        assert!(validate_profile(&p, &cfg()).is_err());
+
+        // an existing Filesystem volume keeps its mode: same pod as before, mismatch reported
+        let p = profile("image: img:1");
+        let kept = desired_keeping(
+            &machine(""),
+            &p,
+            &account("{}"),
+            &block_cfg(),
+            Some(DataVolumeMode::Filesystem),
+        );
+        let mut fs_cfg = block_cfg();
+        fs_cfg.data_volume_mode = DataVolumeMode::Filesystem;
+        let plain = desired(&machine(""), &p, &account("{}"), &fs_cfg);
+        assert_eq!(kept.statefulset, plain.statefulset);
+        assert_eq!(kept.hash, plain.hash);
+        assert_eq!(data_pvc(&kept).volume_mode, None);
+        let msg = data_mode_mismatch(&p, &block_cfg(), DataVolumeMode::Filesystem).unwrap();
+        assert!(msg.contains("Filesystem") && msg.contains("Block"), "{msg}");
+        assert_eq!(
+            data_mode_mismatch(&p, &block_cfg(), DataVolumeMode::Block),
+            None
+        );
+        assert_eq!(
+            data_mode_mismatch(&p, &cfg(), DataVolumeMode::Filesystem),
+            None
         );
     }
 

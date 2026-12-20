@@ -79,6 +79,10 @@ pub struct Config {
     // Storage
     pub storage_class: Option<String>,
     pub docker_storage_class: Option<String>,
+    /// `FLEET_DATA_STORAGE_CLASS`: class of the data volume; unset = `storage_class`.
+    pub data_storage_class: Option<String>,
+    /// `FLEET_DATA_VOLUME_MODE` (`Filesystem` | `Block`): default mode of new data volumes.
+    pub data_volume_mode: crate::machine::DataVolumeMode,
     pub storage_home_size: String,
     pub storage_data_size: String,
     pub storage_docker_size: String,
@@ -284,6 +288,15 @@ impl Config {
             machine_max_parallel_updates: r.u32("FLEET_MACHINE_MAX_PARALLEL_UPDATES", 2)?,
             storage_class: r.opt("FLEET_STORAGE_CLASS"),
             docker_storage_class: r.opt("FLEET_DOCKER_STORAGE_CLASS"),
+            data_storage_class: r.opt("FLEET_DATA_STORAGE_CLASS"),
+            data_volume_mode: {
+                let v = r.string("FLEET_DATA_VOLUME_MODE", "Filesystem");
+                crate::machine::DataVolumeMode::parse(&v).ok_or(ConfigError::Invalid {
+                    var: "FLEET_DATA_VOLUME_MODE",
+                    value: v,
+                    expected: "Filesystem or Block",
+                })?
+            },
             storage_home_size: r.string("FLEET_STORAGE_HOME_SIZE", "5Gi"),
             storage_data_size: r.string("FLEET_STORAGE_DATA_SIZE", "100Gi"),
             storage_docker_size: r.string("FLEET_STORAGE_DOCKER_SIZE", "50Gi"),
@@ -888,6 +901,19 @@ mod tests {
             crate::HandoffMode::Rwo
         );
         assert!(cfg(&[("FLEET_HANDOFF_MODE", "RWO")]).is_err());
+        let d = cfg(&[]).unwrap();
+        assert_eq!(
+            (d.data_volume_mode, d.data_storage_class),
+            (crate::machine::DataVolumeMode::Filesystem, None)
+        );
+        let b = cfg(&[
+            ("FLEET_DATA_VOLUME_MODE", "Block"),
+            ("FLEET_DATA_STORAGE_CLASS", "zvol"),
+        ])
+        .unwrap();
+        assert_eq!(b.data_volume_mode, crate::machine::DataVolumeMode::Block);
+        assert_eq!(b.data_storage_class.as_deref(), Some("zvol"));
+        assert!(cfg(&[("FLEET_DATA_VOLUME_MODE", "block")]).is_err());
         let h = cfg(&[
             ("FLEET_HANDOFF_STORAGE_CLASS", " cephfs "),
             ("FLEET_HANDOFF_SIZE", "25Gi"),

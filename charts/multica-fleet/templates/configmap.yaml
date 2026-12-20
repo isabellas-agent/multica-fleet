@@ -1,6 +1,7 @@
 {{- /* The controller and portal use the release namespace as the system namespace for the
        Account CRs, key Secrets, OIDC client secrets and shared profiles. */}}
 {{- if not .Values.multica.serverUrl }}{{ fail "multica.serverUrl is required" }}{{ end }}
+{{- if not (has .Values.storage.dataVolumeMode (list "Filesystem" "Block")) }}{{ fail "storage.dataVolumeMode must be Filesystem or Block" }}{{ end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -39,6 +40,8 @@ data:
     "FLEET_MACHINE_MAX_PARALLEL_UPDATES" $v.machine.maxParallelUpdates
     "FLEET_STORAGE_CLASS" $v.storage.storageClassName
     "FLEET_DOCKER_STORAGE_CLASS" $v.storage.dockerStorageClassName
+    "FLEET_DATA_VOLUME_MODE" $v.storage.dataVolumeMode
+    "FLEET_DATA_STORAGE_CLASS" $v.storage.dataStorageClassName
     "FLEET_STORAGE_HOME_SIZE" $v.storage.sizes.home
     "FLEET_STORAGE_DATA_SIZE" $v.storage.sizes.data
     "FLEET_STORAGE_DOCKER_SIZE" $v.storage.sizes.docker

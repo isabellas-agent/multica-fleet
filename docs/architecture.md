@@ -84,7 +84,10 @@ still being deleted, then removes the namespace and the account-owned Secrets in
 ## Storage and retention
 
 Per machine: `home` → `/home/agent`, `data` → `/data`, and a block device `docker` for rootful
-Docker. The PVCs are controller-owned (not `volumeClaimTemplates`) so their size can grow later;
+Docker. With `FLEET_DATA_VOLUME_MODE=Block` (or a profile's `storage.dataVolumeMode`) `data` is a
+block device `/dev/data-disk` too, formatted and mounted at `/data` inside the Kata VM instead of
+going through virtio-fs (operations.md, "Data volume in block mode"); an existing data PVC keeps its
+immutable mode. The PVCs are controller-owned (not `volumeClaimTemplates`) so their size can grow later;
 the pod references them by name. Per account, the controller also creates the shared `handoff`
 PVC (ReadWriteMany `handoff`, or ReadWriteOnce `handoff-rwo` with all machines on one node, or none
 — see the handoff modes below; mounted at `/mnt/fleet-handoff` in all machines of `fleet-<account>`) for session

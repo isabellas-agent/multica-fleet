@@ -93,7 +93,10 @@ Isolation and storage:
 - Volumes per machine, owned by the controller (not by the StatefulSet, so they can grow):
   `<machine>-home` → `/home/agent`, `<machine>-data` → `/data`, `<machine>-docker` (block mode) →
   `/dev/docker-disk`, formatted ext4 and mounted at `/data/docker` by the entrypoint when
-  `FLEET_DOCKER_DEVICE` is set. Per account, a shared ReadWriteMany `handoff` PVC is mounted at
+  `FLEET_DOCKER_DEVICE` is set. Opt-in `storage.dataVolumeMode: Block` does the same for the data
+  volume (`/dev/data-disk`, ext4 mounted at `/data` inside the Kata VM): a filesystem PVC reaches a
+  Kata guest through virtio-fs, which makes file operations of builds and tests ~70–100× slower
+  (see docs/operations.md, "Data volume in block mode"). Per account, a shared ReadWriteMany `handoff` PVC is mounted at
   `/mnt/fleet-handoff` in all machines of `fleet-<account>` for session handoff bundles,
   transcripts, repo snapshots and the run ledger (invisible inside the task sandbox).
 - Updates drain through fleet-agent (`POST /shutdown` on the daemon) and are applied only when no task
@@ -116,7 +119,9 @@ Isolation and storage:
   class for `docker` (`volumeMode: Block`), and an RWX (`ReadWriteMany`) storage class for the
   shared per-account session-handoff volume (`storage.handoffStorageClassName`; empty = cluster
   default). Defaults: cluster default / none — set `storage.storageClassName`,
-  `storage.dockerStorageClassName` and `storage.handoffStorageClassName`.
+  `storage.dockerStorageClassName` and `storage.handoffStorageClassName`. With
+  `storage.dataVolumeMode: Block` the data volume needs a block-mode class too
+  (`storage.dataStorageClassName`).
 - ~1 CPU / 4 GiB per idle machine (requests) plus up to 8 CPU / 16 GiB (limits) by default; 155 GiB of
   volumes per machine (5 + 100 + 50 GiB, configurable).
 - An ingress controller only if you enable `portal.ingress`.
@@ -213,6 +218,8 @@ kubectl create namespace <namespace>   # e.g. fleet-system
    storage:
      storageClassName: <rwo class>
      dockerStorageClassName: <block-mode class>
+     # dataVolumeMode: Block                 # optional: /data as a block device (fast under Kata)
+     # dataStorageClassName: <block-mode class>
      handoffStorageClassName: <rwx class>   # shared per-account handoff volume (ReadWriteMany)
    shell:
      users: true            # allow users their own terminal (admins always may)

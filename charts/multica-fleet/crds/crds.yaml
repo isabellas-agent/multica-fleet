@@ -624,6 +624,16 @@ spec:
                   data:
                     nullable: true
                     type: string
+                  dataVolumeMode:
+                    description: |-
+                      How `/data` reaches the machine (`FLEET_DATA_VOLUME_MODE` when unset). `Block` needs a Kata
+                      runtime class and a block-capable storage class (`FLEET_DATA_STORAGE_CLASS`).
+                    enum:
+                    - Filesystem
+                    - Block
+                    - null
+                    nullable: true
+                    type: string
                   docker:
                     nullable: true
                     type: string

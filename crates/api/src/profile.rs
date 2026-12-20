@@ -364,6 +364,14 @@ pub fn validate(profile: &MachineProfileSpec, cfg: &crate::Config) -> Result<(),
             cfg.machine_kata_runtime_classes.join(", ")
         ));
     }
+    if st.data_volume_mode == Some(crate::machine::DataVolumeMode::Block)
+        && !cfg.machine_kata_runtime_classes.contains(&class)
+    {
+        return Err(format!(
+            "storage.dataVolumeMode Block needs a Kata runtime class ({}), not {class:?}",
+            cfg.machine_kata_runtime_classes.join(", ")
+        ));
+    }
     Ok(())
 }
 
@@ -510,6 +518,10 @@ pub struct Effective {
     pub home_size: String,
     pub data_size: String,
     pub docker_size: String,
+    /// Mode of a new data volume: the profile's `storage.dataVolumeMode`, else
+    /// `FLEET_DATA_VOLUME_MODE` — the installation default applies to Kata runtime classes only
+    /// (the guest mounts the block device; other runtimes keep `Filesystem`).
+    pub data_volume_mode: crate::machine::DataVolumeMode,
 }
 
 pub fn effective(profile: &MachineProfileSpec, cfg: &crate::Config) -> Effective {
@@ -528,6 +540,16 @@ pub fn effective(profile: &MachineProfileSpec, cfg: &crate::Config) -> Effective
         home_size: or(s.home, &cfg.storage_home_size),
         data_size: or(s.data, &cfg.storage_data_size),
         docker_size: or(s.docker, &cfg.storage_docker_size),
+        data_volume_mode: s.data_volume_mode.unwrap_or_else(|| {
+            if cfg
+                .machine_kata_runtime_classes
+                .contains(&runtime_class(profile, cfg))
+            {
+                cfg.data_volume_mode
+            } else {
+                crate::machine::DataVolumeMode::Filesystem
+            }
+        }),
     }
 }
 

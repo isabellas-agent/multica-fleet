@@ -3,6 +3,37 @@
 
 # Docker data on a block volume (overlay2 does not work on virtio-fs under Kata): format
 # $FLEET_DOCKER_DEVICE as ext4 on first use and mount it at $DIND_DATA_ROOT. Root phase only.
+# Data volume in Block mode (FLEET_DATA_VOLUME_MODE=Block): the controller passes the raw device
+# instead of mounting the PVC (under Kata a filesystem PVC goes through virtio-fs, ~100x slower per
+# file operation). Format it as ext4 on first use, grow it after a volume expansion and mount it at
+# /data inside the VM. Root phase, before the chown of /data and before fleet_docker_disk (Docker
+# data defaults to /data/docker). Never fatal: without the device /data stays the image directory.
+fleet_data_disk() {
+  local dev=${FLEET_DATA_DEVICE:-}
+  [ -n "$dev" ] || return 0
+  if [ ! -b "$dev" ]; then
+    warn "FLEET_DATA_DEVICE=$dev is not a block device: /data is not persistent"
+    return 0
+  fi
+  mkdir -p /data
+  if mountpoint -q /data; then return 0; fi
+  if ! blkid "$dev" >/dev/null 2>&1; then
+    log "formatting $dev (ext4) for /data"
+    if ! mkfs.ext4 -q -L data -E lazy_itable_init=1,lazy_journal_init=1 "$dev"; then
+      warn "formatting $dev failed: /data is not persistent"
+      return 0
+    fi
+  fi
+  # grow the filesystem if the volume was expanded
+  e2fsck -p "$dev" >/dev/null 2>&1 || :
+  resize2fs "$dev" >/dev/null 2>&1 || :
+  if ! mount -o noatime "$dev" /data; then
+    warn "mounting $dev at /data failed: /data is not persistent"
+    return 0
+  fi
+  log "/data on $dev ($(df -h --output=size /data | tail -1 | tr -d ' '))"
+}
+
 fleet_docker_disk() {
   local dev=${FLEET_DOCKER_DEVICE:-}
   [ -n "$dev" ] || return 0
