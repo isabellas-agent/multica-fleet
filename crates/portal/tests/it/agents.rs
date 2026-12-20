@@ -648,11 +648,8 @@ async fn agents_show_the_context_window_of_running_tasks() {
     let a = || app_with_agent(&k.uri(), &m.uri(), Some(agent.uri()));
     let (st, _, body) = call(a(), req("/agents")).await;
     assert_eq!(st, StatusCode::OK, "{body}");
-    assert!(
-        body.contains(r#"<progress class="meter meter-full" max="100" value="95">"#)
-            && body.contains("190k / 200k · 95 %"),
-        "{body}"
-    );
+    // the list shows no meter: an agent can run several tasks, each has its own on the Activity tab
+    assert!(!body.contains("190k / 200k"), "{body}");
     let (st, _, body) = call(a(), req("/agents/ag-1?ws=ws-1")).await;
     assert_eq!(st, StatusCode::OK, "{body}");
     assert!(body.contains("data-live-context"), "{body}");

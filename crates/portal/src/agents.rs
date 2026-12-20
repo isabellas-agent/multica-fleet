@@ -424,8 +424,6 @@ pub struct AgentRow {
     /// Effective skill sets (from its profiles).
     pub skillsets: Vec<String>,
     pub activity: Activity,
-    /// Context window of its running task (from its machine's fleet-agent).
-    pub context: Option<crate::context::ContextView>,
 }
 
 impl AgentsPage {
@@ -555,7 +553,6 @@ impl AgentsPage {
             missing_profiles: vec![],
             skillsets: vec![],
             activity: Activity::default(),
-            context: None,
         }
     }
 }
@@ -621,49 +618,6 @@ fn multica_err(server: &str, e: multica_client::Error) -> AppError {
         _ => crate::multica_unreachable(server, &e),
     };
     AppError(StatusCode::BAD_GATEWAY, msg)
-}
-
-/// Context window usage of the working agents, from their machines' `/v1/tasks` (in parallel,
-/// short timeout: an unreachable machine only leaves its agents without a meter).
-async fn attach_contexts(
-    st: &AppState,
-    a: &Account,
-    stored: &BTreeMap<String, Value>,
-    agents: &mut [AgentRow],
-) {
-    let mut machines: Vec<String> = agents
-        .iter()
-        .filter(|ag| ag.activity.state == "working" && !ag.machine.is_empty())
-        .map(|ag| ag.machine.clone())
-        .collect();
-    machines.sort();
-    machines.dedup();
-    if machines.is_empty() {
-        return;
-    }
-    let ns = api::account_namespace(&a.name_any());
-    let found = join_all(
-        machines
-            .iter()
-            .map(|m| st.0.agent_tasks_within(&ns, m, crate::context::LOOKUP)),
-    )
-    .await;
-    let mut running: HashMap<String, crate::agent::RunningTask> = HashMap::new();
-    for t in found.into_iter().flatten().flat_map(|r| r.tasks) {
-        if !t.agent_id.is_empty() {
-            running.entry(t.agent_id.clone()).or_insert(t);
-        }
-    }
-    let default = st.0.config.handoff_direct_max_tokens;
-    for ag in agents
-        .iter_mut()
-        .filter(|ag| ag.activity.state == "working")
-    {
-        if let Some(t) = running.get(&ag.id) {
-            ag.context =
-                crate::context::of_task(t, crate::context::threshold_of(stored, &ag.id, default));
-        }
-    }
 }
 
 /// Runtime id → machine name, from the machines' status.
@@ -1065,11 +1019,9 @@ async fn list(
             runtime_id: ag.runtime_id,
             model: ag.model,
             thinking_level: ag.thinking_level,
-            context: None,
         });
     }
     agents.sort_by_key(|a| a.name.to_lowercase());
-    attach_contexts(&st, &a, &stored, &mut agents).await;
     let machine_usage = Some(crate::machines::usage_for(&st, &a).await?);
     Ok(page(AgentsPage {
         csrf: Some(user.csrf.clone()),
@@ -1230,7 +1182,6 @@ async fn detail(
         runtime_id: ag.runtime_id,
         model: ag.model,
         thinking_level: ag.thinking_level,
-        context: None,
     };
     let env = effective_env(
         &stored,

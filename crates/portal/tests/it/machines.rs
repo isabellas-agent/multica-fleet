@@ -355,7 +355,7 @@ async fn machine_page_and_upload_use_the_derived_token() {
         .and(path("/v1/tasks"))
         .and(hdr("authorization", auth.as_str()))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"tasks": [
-            {"cli": "claude", "model": "opus", "running_seconds": 750.0, "cpu": 42.4,
+            {"cli": "claude", "agent_id": "ag-9", "workspace_id": "ws-9", "model": "opus", "running_seconds": 750.0, "cpu": 42.4,
              "rss": 536870912u64, "children": ["cargo", "rustc"],
              "context": {"used": 84000, "window": 200000, "model": "claude-opus-4-5", "compactions": 1,
                          "history": [{"t": 0.0, "used": 10000}, {"t": 10.0, "used": 84000}]}}
@@ -462,6 +462,11 @@ async fn machine_page_and_upload_use_the_derived_token() {
             && body.contains(r#"<progress class="meter " max="100" value="42">"#)
             && body.contains(r#"class="ctx-threshold""#)
             && body.contains("handoff threshold 150k · compacted 1×"),
+        "{body}"
+    );
+    // each run links to its agent's Activity tab
+    assert!(
+        body.contains("/agents/") && body.contains("#activity"),
         "{body}"
     );
     // usage charts (HOME-43): polled fragment with current values and sparklines

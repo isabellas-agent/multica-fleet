@@ -1259,6 +1259,8 @@ pub struct RunningView {
     pub cli: String,
     pub model: String,
     pub agent: String,
+    /// Link to the agent's Activity tab; empty when the agent is unknown.
+    pub href: String,
     /// `HOME-22 · Title`, or the issue id when Multica does not know it.
     pub issue: String,
     pub running: String,
@@ -1344,6 +1346,11 @@ async fn running(
             cli: t.cli.clone(),
             model: t.model.clone(),
             agent: agents.get(&t.agent_id).cloned().unwrap_or_default(),
+            href: if t.agent_id.is_empty() || t.workspace_id.is_empty() {
+                String::new()
+            } else {
+                format!("/agents/{}?ws={}#activity", t.agent_id, t.workspace_id)
+            },
             issue: issues
                 .get(&t.task_id)
                 .cloned()
