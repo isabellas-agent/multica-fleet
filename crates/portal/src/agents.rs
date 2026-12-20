@@ -2254,6 +2254,19 @@ pub fn models_of_shared(models: &[ModelEntry], shared: &str) -> Vec<ModelEntry> 
         .collect()
 }
 
+/// Models not belonging to any shared provider (matched by provider field or `provider/id`).
+pub fn without_shared(models: &[ModelEntry], providers: &[String]) -> Vec<ModelEntry> {
+    models
+        .iter()
+        .filter(|m| {
+            !providers
+                .iter()
+                .any(|p| m.provider == *p || m.id.starts_with(&format!("{p}/")))
+        })
+        .cloned()
+        .collect()
+}
+
 /// Fallback model list of a shared provider from its CRD catalog, with `provider/id` ids.
 pub fn catalog_models(shared: &str, spec: &api::PiSharedProviderSpec) -> Vec<ModelEntry> {
     spec.models
@@ -2301,11 +2314,7 @@ async fn models(
         .filter(|r| r.id == q.runtime)
         .collect();
     let shared = q.shared.trim().to_string();
-    let all_shared = if shared.is_empty() {
-        Vec::new()
-    } else {
-        crate::shared_providers::all(&st).await?
-    };
+    let all_shared = crate::shared_providers::all(&st).await?;
     let shared_provider = if shared.is_empty() {
         None
     } else {
@@ -2348,7 +2357,17 @@ async fn models(
         };
         (list, true)
     } else {
-        (discovered, false)
+        // Probes apply every shared provider of the account so they can be picked; with a
+        // personal subscription (or no subscription) they must not appear in the model list.
+        let names: Vec<String> = all_shared
+            .iter()
+            .filter(|p| {
+                api::pi_shared_provider::allowed(&p.spec, &user.groups)
+                    && api::pi_shared_provider::validate(&p.spec).is_ok()
+            })
+            .map(|p| p.name_any())
+            .collect();
+        (without_shared(&discovered, &names), false)
     };
     let hint = if shared_active || !models.is_empty() {
         String::new()
@@ -2830,6 +2849,10 @@ models:
         let filtered = models_of_shared(&discovered, "gateway");
         let ids: Vec<_> = filtered.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, ["gateway/combo-text", "gateway/combo-research"]);
+        // shared-provider models are hidden when no shared provider is picked
+        let own = without_shared(&discovered, &["gateway".to_string()]);
+        let ids: Vec<_> = own.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["gateway", "claude-opus"]);
         let catalog = catalog_models("gateway", &provider.spec);
         assert_eq!(catalog[0].id, "gateway/combo-text");
         assert_eq!(catalog[0].provider, "gateway");

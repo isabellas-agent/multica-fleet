@@ -335,12 +335,20 @@ pub fn resolve_profile(
         .flatten()
         .filter_map(Value::as_str)
         .collect();
-    json!({
+    let mut out = json!({
         "description": doc["description"].as_str().unwrap_or_default(),
         "vars": doc["vars"].as_object().cloned().unwrap_or_default(),
         "mcp": mcp,
         "skillsets": skillsets,
-    })
+    });
+    // A subscription's CLI and bound machine (`sub_<cli>_<name>.json`): model probes pick the
+    // subscription credentials by harness, login-file handling needs the machine.
+    for key in ["harness", "machine"] {
+        if let Some(v) = doc.get(key).and_then(Value::as_str) {
+            out[key] = Value::String(v.to_string());
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -395,12 +403,16 @@ mod tests {
         let doc = json!({
             "description": "D",
             "vars": {"A": "1"},
+            "harness": "pi",
+            "machine": "web",
             "mcpServers": ["gitea", "docs", "broken", "missing"],
             "skillsets": ["ops", "dev"],
             "mcp": {"own": {"command": "evil"}}
         });
         let out = resolve_profile(&doc, &servers, &BTreeMap::new(), &["dev".into()]);
         assert_eq!(out["vars"], json!({"A": "1"}));
+        assert_eq!(out["harness"], "pi");
+        assert_eq!(out["machine"], "web");
         assert_eq!(out["skillsets"], json!(["ops", "dev"]));
         let names: Vec<_> = out["mcp"].as_object().unwrap().keys().cloned().collect();
         assert_eq!(names, ["docs", "gitea"]);

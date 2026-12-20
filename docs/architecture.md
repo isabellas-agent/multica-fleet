@@ -136,8 +136,10 @@ provider, subscription and profiles (looked up by the task's `MULTICA_AGENT_ID` 
 `agents.map`) and adds their variable names to `AGENT_SANDBOX_PASS_ENV` for that task only, so
 tokens reach the CLI without a machine restart (cluster test R2 was the token-set variant of this). A selected shared
 provider contributes its generated `shared_<name>` profile (its Secret-referenced key as
-`FLEET_PI_<NAME>_KEY`); for Pi/OMP model discovery probes (no task), all allowed `shared_*` profiles
-and any `$VAR` key placeholders present in the pod env are passed so the CLI lists the shared models.
+`FLEET_PI_<NAME>_KEY`); for model discovery probes (no task, no agent) every CLI's shim still runs
+`agent-env-profile`, which applies its subscriptions' credentials (so OpenCode Go models are listed,
+not only free ones) and, for Pi/OMP, all allowed `shared_*` profiles and any `$VAR` key placeholders
+present in the pod env (the portal hides those shared-provider models unless that provider is picked).
 
 ### Repo cache credentials (`multica repo checkout`)
 

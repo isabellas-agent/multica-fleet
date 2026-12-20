@@ -154,6 +154,11 @@ out=$(env AGENT_PROFILES_DIR="$pdir/decl" MULTICA_AGENT_ID=ag-1 \
   ENV_PROFILE_NEXT_CLAUDE=/usr/bin/printenv MULTICA_TASK_ID=t \
   /usr/local/lib/multica-agent-runtime/profile-bin/claude CLAUDE_CODE_OAUTH_TOKEN 2>/dev/null)
 [ "$out" = sub-token ] || fail "agents map not applied: $out"
+# a model probe (no agent, no task) also goes through the shim and gets the CLI's subscription key
+echo '{"harness":"opencode","vars":{"OPENCODE_API_KEY":"go-key"}}' > "$pdir/decl/sub_opencode.json"
+out=$(env AGENT_PROFILES_DIR="$pdir/decl" ENV_PROFILE_NEXT_OPENCODE=/usr/bin/printenv \
+  /usr/local/lib/multica-agent-runtime/profile-bin/opencode OPENCODE_API_KEY 2>/dev/null)
+[ "$out" = go-key ] || fail "opencode model probe not applied: $out"
 # a shared skill set (admin SharedSkillset resolved by the controller into shared-skillsets)
 printf '%s\n' '{"team":{"description":"Shared","skills":{"review":"# Review\n"}}}' > "$pdir/decl/shared-skillsets"
 echo '{"vars":{},"skillsets":["team"]}' > "$pdir/decl/team-profile.json"
