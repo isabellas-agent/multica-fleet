@@ -399,7 +399,24 @@
       o.disabled = hide;
       if (hide && o.selected) sub.value = '';
     });
+    // A group without any offered entry for this CLI/machine (e.g. shared providers for Claude) is not listed.
+    Array.prototype.forEach.call(sub.querySelectorAll('optgroup'), function (g) {
+      var any = Array.prototype.some.call(g.querySelectorAll('option'), function (o) { return !o.disabled; });
+      g.hidden = !any;
+      g.disabled = !any;
+    });
+    syncSubscriptionRequired(form);
   }
+
+  // A required subscription dropdown keeps the submit button disabled until something is picked.
+  function syncSubscriptionRequired(form) {
+    var sub = form.querySelector('select[data-subscription][required]');
+    var btn = form.querySelector('button[type=submit]');
+    if (sub && btn) btn.disabled = !sub.value;
+  }
+  document.addEventListener('change', function (e) {
+    if (e.target.matches && e.target.matches('select[data-subscription]')) syncSubscriptionRequired(e.target.closest('form'));
+  });
 
   // New agent: the machine picker narrows the CLI dropdown to that machine's runtimes.
   function filterRuntimes(machineSelect) {

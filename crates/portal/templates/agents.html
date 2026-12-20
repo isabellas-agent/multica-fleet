@@ -23,8 +23,8 @@
         <select name="runtime_id">{% for r in runtimes %}<option value="{{ r.id }}" data-provider="{{ r.provider }}" data-machine="{{ r.machine }}" title="runtime {{ r.name }} on {{ r.machine }}"{% if r.id == ag.runtime_id %} selected{% endif %}>{{ r.cli_label() }}{% if !r.online %} (offline){% endif %}</option>{% endfor %}</select></label>
       {% endif %}
       <label class="full">Subscription <small>the login of its CLI (<a href="/subscriptions">manage</a>)</small>
-        <select name="subscription" data-subscription{% if editing %} data-provider="{{ ag.provider }}"{% endif %}>
-          <option value="" data-vars="{}">None — the machine's own login of the CLI</option>
+        <select name="subscription" data-subscription{% if editing %} data-provider="{{ ag.provider }}"{% else %} required{% endif %}>
+          {% if !editing %}<option value="" data-vars="{}" disabled selected hidden>Select a subscription…</option>{% else if ag.subscription.is_empty() && ag.shared.is_empty() && !ag.subscription_missing %}<option value="" data-vars="{}" selected>None — the machine's own login of the CLI</option>{% endif %}
           {% for s in subscriptions %}{% if !editing || s.harness == ag.provider %}<option value="{{ s.name }}" data-harness="{{ s.harness }}"{% if !s.machine.is_empty() %} data-machine="{{ s.machine }}"{% endif %} data-profile="{{ s.label }}" data-vars="{{ s.fingerprints }}"{% if s.name == ag.subscription %} selected{% endif %}>{{ s.name }}{% if !s.status_note.is_empty() %} [{{ s.status_note }}]{% endif %}</option>{% endif %}{% endfor %}
           {% if !shared_providers.is_empty() && (!editing || ag.provider == "pi" || ag.provider == "omp") %}
           <optgroup label="Shared providers (no subscription needed)">
