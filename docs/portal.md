@@ -286,8 +286,10 @@ run — text, thinking, tool calls, tool results (up to a few thousand character
 plus a header with state, task and status. It is a Server-Sent Events stream, `GET /agents/{id}/stream?ws=`
 (only for agents on the user's own machines, same check as before): the portal polls Multica's
 `GET /api/agents/{id}/tasks` and `GET /api/tasks/{id}/messages` every second and sends only messages
-newer than the last `seq` (`step` events; `head` on state change; `reset` when a new run starts;
-`problem` for errors). The browser inserts everything with `textContent`, keeps the last 1000 lines
+newer than the last `seq`. An agent can work on several tasks at once: the Activity tab has one
+sub-tab per active or queued run (plus the newest finished one), each with its own header, context
+meter and console. `runs` lists the runs shown; `step`, `head` (on state change) and `context`
+carry the `task` they belong to; `problem` is for errors. The browser inserts everything with `textContent`, keeps the last 1000 lines
 and has a "Follow" toggle; the stream opens while the Activity tab is visible and closes when you
 leave it. Nothing can be written through it.
 

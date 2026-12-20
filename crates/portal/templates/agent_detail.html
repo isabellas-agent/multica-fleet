@@ -54,10 +54,17 @@
 
 <div data-tab-panel="activity" data-live="/agents/{{ agent.id }}/stream?ws={{ ws }}">
 <section class="card">
-  <div class="card-header"><div><h2>Activity</h2><p class="hint">Live, read-only stream of this agent's current run: text, thinking, tool calls, tool results and errors as the daemon reports them to Multica. The stream starts while this tab is open and closes when you leave it.</p></div></div>
-  <div class="live-head activity-head" data-live-head><span class="state state-unknown">connecting</span></div>
-  <div class="live-context" data-live-context hidden></div>
-  <div class="activity live-console" data-live-body role="log" aria-live="off"><p class="hint" data-live-empty>Connecting…</p></div>
+  <div class="card-header"><div><h2>Activity</h2><p class="hint">Live, read-only stream of this agent's runs, one sub-tab per active run: text, thinking, tool calls, tool results and errors as the daemon reports them to Multica. The stream starts while this tab is open and closes when you leave it.</p></div></div>
+  <div class="tabs live-runs" data-live-runs role="tablist" aria-label="Runs of this agent" hidden></div>
+  <p class="hint live-none" data-live-empty>Connecting…</p>
+  <div data-live-panes></div>
+  <template data-live-pane>
+    <div class="live-pane" role="tabpanel">
+      <div class="live-head activity-head" data-live-head></div>
+      <div class="live-context" data-live-context hidden></div>
+      <div class="activity live-console" data-live-body role="log" aria-live="off"></div>
+    </div>
+  </template>
   <footer class="live-foot"><span class="hint" data-live-status>Read-only. Streams while this tab is open.</span><label class="hint"><input type="checkbox" data-live-follow checked> Follow</label></footer>
 </section>
 </div>

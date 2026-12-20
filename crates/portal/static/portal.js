@@ -183,61 +183,97 @@
   // is closed when the tab is hidden (or a dialog closes) and restarted when it is opened again.
   function stopLive(d) {
     if (d._live) { d._live.close(); d._live = null; }
-    var body = d.querySelector('[data-live-body]');
-    var head = d.querySelector('[data-live-head]');
+    var tabs = d.querySelector('[data-live-runs]');
+    var panes = d.querySelector('[data-live-panes]');
+    var empty = d.querySelector('[data-live-empty]');
     var status = d.querySelector('[data-live-status]');
-    var ctxBox = d.querySelector('[data-live-context]');
-    if (body) {
-      body.textContent = '';
-      var p = document.createElement('p');
-      p.className = 'hint'; p.setAttribute('data-live-empty', ''); p.textContent = 'Connecting…';
-      body.appendChild(p);
-    }
-    if (head) {
-      head.textContent = '';
-      var s = document.createElement('span');
-      s.className = 'state state-unknown'; s.textContent = 'connecting';
-      head.appendChild(s);
-    }
-    if (ctxBox) { ctxBox.textContent = ''; ctxBox.hidden = true; }
+    if (tabs) { tabs.textContent = ''; tabs.hidden = true; }
+    if (panes) panes.textContent = '';
+    if (empty) { empty.hidden = false; empty.textContent = 'Connecting…'; }
+    d._runs = null; d._shown = null;
     if (status) status.textContent = 'Read-only. Streams while this tab is open.';
   }
   function startLive(d) {
     if (d._live) return;
-    var body = d.querySelector('[data-live-body]');
-    var head = d.querySelector('[data-live-head]');
+    var tabs = d.querySelector('[data-live-runs]');
+    var panes = d.querySelector('[data-live-panes]');
+    var tpl = d.querySelector('template[data-live-pane]');
+    var empty = d.querySelector('[data-live-empty]');
     var status = d.querySelector('[data-live-status]');
     var follow = d.querySelector('[data-live-follow]');
     var es = new EventSource(d.getAttribute('data-live'), { withCredentials: true });
     d._live = es;
-    var clear = function () { body.textContent = ''; };
+    var runs = {};      // task id -> pane element
+    d._runs = runs; d._shown = null;
     var note = function (t) { if (status) status.textContent = t; };
     var span = function (cls, text) {
       var e = document.createElement('span');
       e.className = cls; e.textContent = text; return e;
     };
+    var svg = function (tag, attrs) {
+      var e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+      Object.keys(attrs).forEach(function (k) { e.setAttribute(k, attrs[k]); });
+      return e;
+    };
+    // One pane (head, context meter, console) per run; a sub-tab button picks the visible one.
+    var show = function (id) {
+      d._shown = id;
+      Object.keys(runs).forEach(function (k) { runs[k].hidden = k !== id; });
+      Array.prototype.forEach.call(tabs.children, function (b) {
+        var on = b.getAttribute('data-run') === id;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+    };
+    var pane = function (id) {
+      if (runs[id]) return runs[id];
+      var frag = tpl.content.cloneNode(true);
+      var p = frag.firstElementChild;
+      p.hidden = true;
+      panes.appendChild(frag);
+      runs[id] = p;
+      return p;
+    };
     es.addEventListener('open', function () { note('Live · read-only'); });
     es.addEventListener('error', function () { note('Reconnecting…'); });
-    es.addEventListener('reset', clear);
     es.addEventListener('problem', function (e) { note(JSON.parse(e.data)); });
+    es.addEventListener('runs', function (e) {
+      var list = JSON.parse(e.data);
+      var ids = list.map(function (r) { return r.task; });
+      Object.keys(runs).forEach(function (k) {
+        if (ids.indexOf(k) < 0) { runs[k].remove(); delete runs[k]; }
+      });
+      tabs.textContent = '';
+      list.forEach(function (r) {
+        pane(r.task);
+        var b = document.createElement('button');
+        b.type = 'button'; b.setAttribute('role', 'tab');
+        b.setAttribute('data-run', r.task);
+        b.appendChild(span('state state-' + r.state, ''));
+        b.appendChild(document.createTextNode(' ' + r.label));
+        b.addEventListener('click', function () { show(r.task); });
+        tabs.appendChild(b);
+      });
+      tabs.hidden = list.length < 2;
+      if (empty) { empty.hidden = list.length > 0; empty.textContent = 'No runs yet.'; }
+      // keep the picked run; otherwise the newest (first) one
+      if (list.length && (!d._shown || !runs[d._shown])) show(list[0].task);
+      else show(d._shown);
+    });
     es.addEventListener('head', function (e) {
       var h = JSON.parse(e.data);
+      var head = pane(h.task).querySelector('[data-live-head]');
       head.textContent = '';
       head.appendChild(span('state state-' + h.state, h.state));
       head.appendChild(span('activity-what', h.what));
       if (h.when) head.appendChild(span('hint', h.when));
       if (h.status) head.appendChild(span('tag', h.status));
     });
-    // context window meter of the running task (null hides it): the markup of _context.html
-    var ctxBox = d.querySelector('[data-live-context]');
-    var svg = function (tag, attrs) {
-      var e = document.createElementNS('http://www.w3.org/2000/svg', tag);
-      Object.keys(attrs).forEach(function (k) { e.setAttribute(k, attrs[k]); });
-      return e;
-    };
+    // context window meter of a running task (null hides it): the markup of _context.html
     es.addEventListener('context', function (e) {
-      if (!ctxBox) return;
-      var c = JSON.parse(e.data);
+      var m = JSON.parse(e.data);
+      var ctxBox = pane(m.task).querySelector('[data-live-context]');
+      var c = m.view;
       ctxBox.textContent = '';
       ctxBox.hidden = !c;
       if (!c) return;
@@ -249,10 +285,10 @@
       top.appendChild(span('ctx-value', c.value + (c.percent != null ? ' · ' + c.percent + ' %' : '')));
       box.appendChild(top);
       if (c.percent != null) {
-        var m = document.createElement('progress');
-        m.className = 'meter' + (c.level ? ' ' + c.level : '');
-        m.max = 100; m.value = c.percent; m.textContent = c.percent + ' %';
-        box.appendChild(m);
+        var mt = document.createElement('progress');
+        mt.className = 'meter' + (c.level ? ' ' + c.level : '');
+        mt.max = 100; mt.value = c.percent; mt.textContent = c.percent + ' %';
+        box.appendChild(mt);
       }
       if (c.line) {
         var g = svg('svg', { 'class': 'sparkline ctx-spark', viewBox: '0 0 200 40', preserveAspectRatio: 'none', role: 'img', 'aria-label': 'Context over this run' });
@@ -270,8 +306,7 @@
     });
     es.addEventListener('step', function (e) {
       var s = JSON.parse(e.data);
-      var empty = body.querySelector('[data-live-empty]');
-      if (empty) empty.remove();
+      var body = pane(s.task).querySelector('[data-live-body]');
       var row = document.createElement('div');
       row.className = 'step step-' + s.kind;
       if (s.label) row.appendChild(span('step-label', s.label));

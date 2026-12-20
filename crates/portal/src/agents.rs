@@ -1934,11 +1934,20 @@ async fn activity(
 
 #[derive(Serialize)]
 struct LiveHead {
+    task: String,
     state: String,
     what: String,
     when: String,
     status: String,
+}
+
+/// One sub-tab of the Activity tab: a run of the agent.
+#[derive(Serialize, PartialEq)]
+struct LiveRun {
     task: String,
+    /// `HOME-22` (or the chat thread name).
+    label: String,
+    state: String,
 }
 
 fn live_event(name: &str, v: &impl Serialize) -> Result<Event, Infallible> {
@@ -1947,29 +1956,49 @@ fn live_event(name: &str, v: &impl Serialize) -> Result<Event, Infallible> {
         .data(serde_json::to_string(v).unwrap_or_default()))
 }
 
+/// How many of the agent's newest tasks the live view looks at.
+const LIVE_TASKS: u32 = 10;
+
+/// The runs the Activity tab shows: every active or queued task, plus the newest finished one.
+/// Newest first.
+fn live_runs(tasks: &[AgentTask]) -> Vec<&AgentTask> {
+    let mut shown: Vec<&AgentTask> = tasks
+        .iter()
+        .filter(|t| t.is_active() || t.is_queued())
+        .collect();
+    if let Some(done) = tasks.iter().find(|t| !t.is_active() && !t.is_queued()) {
+        shown.push(done);
+    }
+    shown.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    shown
+}
+
 struct LiveState {
     c: Client,
     ws: String,
     id: String,
-    task: String,
-    seq: i64,
-    head: String,
+    /// Last transcript `seq` sent, last head and context sent, per task.
+    seqs: HashMap<String, i64>,
+    heads: HashMap<String, String>,
+    contexts: HashMap<String, String>,
+    runs: String,
     first: bool,
     /// The agent's machine (namespace, name) for its context window, and its handoff threshold.
     portal: std::sync::Arc<crate::Portal>,
     machine: Option<(String, String)>,
     threshold: Option<u64>,
-    /// Polls so far (the context is read every [`LIVE_CONTEXT_EVERY`]th) and the last one sent.
+    /// Polls so far (the context is read every [`LIVE_CONTEXT_EVERY`]th).
     ticks: u64,
-    context: String,
 }
 
 /// The live view reads the context window every this many polls (seconds).
 const LIVE_CONTEXT_EVERY: u64 = 5;
 
 /// Read-only live view of an agent's work (Server-Sent Events). The portal polls Multica's run
-/// messages every second and sends only the new ones; `head` carries the state, `reset` marks a
-/// new run, `step` one transcript line. The stream never writes anything.
+/// messages every second and sends only the new ones. An agent can work on several tasks at once:
+/// `runs` lists the runs shown (one sub-tab each), every other event carries its `task`: `head`
+/// the state, `step` one transcript line, `context` the context window meter. The stream never
+/// writes anything.
 async fn live(
     State(st): State<AppState>,
     User(user): User,
@@ -2005,15 +2034,15 @@ async fn live(
         c,
         ws: q.ws,
         id,
-        task: String::new(),
-        seq: -1,
-        head: String::new(),
+        seqs: HashMap::new(),
+        heads: HashMap::new(),
+        contexts: HashMap::new(),
+        runs: String::new(),
         first: true,
         portal: st.0.clone(),
         machine: machine.map(|m| (api::account_namespace(&a.name_any()), m)),
         threshold,
         ticks: 0,
-        context: String::new(),
     };
     let s = futures_util::stream::unfold(init, |mut s| async move {
         if !s.first {
@@ -2021,32 +2050,65 @@ async fn live(
         }
         s.first = false;
         let mut out: Vec<Result<Event, Infallible>> = vec![];
-        match s.c.agent_tasks(&s.ws, &s.id, 1).await {
+        match s.c.agent_tasks(&s.ws, &s.id, LIVE_TASKS).await {
             Ok(tasks) => {
-                let latest = tasks.first();
-                let act = activity_of(latest, time::OffsetDateTime::now_utc());
-                let head = LiveHead {
-                    state: act.state.clone(),
-                    what: act.what.clone(),
-                    when: act.when.clone(),
-                    status: latest.map(|t| t.status.clone()).unwrap_or_default(),
-                    task: latest.map(|t| t.id.clone()).unwrap_or_default(),
-                };
-                if head.task != s.task {
-                    s.task = head.task.clone();
-                    s.seq = -1;
-                    out.push(live_event("reset", &()));
+                let now = time::OffsetDateTime::now_utc();
+                let shown = live_runs(&tasks);
+                let runs: Vec<LiveRun> = shown
+                    .iter()
+                    .map(|t| LiveRun {
+                        task: t.id.clone(),
+                        label: if !t.issue_identifier.is_empty() {
+                            t.issue_identifier.clone()
+                        } else if !t.thread_name.is_empty() {
+                            t.thread_name.clone()
+                        } else {
+                            "task".into()
+                        },
+                        state: activity_of(Some(t), now).state,
+                    })
+                    .collect();
+                let key = serde_json::to_string(&runs).unwrap_or_default();
+                if key != s.runs {
+                    s.runs = key;
+                    let keep: Vec<&str> = shown.iter().map(|t| t.id.as_str()).collect();
+                    s.seqs.retain(|k, _| keep.contains(&k.as_str()));
+                    s.heads.retain(|k, _| keep.contains(&k.as_str()));
+                    s.contexts.retain(|k, _| keep.contains(&k.as_str()));
+                    out.push(live_event("runs", &runs));
                 }
-                if let Some(t) = latest {
+                // the context windows of the machine's running tasks, every few polls
+                let read_ctx = s.ticks.is_multiple_of(LIVE_CONTEXT_EVERY);
+                let machine_tasks = match (&s.machine, read_ctx) {
+                    (Some((ns, m)), true) if shown.iter().any(|t| t.is_active()) => s
+                        .portal
+                        .agent_tasks_within(ns, m, crate::context::LOOKUP)
+                        .await
+                        .ok()
+                        .map(|r| r.tasks),
+                    _ => None,
+                };
+                for t in &shown {
+                    let act = activity_of(Some(t), now);
+                    let head = LiveHead {
+                        task: t.id.clone(),
+                        state: act.state.clone(),
+                        what: act.what,
+                        when: act.when,
+                        status: t.status.clone(),
+                    };
+                    let seq = s.seqs.get(&t.id).copied().unwrap_or(-1);
                     match s.c.task_messages(&s.ws, &t.id).await {
                         Ok(m) => {
-                            for (seq, step) in new_steps(&m, s.seq) {
-                                s.seq = s.seq.max(seq);
+                            let mut seq = seq;
+                            for (n, step) in new_steps(&m, seq) {
+                                seq = seq.max(n);
                                 out.push(live_event(
                                     "step",
-                                    &serde_json::json!({"kind": step.kind, "label": step.label, "body": step.body}),
+                                    &serde_json::json!({"task": t.id, "kind": step.kind, "label": step.label, "body": step.body}),
                                 ));
                             }
+                            s.seqs.insert(t.id.clone(), seq);
                         }
                         Err(e) => {
                             tracing::warn!(ws = %s.ws, agent = %s.id, task = %t.id, error = %e, "live transcript request failed");
@@ -2056,28 +2118,29 @@ async fn live(
                             ))
                         }
                     }
-                }
-                let key = serde_json::to_string(&head).unwrap_or_default();
-                if key != s.head {
-                    s.head = key;
-                    out.push(live_event("head", &head));
-                }
-                // context window of the running task: every few polls, only when it changed
-                if s.ticks.is_multiple_of(LIVE_CONTEXT_EVERY) || head.state != "working" {
-                    let view = match (&s.machine, head.state == "working") {
-                        (Some((ns, m)), true) => s
-                            .portal
-                            .agent_tasks_within(ns, m, crate::context::LOOKUP)
-                            .await
-                            .ok()
-                            .and_then(|r| r.tasks.into_iter().find(|t| t.agent_id == s.id))
-                            .and_then(|t| crate::context::of_task(&t, s.threshold)),
-                        _ => None,
-                    };
-                    let key = serde_json::to_string(&view).unwrap_or_default();
-                    if key != s.context {
-                        s.context = key;
-                        out.push(live_event("context", &view));
+                    let key = serde_json::to_string(&head).unwrap_or_default();
+                    if s.heads.get(&t.id) != Some(&key) {
+                        s.heads.insert(t.id.clone(), key);
+                        out.push(live_event("head", &head));
+                    }
+                    if read_ctx || !t.is_active() {
+                        let view = match (&machine_tasks, t.is_active()) {
+                            (Some(list), true) => list
+                                .iter()
+                                .find(|r| r.task_id == t.id)
+                                .and_then(|r| crate::context::of_task(r, s.threshold)),
+                            _ => None,
+                        };
+                        let key = serde_json::to_string(&view).unwrap_or_default();
+                        // an unreadable machine list keeps the last meter of an active run
+                        let keep = t.is_active() && machine_tasks.is_none();
+                        if !keep && s.contexts.get(&t.id) != Some(&key) {
+                            s.contexts.insert(t.id.clone(), key);
+                            out.push(live_event(
+                                "context",
+                                &serde_json::json!({"task": t.id, "view": view}),
+                            ));
+                        }
                     }
                 }
                 s.ticks += 1;

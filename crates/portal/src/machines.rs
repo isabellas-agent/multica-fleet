@@ -1327,7 +1327,7 @@ async fn running(
             }
         }
         for t in raw.iter().filter(|t| !t.agent_id.is_empty()) {
-            if let Ok(runs) = c.agent_tasks(&t.workspace_id, &t.agent_id, 5).await
+            if let Ok(runs) = c.agent_tasks(&t.workspace_id, &t.agent_id, 20).await
                 && let Some(run) = runs.iter().find(|r| r.id == t.task_id)
                 && !run.issue_identifier.is_empty()
             {

@@ -683,6 +683,7 @@ async fn agents_show_the_context_window_of_running_tasks() {
         .unwrap_or_default();
     let v: serde_json::Value =
         serde_json::from_str(line.strip_prefix("data: ").unwrap_or_default()).expect(&text);
+    let v = &v["view"];
     assert_eq!(v["value"], "190k / 200k");
     assert_eq!(
         (v["percent"].as_u64(), v["level"].as_str()),
