@@ -209,6 +209,20 @@ pub async fn kube_with(items: Vec<Value>, machines: Vec<Value>) -> MockServer {
         ))
         .mount(&s)
         .await;
+    // Shared user groups: "reviewers" for everyone
+    Mock::given(method("GET"))
+        .and(path(format!("{NS_API}/fleet-system/sharedusergroups")))
+        .respond_with(list(
+            "SharedUserGroupList",
+            vec![json!({
+                "apiVersion": "fleet.multica-community.github.io/v1alpha1",
+                "kind": "SharedUserGroup",
+                "metadata": {"name": "reviewers", "namespace": "fleet-system"},
+                "spec": {"description": "Code reviewers", "members": ["rev@example.com"]}
+            })],
+        ))
+        .mount(&s)
+        .await;
     // Shared skill sets: "team" for everyone, "devops" for group dev, one invalid
     Mock::given(method("GET"))
         .and(path(format!("{NS_API}/fleet-system/sharedskillsets")))

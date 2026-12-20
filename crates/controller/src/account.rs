@@ -386,6 +386,13 @@ mod copy_tests {
         data.insert(api::AGENTS_MAP_KEY.into(), ByteString(map.clone()));
         let out = resolve_profiles(Some(&data), &admin, &[]);
         assert_eq!(out[api::AGENTS_MAP_KEY].0, map);
+        // personal user groups stay with the controller
+        data.insert(
+            api::shared_user_group::USER_GROUPS_KEY.into(),
+            ByteString(br#"{"team":{"members":["a@x.io"]}}"#.to_vec()),
+        );
+        let out = resolve_profiles(Some(&data), &admin, &[]);
+        assert!(!out.contains_key(api::shared_user_group::USER_GROUPS_KEY));
         // user servers are resolved by name and the map itself is not handed on
         let doc = br#"{"vars":{},"mcpServers":["user-wiki","user-gone"]}"#;
         let data = BTreeMap::from([
@@ -834,6 +841,9 @@ pub fn resolve_profiles(
         .filter_map(|(k, v)| {
             if k == api::mcp::USER_MCP_KEY {
                 return None; // consumed above, not for the machine
+            }
+            if k == api::shared_user_group::USER_GROUPS_KEY {
+                return None; // read by the agent sharing sync, not for the machine
             }
             if k == api::AGENTS_MAP_KEY {
                 return Some((k.clone(), v.clone())); // copied as is

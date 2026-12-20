@@ -699,3 +699,66 @@ async fn agents_show_the_context_window_of_running_tasks() {
     );
     assert_eq!(v["note"], "handoff threshold 150k");
 }
+
+#[tokio::test]
+async fn groups_page_lists_shared_and_saves_own_groups() {
+    let k = kube().await;
+    let m = multica().await;
+    let s = Session::new(
+        "kanidm",
+        "sub-1",
+        "alice@example.org",
+        "Alice",
+        false,
+        Duration::from_secs(600),
+    );
+    let get = Request::get("/groups")
+        .header(header::COOKIE, cookie(&s))
+        .body(Body::empty())
+        .unwrap();
+    let (st, _, body) = call(app(&k.uri(), &m.uri()), get).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(
+        body.contains("reviewers") && body.contains("rev@example.com"),
+        "{body}"
+    );
+    assert!(body.contains("No groups yet"), "{body}");
+
+    let (st, loc, body) = call(
+        app(&k.uri(), &m.uri()),
+        post(
+            "/groups",
+            &s,
+            "name=team&description=Mine&members=bob%40x.io%0Acarol%40x.io%2C+bob%40X.io",
+        ),
+    )
+    .await;
+    assert_eq!(
+        (st, loc.as_deref()),
+        (StatusCode::SEE_OTHER, Some("/groups")),
+        "{body}"
+    );
+    let (st, _, body) = call(
+        app(&k.uri(), &m.uri()),
+        post("/groups", &s, "name=bad&members=not-an-email"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.contains("is not an email address"), "{body}");
+
+    use base64::Engine;
+    let saved: Vec<serde_json::Value> = common::applied(&k)
+        .await
+        .into_iter()
+        .filter(|(p, _)| p.ends_with("/secrets/envp-alice-1"))
+        .filter_map(|(_, b)| b["data"]["user-groups.map"].as_str().map(String::from))
+        .map(|b| {
+            serde_json::from_slice(&base64::engine::general_purpose::STANDARD.decode(b).unwrap())
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(
+        saved,
+        [json!({"team": {"description": "Mine", "members": ["bob@x.io", "carol@x.io"]}})]
+    );
+}

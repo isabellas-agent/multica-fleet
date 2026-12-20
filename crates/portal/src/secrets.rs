@@ -137,6 +137,8 @@ pub fn env_profiles_secret(
                         api::AGENTS_MAP_KEY.to_string()
                     } else if n == USER_MCP_ENTRY {
                         api::mcp::USER_MCP_KEY.to_string()
+                    } else if n == USER_GROUPS_ENTRY {
+                        api::shared_user_group::USER_GROUPS_KEY.to_string()
                     } else {
                         format!("{n}.json")
                     };
@@ -170,6 +172,8 @@ pub fn profiles_of(s: Option<&Secret>) -> BTreeMap<String, Value> {
                 AGENTS_ENTRY.to_string()
             } else if k == api::mcp::USER_MCP_KEY {
                 USER_MCP_ENTRY.to_string()
+            } else if k == api::shared_user_group::USER_GROUPS_KEY {
+                USER_GROUPS_ENTRY.to_string()
             } else {
                 k.strip_suffix(".json")?.to_string()
             };
@@ -336,12 +340,19 @@ pub const SUBSCRIPTION_PREFIX: &str = "sub_";
 
 /// `true` for a stored agent profile, `false` for a subscription entry.
 pub fn is_profile(name: &str) -> bool {
-    !name.starts_with(SUBSCRIPTION_PREFIX) && name != AGENTS_ENTRY && name != USER_MCP_ENTRY
+    !name.starts_with(SUBSCRIPTION_PREFIX)
+        && name != AGENTS_ENTRY
+        && name != USER_MCP_ENTRY
+        && name != USER_GROUPS_ENTRY
 }
 
 /// The entry under which [`load_profiles`] returns the account's own MCP servers
 /// (`api::mcp::USER_MCP_KEY`, see `crate::user_mcp`). Not a valid profile or subscription name.
 pub const USER_MCP_ENTRY: &str = "@mcp";
+
+/// The entry under which [`load_profiles`] returns the account's own user groups
+/// (`api::shared_user_group::USER_GROUPS_KEY`, see `crate::groups`).
+pub const USER_GROUPS_ENTRY: &str = "@groups";
 
 /// The entry under which [`load_profiles`] returns the agents map (`api::AGENTS_MAP_KEY`): which
 /// subscription and profiles each agent uses. Not a valid profile or subscription name.

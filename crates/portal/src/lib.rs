@@ -7,6 +7,7 @@ pub mod agent;
 pub mod agents;
 pub mod audit;
 pub mod context;
+pub mod groups;
 pub mod limits;
 pub mod machine_stats;
 pub mod machines;
@@ -178,6 +179,7 @@ pub fn router(portal: Portal) -> Router {
         .merge(skills::routes())
         .merge(sso::routes())
         .merge(user_mcp::routes())
+        .merge(groups::routes())
         .merge(agents::routes())
         .merge(admin::routes())
         .merge(audit::routes())
