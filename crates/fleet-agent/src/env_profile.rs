@@ -1140,11 +1140,34 @@ pub fn apply(env: &mut EnvMap, cli: &str, mut args: Vec<String>) -> Result<Vec<S
         probe_shared = true;
         source = "shared providers";
     }
-    let profiles = if !requested.is_empty() || probe_shared {
+    // OpenCode model probe (agent dialog, no agent yet): without a key `opencode models` lists only
+    // Zen's free models. Apply one OpenCode subscription's key so the Go (and paid Zen) models are
+    // offered too; the catalog does not depend on which key.
+    let probe_sub = requested.is_empty() && !task && cli == "opencode";
+    if probe_sub {
+        source = "subscriptions";
+    }
+    let profiles = if !requested.is_empty() || probe_shared || probe_sub {
         load_profiles(env, task)
     } else {
         Map::new()
     };
+    if probe_sub {
+        let mut names: Vec<String> = profiles
+            .iter()
+            .filter(|(n, p)| {
+                n.starts_with("sub_")
+                    && p.get("vars")
+                        .and_then(|v| v.get(crate::usage::GO_KEY_VAR))
+                        .and_then(Value::as_str)
+                        .is_some_and(|k| !k.trim().is_empty() && k.trim() != "CHANGEME")
+            })
+            .map(|(n, _)| n.clone())
+            .collect();
+        names.sort();
+        names.truncate(1);
+        requested = names;
+    }
     if probe_shared {
         let mut names: Vec<String> = profiles
             .keys()
@@ -1519,5 +1542,36 @@ mod tests {
         apply(&mut e, "pi", vec![]).unwrap();
         assert_eq!(e["FLEET_PI_GATEWAY_KEY"], "sk-secret");
         assert!(e["AGENT_SANDBOX_PASS_ENV"].contains("FLEET_PI_GATEWAY_KEY"));
+    }
+
+    #[test]
+    fn opencode_model_probe_gets_a_subscription_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let profiles = dir.path().join("profiles");
+        std::fs::create_dir_all(&profiles).unwrap();
+        let sub = |key: &str| {
+            format!(r#"{{"harness":"opencode","vars":{{"OPENCODE_API_KEY":"{key}"}}}}"#)
+        };
+        std::fs::write(profiles.join("sub_b.json"), sub("key-b")).unwrap();
+        std::fs::write(profiles.join("sub_a.json"), sub("key-a")).unwrap();
+        std::fs::write(
+            profiles.join("sub_c.json"),
+            r#"{"vars":{"CLAUDE_CODE_OAUTH_TOKEN":"t"}}"#,
+        )
+        .unwrap();
+        let dir_s = profiles.to_str().unwrap();
+        // probe (no agent, no task): one subscription's key, passed into the sandbox
+        let mut e = env(&[("AGENT_PROFILES_DIR", dir_s)]);
+        apply(&mut e, "opencode", vec![]).unwrap();
+        assert_eq!(e["OPENCODE_API_KEY"], "key-a");
+        assert!(e["AGENT_SANDBOX_PASS_ENV"].contains("OPENCODE_API_KEY"));
+        assert!(!e.contains_key("CLAUDE_CODE_OAUTH_TOKEN"));
+        // other CLIs' probes and tasks are untouched
+        let mut e = env(&[("AGENT_PROFILES_DIR", dir_s)]);
+        apply(&mut e, "claude", vec![]).unwrap();
+        assert!(!e.contains_key("OPENCODE_API_KEY"));
+        let mut e = env(&[("AGENT_PROFILES_DIR", dir_s), ("MULTICA_TASK_ID", "t")]);
+        apply(&mut e, "opencode", vec![]).unwrap();
+        assert!(!e.contains_key("OPENCODE_API_KEY"));
     }
 }
