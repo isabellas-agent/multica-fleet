@@ -90,3 +90,9 @@ Typical loop for a web app in a container:
 - GitHub: `gh` is set up as git credential helper when `GH_TOKEN` is set (`gh pr create` etc.).
 - Gitea: `tea` is logged in and git has a credential helper when `GITEA_URL`/`GITEA_TOKEN` are set
   (`tea pr create`, `tea issues`).
+- `multica repo checkout <https url>` works for private repos with your own credential: while the
+  checkout runs, the daemon's repo cache borrows what `git credential fill` gives in your task for
+  exactly that URL (e.g. the Gitea helper with your `GITEA_TOKEN`). Nothing is stored. Run it as
+  `"$MULTICA_CLI_PATH" repo checkout ...` or `multica repo checkout ...`, not by the binary's
+  absolute path. Without a credential for the host it fails as before; a plain `git clone` in the
+  task still works then.

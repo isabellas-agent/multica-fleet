@@ -30,6 +30,7 @@ pub mod compact;
 pub mod context;
 pub mod env_profile;
 pub mod files;
+pub mod git_grant;
 pub mod handoff;
 pub mod login_files;
 pub mod maintenance;

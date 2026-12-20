@@ -220,6 +220,24 @@ if [ "$task_mode" = 1 ]; then
     mkdir -p "$WS_ROOT/.repos/$ws_id"
     bind rw "$WS_ROOT/.repos/$ws_id"
   fi
+  # git credential grant of `multica repo checkout` (fleet-agent multica-cli, HOME-78): only this
+  # task's own grant directory (the daemon sees all of them) and the per-URL lock files (empty)
+  case "${FLEET_GIT_GRANT:-on}" in
+    off | 0 | false | no) ;;
+    *)
+      grant_base=${XDG_RUNTIME_DIR:-/run/agent}
+      grant_dir=${FLEET_GIT_GRANT_DIR:-$grant_base/git-grants}/$MULTICA_TASK_ID
+      grant_locks=${FLEET_GIT_GRANT_LOCK_DIR:-$grant_base/git-grant-locks}
+      if [[ $MULTICA_TASK_ID =~ ^[A-Za-z0-9_-]{1,128}$ ]] &&
+        install -d -m 0700 "$grant_dir" "$grant_locks" 2>/dev/null; then
+        bind rw "$grant_dir"
+        bind rw "$grant_locks"
+      else
+        warn "git credential grant: no directory for task ${MULTICA_TASK_ID:-?} (repo checkout uses the daemon's own git credentials only)"
+        grant_dir=
+      fi
+      ;;
+  esac
 else
   # probe: the empty temp dir the daemon chose; anything else is not exposed
   case "$CWD" in
@@ -524,6 +542,10 @@ if [ "$rc" -gt 128 ] && ! kill -0 "$child" 2>/dev/null; then
   wait "$child" 2>/dev/null || rc=$?
 fi
 trap - TERM INT
+if [ -n "${grant_dir:-}" ]; then
+  rm -f -- "$grant_dir"/*.sock 2>/dev/null || true
+  rmdir -- "$grant_dir" 2>/dev/null || true
+fi
 if [ "$task_mode" = 1 ] && [ "$handoff_mode" != off ] && [ -n "$ws_id" ]; then
   mkdir -p "$root/handoff"
   if ! timeout "$handoff_push_timeout" /usr/local/bin/fleet-agent handoff --mode=push \

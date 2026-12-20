@@ -264,7 +264,7 @@ RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/runtime-doctor /usr/l
     /usr/local/bin/multica-cold-resume /usr/local/bin/agent-env-profile /usr/local/bin/fleet-history \
     /usr/local/lib/multica-agent-runtime/*.sh \
     /usr/local/lib/multica-agent-runtime/sandbox-bin/* /usr/local/lib/multica-agent-runtime/guard-bin/* \
-    /usr/local/lib/multica-agent-runtime/profile-bin/*; \
+    /usr/local/lib/multica-agent-runtime/profile-bin/* /usr/local/lib/multica-agent-runtime/multica-bin/*; \
   chmod -R a+rX /etc/agent-skel /etc/nix /etc/profile.d /usr/share/doc/multica-agent-runtime; \
   ln -s /usr/local/bin/runtime-doctor /usr/local/bin/doctor; \
   VARIANT="$VARIANT" /usr/local/lib/multica-agent-runtime/versions.sh > /etc/multica-agent-runtime/versions.json; \

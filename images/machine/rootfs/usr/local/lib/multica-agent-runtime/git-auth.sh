@@ -25,6 +25,8 @@ setup_git() {
     fi
   fi
 
+  setup_git_grant
+
   # optional SSH key/config from a mounted secret
   local ssh_src=${AGENT_SSH_DIR:-/etc/agent-ssh}
   if [ -d "$ssh_src" ] && [ -n "$(ls -A "$ssh_src" 2>/dev/null)" ]; then
@@ -35,4 +37,23 @@ setup_git() {
       install -m 0600 "$f" "$HOME/.ssh/$(basename "$f")"
     done
   fi
+}
+
+# The daemon's repo cache (`multica repo checkout`) clones/fetches with this runner config, which has
+# no task credential. fleet-agent git-credential asks the grant of the task whose checkout is running
+# for exactly that repository (the task's own token, nothing stored; see fleet-agent git_grant.rs,
+# HOME-78). useHttpPath puts the repo path into the request so a grant answers only for its repo.
+# Sandboxed tasks have their own HOME and never see this config. FLEET_GIT_GRANT=off removes it.
+setup_git_grant() {
+  local helper='!/usr/local/bin/fleet-agent git-credential'
+  local pattern='^!/usr/local/bin/fleet-agent git-credential$'
+  case "${FLEET_GIT_GRANT:-on}" in
+    off | 0 | false | no)
+      git config --global --unset-all credential.helper "$pattern" 2>/dev/null || true
+      ;;
+    *)
+      git config --global --replace-all credential.helper "$helper" "$pattern"
+      git config --global credential.useHttpPath true
+      ;;
+  esac
 }

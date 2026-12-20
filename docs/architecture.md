@@ -136,6 +136,78 @@ provider contributes its generated `shared_<name>` profile (its Secret-reference
 `FLEET_PI_<NAME>_KEY`); for Pi/OMP model discovery probes (no task), all allowed `shared_*` profiles
 and any `$VAR` key placeholders present in the pod env are passed so the CLI lists the shared models.
 
+### Repo cache credentials (`multica repo checkout`)
+
+`multica repo checkout` does not clone inside the task: it asks the daemon, which clones/fetches
+into its bare repo cache (`/data/workspaces/.repos/<workspace>`) with the runner's environment and
+git config, and then makes the task's worktree from it. Profile tokens such as `GITEA_TOKEN` exist
+only in the task's environment, so on its own the daemon has no credential for a private Gitea repo
+(`could not read Username ... terminal prompts disabled`). Upstream Multica forwards a token only for
+GitHub in Managed Bot mode, and multica-fleet does not patch Multica.
+
+Instead of a machine-wide token, the task lends **its own** credential, for **that one repository**,
+for **as long as that one checkout runs** (`crates/fleet-agent/src/git_grant.rs`):
+
+```mermaid
+sequenceDiagram
+  participant T as Task (sandbox)
+  participant W as fleet-agent multica-cli (in task)
+  participant D as Multica daemon
+  participant H as fleet-agent git-credential (runner git helper)
+  T->>W: "$MULTICA_CLI_PATH" repo checkout https://git.example/r/repo
+  W->>W: flock git-grant-locks/sha256(url).lock, open git-grants/<task>/<pid>.sock
+  W->>D: real multica repo checkout (unchanged)
+  D->>H: git clone --bare / fetch → credential get (protocol, host, path)
+  H->>W: ask every live grant socket
+  W->>W: git credential fill in the task env (only for the exact URL)
+  W-->>H: username/password
+  H-->>D: credential → clone/fetch succeeds
+  W->>W: CLI exits → remove socket, release lock
+```
+
+- **Task side.** `fleet-agent env-profile` points the task's `MULTICA_CLI_PATH` at the shim
+  `multica-bin/multica` (real CLI in `FLEET_MULTICA_CLI_REAL`) and puts that directory first on
+  `PATH`. Every command except `repo checkout <http(s) url>` is a plain exec. A checkout takes the
+  per-URL lock, opens a unix socket in the task's own grant directory, runs the real CLI and removes
+  the socket when it exits. The socket answers only for the exact URL (scheme, host[:port], path
+  without `.git`), with what `git credential fill` returns in the task's environment (helpers only:
+  `GIT_TERMINAL_PROMPT=0`, no askpass, `credential.interactive=false`). The answer is kept in memory
+  for this checkout only.
+- **Daemon side.** `setup_git` adds `!/usr/local/bin/fleet-agent git-credential` as a
+  `credential.helper` to the runner's global git config, with `credential.useHttpPath=true` so the
+  repo path is part of the request. On `get` it asks every live socket below
+  `/run/agent/git-grants/*/`: exactly one match → its answer; none → nothing (git behaves as
+  before); more than one → nothing and `ambiguous grant for <url>` (never guess between tasks).
+  `store`/`erase` are ignored, nothing is written.
+- **Sandbox.** `agent-sandbox` binds only `/run/agent/git-grants/<MULTICA_TASK_ID>` (rw) and the
+  lock directory `/run/agent/git-grant-locks` (empty lock files) into the task; it removes the grant
+  directory when the task ends. Tasks cannot see each other's sockets; the daemon sees all.
+  `/run/agent` is an emptyDir, so nothing reaches the backed-up volumes.
+- **Several tokens for one host.** Different agents with different tokens for the same Gitea never
+  mix: each checkout uses the token of the agent that asked. The per-URL lock keeps at most one grant
+  per URL live, so two concurrent checkouts of the same repo run one after the other (each with its
+  own token); a wait longer than `FLEET_GIT_GRANT_LOCK_TIMEOUT` (default 120 s) fails with "another
+  checkout of <url> is running". Different repos run in parallel. One agent with two profiles that
+  both set `GITEA_TOKEN` already gets one value today (the later profile wins, `env-profile` warns).
+
+Limits, accepted:
+
+- The cache is shared per workspace (`.repos/<workspace>` is bound into every task of it): once a
+  repo is cached, a later checkout without a token is served the cached copy (the refresh fetch
+  fails non-fatally upstream). The grant gates network access and keeps tokens apart; it does not
+  make cached content private per agent.
+- If a wrapper is killed while the daemon still fetches for it, its lock is released; the leftover
+  fetch may be answered by the next checkout of the same repo (same repo, only fills the cache).
+- The daemon's startup re-sync runs without a task and keeps logging `clone failed`/`fetch failed`
+  for private Gitea repos until the first checkout; harmless.
+- A run that calls the Multica binary by its absolute path skips the wrapper; its checkout fails as
+  before. With the sandbox off (never on fleet machines) tasks share the runner's git config and
+  `/run/agent`, so there is no isolation between tasks to begin with.
+- Unix socket paths are limited to 107 bytes; a long `FLEET_GIT_GRANT_DIR` turns the grant off
+  with a warning.
+
+`FLEET_GIT_GRANT=off` (pod env) turns all of it off: no wrapper, no helper, no binds.
+
 ### Session handoff between agents and machines
 
 Multica resumes a session (and reuses the workdir) only for the same agent on the same issue and

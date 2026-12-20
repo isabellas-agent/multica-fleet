@@ -159,5 +159,32 @@ if [ "${SMOKE_DIND:-0}" = 1 ]; then
     && fail "AGENT_SANDBOX_DOCKER=0 still has Docker"
 fi
 
+step "git credential grant (repo checkout lends the task's credential)"
+printf '#!/bin/sh\nsleep 3\n' > "$root/workdir/fake-multica"
+chmod +x "$root/workdir/fake-multica"
+mkdir -p /run/agent/git-grants/task2
+S '[ -d /run/agent/git-grants/task1 ] && [ -d /run/agent/git-grant-locks ] && [ ! -e /run/agent/git-grants/task2 ]' \
+  || fail "grant directories: own one only"
+(cd "$root/workdir" && env "${task_env[@]}" AGENT_SANDBOX_PASS_ENV=TASK_TOKEN TASK_TOKEN=grant-secret \
+  FLEET_MULTICA_CLI_REAL="$root/workdir/fake-multica" GIT_CONFIG_COUNT=1 \
+  GIT_CONFIG_KEY_0=credential.https://git.grant.test.helper \
+  'GIT_CONFIG_VALUE_0=!f() { test "$1" = get && printf "username=git\npassword=%s\n" "$TASK_TOKEN"; }; f' \
+  agent-sandbox fleet-agent multica-cli repo checkout https://git.grant.test/r/x) &
+grant_task=$!
+for _ in $(seq 50); do
+  compgen -G '/run/agent/git-grants/task1/*.sock' >/dev/null && break
+  sleep 0.1
+done
+ask() { # the runner's git (the daemon's repo cache) asks for a credential of repo $1
+  { printf 'protocol=https\nhost=git.grant.test\npath=%s\n\n' "$1" |
+    GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null | sed -n 's/^password=//p'; } || true
+}
+[ "$(ask r/x.git)" = grant-secret ] || fail "the runner's git did not get the task's credential"
+[ -z "$(ask r/other)" ] || fail "the grant answered for another repo"
+wait "$grant_task"
+[ -z "$(ask r/x)" ] || fail "the grant still answers after the checkout"
+[ ! -e /run/agent/git-grants/task1 ] || fail "grant directory left behind"
+rmdir /run/agent/git-grants/task2
+
 echo
 echo "sandbox test passed"

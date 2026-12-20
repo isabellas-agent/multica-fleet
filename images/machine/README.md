@@ -13,6 +13,8 @@ cold-resume, handoff, doctor summary). multica-fleet additions live in
 | Variable | Effect |
 |---|---|
 | `FLEET_DOCKER_DEVICE` | block device for Docker data; formatted (ext4) on first use, grown, mounted at `/data/docker` |
+| `FLEET_GIT_GRANT` | `off`: `multica repo checkout` does not lend the task's git credential to the daemon's repo cache (default on; see `docs/architecture.md`, "Repo cache credentials") |
+| `FLEET_GIT_GRANT_LOCK_TIMEOUT` | seconds a checkout waits for another checkout of the same repo (default 120) |
 | `FLEET_MACHINE_CLIS` | comma list; other CLIs get `MULTICA_<CLI>_PATH=/nonexistent/...`, which the daemon skips |
 
 Build from the repository root (the `fleet` build context provides the Rust workspace):

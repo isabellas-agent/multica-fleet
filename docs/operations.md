@@ -538,6 +538,7 @@ What lives where:
 | Portal login redirects or 500s | client secret in the system namespace, redirect URI `<portal.url>/auth/<id>/callback`, `portal.url` must be the public URL (cookies are `__Host-` over https) |
 | Portal cannot reach Multica / OIDC | NetworkPolicy, `SSL_CERT_FILE`/`caBundle` with a private CA |
 | Controller restarts with a failed liveness probe | its log names the loop (`machine loop has not reconciled for …`); usually a lost watch or an API server problem |
+| `repo cache: clone failed ... could not read Username` (daemon log) | expected at daemon start for private repos; for a task's `multica repo checkout` the agent needs a git credential for that host in its own environment (e.g. `GITEA_URL`/`GITEA_TOKEN` from a profile), see architecture.md "Repo cache credentials". `another checkout of <url> is running`: a second checkout of the same repo waited longer than `FLEET_GIT_GRANT_LOCK_TIMEOUT`; `ambiguous grant` should not happen (two live grants for one URL) |
 | `StorageApplied` false with `backup <Kind> …` | the backup kind is not installed or `backup.rbacRules` misses it |
 
 ## Cluster tests

@@ -20,7 +20,8 @@ use tracing_subscriber::EnvFilter;
 ///
 /// Subcommands run by the machine image's shims: `env-profile <cli> [args...]`,
 /// `cold-resume [claude args...]`, `handoff --mode=... ...`, `profiles-summary <dir>`,
-/// `sync-profiles`.
+/// `sync-profiles`, `multica-cli [args...]` (the task's `MULTICA_CLI_PATH`) and
+/// `git-credential <op>` (the daemon's git credential helper), see [`fleet_agent::git_grant`].
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let first = std::env::args().nth(1);
@@ -42,6 +43,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some("history") => {
             fleet_agent::handoff::main_history(std::env::args().skip(2).collect());
+        }
+        Some("multica-cli") => {
+            fleet_agent::git_grant::main_multica_cli(std::env::args().skip(2).collect());
+        }
+        Some("git-credential") => {
+            fleet_agent::git_grant::main_git_credential(std::env::args().skip(2).collect());
+            return Ok(());
         }
         Some("cli-proxy") => {
             fleet_agent::handoff::main_proxy(std::env::args().skip(2).collect());
