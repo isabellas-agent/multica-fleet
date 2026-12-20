@@ -401,10 +401,12 @@ dialog.modal[open] { animation: pop .14s ease-out; }
 .modal-foot, .live-foot { display: flex; align-items: center; justify-content: flex-end; gap: .6rem; padding: .85rem 1.25rem; border-top: 1px solid var(--border); background: var(--surface-2); border-radius: 0 0 var(--radius) var(--radius); }
 .modal-foot button { min-width: 8rem; }
 .modal-foot .hint, .live-foot .hint { margin-right: auto; }
+.live-foot label.hint { margin-right: 0; }
 .icon-button { background: transparent; border: 0; color: var(--muted); font-size: 1.4rem; line-height: 1; padding: .1rem .45rem; box-shadow: none; }
 .icon-button:hover { background: var(--surface-2); color: var(--text); border: 0; }
 
-.activity { min-height: 14rem; max-height: 65vh; }
+/* HOME-80: the stream scrolls inside its box; long output never spills past the card. */
+.activity { min-height: 14rem; max-height: 65vh; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
 .activity-head { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; margin-bottom: .9rem; }
 .activity-what { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
 .steps { list-style: none; margin: 0; padding: 0; display: grid; gap: .45rem; }
@@ -420,7 +422,7 @@ dialog.modal[open] { animation: pop .14s ease-out; }
 .step-error .step-label, .step-error .step-body { color: var(--bad); }
 
 .live-head { padding: .7rem 1.25rem 0; margin: 0; }
-.live-console { display: grid; min-width: 0; overflow-x: hidden; gap: .3rem; align-content: start; background: #0d1117; color: #d6dde6; font-family: var(--mono); margin: .6rem 1.25rem 1rem; border-radius: var(--radius-sm); padding: .8rem; }
+.live-console { display: grid; min-width: 0; gap: .3rem; align-content: start; background: #0d1117; color: #d6dde6; font-family: var(--mono); margin: .6rem 1.25rem 1rem; border-radius: var(--radius-sm); padding: .8rem; }
 .live-console .step { background: transparent; padding: .1rem 0; font-size: .82rem; grid-template-columns: 5rem minmax(0, 1fr); }
 .live-console .step-text { grid-template-columns: minmax(0, 1fr); }
 .live-console .step-label, .live-console .step-result .step-body { color: #8b98a8; }

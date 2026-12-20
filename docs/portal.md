@@ -291,7 +291,8 @@ newer than the last `seq`. An agent can work on several tasks at once: the Activ
 sub-tab per active or queued run (plus the newest finished one), each with its own header, context
 meter and console. `runs` lists the runs shown; `step`, `head` (on state change) and `context`
 carry the `task` they belong to; `problem` is for errors. The browser inserts everything with `textContent`, keeps the last 1000 lines
-and has a "Follow" toggle; the stream opens while the Activity tab is visible and closes when you
+and has a "Follow" toggle; the console has a fixed maximum height (65 % of the window) and scrolls
+inside its box, so long output never runs past the card; the stream opens while the Activity tab is visible and closes when you
 leave it. Nothing can be written through it.
 
 It shows what the daemon reports to Multica (structured messages), not the CLI's raw stdout; latency
