@@ -178,6 +178,20 @@ async fn session(
         _ => reason,
     };
     let _ = tx.send(close(1000, &msg)).await;
+    // Finish the closing handshake: wait (briefly) for the client's Close and read what it sent
+    // meanwhile. Dropping the socket with unread input (e.g. the first resize of a program that
+    // exited at once) makes the kernel answer with a TCP reset, and the client loses our Close
+    // frame and its reason ("exit 0").
+    if !matches!(msg.as_str(), "client closed" | "client gone") {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while let Some(Ok(m)) = rx.next().await {
+                if matches!(m, Message::Close(_)) {
+                    break;
+                }
+            }
+        })
+        .await;
+    }
     msg
 }
 

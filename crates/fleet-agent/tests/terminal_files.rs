@@ -20,7 +20,11 @@ fn state(home: &std::path::Path) -> AgentState {
     let mut st = AgentState::new("secret".into(), "http://127.0.0.1:9".into(), vec![]);
     st.home = home.into();
     st.shell = vec!["/bin/sh".into()];
-    st.login_commands = terminal::parse_login_commands("hello=/bin/echo logged-in");
+    // a script of our own: /bin/echo does not exist everywhere (NixOS)
+    let login = home.join("login-hello.sh");
+    std::fs::write(&login, "#!/bin/sh\necho logged-in\n").unwrap();
+    std::fs::set_permissions(&login, std::fs::Permissions::from_mode(0o755)).unwrap();
+    st.login_commands = terminal::parse_login_commands(&format!("hello={}", login.display()));
     st.idle_timeout = Duration::from_secs(1);
     st
 }
