@@ -1385,3 +1385,67 @@ async fn machine_logs_explain_a_missing_pod() {
     assert_eq!(st, StatusCode::NOT_FOUND, "{body}");
     assert!(body.contains("no running pod right now"), "{body}");
 }
+
+#[tokio::test]
+async fn users_shorten_task_dir_retention_up_to_the_installation_limit() {
+    let k = kube(vec![]).await;
+    let s = alice();
+    let (st, _, body) = call(app(&k.uri()), get("/account", &s)).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(
+        body.contains("Task data cleanup")
+            && body.contains(r#"name="completed" value="" placeholder="14d""#)
+            && body.contains("at most 12h"),
+        "{body}"
+    );
+    // above the installation value: refused, nothing written
+    let (st, loc, _) = call(
+        app(&k.uri()),
+        post("/account/retention", &s, "completed=30d"),
+    )
+    .await;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert!(loc.unwrap().starts_with("/account?retention_error="));
+    let (st, _, body) = call(
+        app(&k.uri()),
+        get(
+            "/account?retention_error=Completed%20task%20directories%3A%20at%20most%2014d",
+            &s,
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        body.contains("at most 14d") && body.contains("alert-error"),
+        "{body}"
+    );
+    let patches = |all: Vec<(String, serde_json::Value)>| {
+        all.into_iter()
+            .filter(|(p, b)| p.contains("/accounts/") && b["spec"].get("retention").is_some())
+            .map(|(_, b)| b)
+            .collect::<Vec<_>>()
+    };
+    assert!(patches(common::applied(&k).await).is_empty());
+    let (st, loc, _) = call(
+        app(&k.uri()),
+        post(
+            "/account/retention",
+            &s,
+            "completed=3d&artifacts=&idleChat=2h",
+        ),
+    )
+    .await;
+    assert_eq!(
+        (st, loc.as_deref()),
+        (
+            StatusCode::SEE_OTHER,
+            Some("/account?retention=saved#retention")
+        )
+    );
+    assert_eq!(
+        patches(common::applied(&k).await),
+        [
+            serde_json::json!({"spec": {"retention": {"taskDirs": {"completed": "3d", "artifacts": null, "idleChat": "2h"}}}})
+        ]
+    );
+}

@@ -134,10 +134,9 @@ shell:
 loginCommands: [claude, codex, pi, omp, gh]   # FLEET_LOGIN_COMMANDS
 
 retention:
-  taskDirsCompleted: 14d
+  taskDirsCompleted: 14d   # default and maximum; users may only set shorter values (Account page)
   taskDirsArtifacts: 12h
   taskDirsIdleChat: 7d
-  taskDirsMax: 30d
   auditLog: 90d
   # how long the volumes of a deleted machine are kept (reclaimPolicy Retain) before the controller
   # deletes their PVCs; "0" keeps them forever. Kept volumes never count against a quota (R4).

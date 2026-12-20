@@ -22,6 +22,7 @@ pub mod shared_skillsets;
 pub mod skills;
 pub mod sso;
 pub mod subscriptions;
+pub mod task_retention;
 pub mod terminal;
 pub mod usage;
 pub mod user_mcp;
@@ -134,6 +135,7 @@ pub fn router(portal: Portal) -> Router {
         .route("/logout", post(logout))
         .route("/account", get(account_page))
         .route("/account/key", post(account_key))
+        .route("/account/retention", post(task_retention::save))
         .route("/auth/{provider}/login", get(auth_login))
         .route("/auth/{provider}/callback", get(auth_callback))
         .route("/static/htmx.min.js", get(htmx))
@@ -327,6 +329,10 @@ struct AccountPage {
     machine_usage: Option<crate::machines::NavUsage>,
     account_name: String,
     multica_user: String,
+    /// Task-directory retention (own values, installation maxima).
+    retention: Vec<task_retention::TaskDirField>,
+    retention_saved: bool,
+    retention_error: Option<String>,
     error: Option<String>,
     saved: bool,
     /// "Connect with SSO" is offered (provider `multicaLogin`).
@@ -346,9 +352,19 @@ struct OnboardingPage {
     sso: bool,
 }
 
+#[derive(Deserialize, Default)]
+struct AccountQuery {
+    /// `saved` after the task-directory retention was saved.
+    #[serde(default)]
+    retention: Option<String>,
+    #[serde(default)]
+    retention_error: Option<String>,
+}
+
 async fn account_page(
     State(st): State<AppState>,
     User(user): User,
+    Query(q): Query<AccountQuery>,
     jar: PrivateCookieJar,
 ) -> Result<Response, AppError> {
     let account = st.0.account_of(&user).await?;
@@ -378,31 +394,44 @@ async fn account_page(
         error,
         false,
         machine_usage,
+        &q,
     )?;
     Ok((jar, html).into_response())
 }
 
-/// `(account name, Multica user id)` of a linked account.
-fn linked(a: Option<&api::Account>) -> Option<(String, String)> {
-    a.map(|a| (a.name_any(), a.spec.multica.user_id.clone()))
+/// `(account name, Multica user id, task-directory retention)` of a linked account.
+type Linked = (String, String, Option<api::account::TaskDirRetention>);
+
+fn linked(a: Option<&api::Account>) -> Option<Linked> {
+    a.map(|a| {
+        (
+            a.name_any(),
+            a.spec.multica.user_id.clone(),
+            a.spec.retention.as_ref().and_then(|r| r.task_dirs.clone()),
+        )
+    })
 }
 
 fn account_view(
     st: &AppState,
     user: Session,
-    linked: Option<(String, String)>,
+    linked: Option<Linked>,
     error: Option<String>,
     saved: bool,
     machine_usage: Option<crate::machines::NavUsage>,
+    q: &AccountQuery,
 ) -> Result<Html<String>, AppError> {
     let sso = sso::enabled(st, &user);
     match linked {
-        Some((account_name, multica_user)) => page(AccountPage {
+        Some((account_name, multica_user, retention)) => page(AccountPage {
             csrf: Some(user.csrf.clone()),
             user,
             machine_usage,
             account_name,
             multica_user,
+            retention: task_retention::fields(retention.as_ref(), &st.0.config),
+            retention_saved: q.retention.as_deref() == Some("saved"),
+            retention_error: q.retention_error.clone(),
             error,
             saved,
             sso,
@@ -503,6 +532,7 @@ pub(crate) async fn key_failed(
             Some(msg.to_string()),
             false,
             machine_usage,
+            &AccountQuery::default(),
         )?,
     )
         .into_response())
@@ -614,9 +644,18 @@ pub(crate) async fn store_link(
         ))
         .await;
     // the account was just written: show it even if a list does not return it yet
-    let me_link = Some((name.to_string(), me.id.clone()));
+    let me_link = Some((name.to_string(), me.id.clone(), None));
     let machine_usage = crate::machines::nav_usage(st, &user).await?;
-    Ok(account_view(st, user, me_link, None, true, machine_usage)?.into_response())
+    Ok(account_view(
+        st,
+        user,
+        me_link,
+        None,
+        true,
+        machine_usage,
+        &AccountQuery::default(),
+    )?
+    .into_response())
 }
 
 /// User-facing message for a Multica call that got no usable answer.

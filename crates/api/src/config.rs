@@ -92,7 +92,6 @@ pub struct Config {
     pub retention_task_dirs_completed: Duration,
     pub retention_task_dirs_artifacts: Duration,
     pub retention_task_dirs_idle_chat: Duration,
-    pub retention_task_dirs_max: Duration,
     pub retention_audit_log: Duration,
     /// How long volumes kept with `FLEET_STORAGE_RECLAIM_POLICY=Retain` survive a deleted machine
     /// before the controller deletes their PVCs; `0` = keep them forever (and never sweep).
@@ -315,7 +314,6 @@ impl Config {
                 .duration("FLEET_RETENTION_TASK_DIRS_ARTIFACTS", "12h")?,
             retention_task_dirs_idle_chat: r
                 .duration("FLEET_RETENTION_TASK_DIRS_IDLE_CHAT", "7d")?,
-            retention_task_dirs_max: r.duration("FLEET_RETENTION_TASK_DIRS_MAX", "30d")?,
             retention_audit_log: r.duration("FLEET_RETENTION_AUDIT_LOG", "90d")?,
             retention_volumes: r.duration("FLEET_RETENTION_VOLUMES", "14d")?,
             handoff_mode: {
@@ -341,12 +339,14 @@ impl Config {
         })
     }
 
-    /// A user's retention value (`14d`, ...), falling back to `default` and clamped to
-    /// `FLEET_RETENTION_TASK_DIRS_MAX`. Invalid user values fall back to the default.
-    pub fn clamp_retention(&self, user: Option<&str>, default: Duration) -> Duration {
+    /// A user's task-directory retention (`14d`, ...): the installation value (`max`, e.g.
+    /// `FLEET_RETENTION_TASK_DIRS_COMPLETED`) is both the default and the upper limit, so a user
+    /// value only shortens it and lowering the installation value later wins over a longer user
+    /// value. Missing, invalid or zero user values give `max`.
+    pub fn clamp_retention(&self, user: Option<&str>, max: Duration) -> Duration {
         user.and_then(parse_duration)
-            .unwrap_or(default)
-            .min(self.retention_task_dirs_max)
+            .filter(|d| !d.is_zero())
+            .map_or(max, |d| d.min(max))
     }
 }
 
@@ -932,7 +932,8 @@ mod tests {
             c.clamp_retention(Some("3d"), d),
             Duration::from_secs(3 * 86_400)
         );
-        assert_eq!(c.clamp_retention(Some("90d"), d), c.retention_task_dirs_max);
+        assert_eq!(c.clamp_retention(Some("90d"), d), d); // the installation value is the limit
         assert_eq!(c.clamp_retention(Some("bad"), d), d);
+        assert_eq!(c.clamp_retention(Some("0"), d), d);
     }
 }

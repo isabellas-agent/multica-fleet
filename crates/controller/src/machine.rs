@@ -1130,7 +1130,7 @@ egress:
         assert_eq!(env_of(&o, "AGENT_SANDBOX"), Some("required")); // neither field nor env turns it off
         assert_eq!(env_of(&o, "FLEET_MACHINE_CLIS"), Some("claude,pi"));
         assert_eq!(env_of(&o, "MULTICA_DAEMON_MAX_CONCURRENT_TASKS"), Some("2"));
-        assert_eq!(env_of(&o, "MULTICA_GC_COMPLETED_TASK_TTL"), Some("720h")); // clamped to 30d
+        assert_eq!(env_of(&o, "MULTICA_GC_COMPLETED_TASK_TTL"), Some("336h")); // limited to the installation's 14d
         assert_eq!(env_of(&o, "MULTICA_GC_ARTIFACT_TTL"), Some("1h"));
         assert_eq!(
             env_of(&o, "FLEET_LOGIN_COMMANDS"),
