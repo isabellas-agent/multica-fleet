@@ -3,10 +3,11 @@
 //! a token / API key or, for CLIs that log in with a file, the CLI's `auth.json` file (HOME-25).
 //! Each agent uses at most one subscription of its CLI, picked on the Agents page.
 //!
-//! Storage: the agent profiles Secret (`crate::secrets`), entry `sub_<name>.json` =
-//! `{"harness", "vars", "machine", "mcpServers": []}`. Login-file subscriptions are
-//! tied to the machine their login came from (`machine`); the machine keeps the one shared login
-//! file per subscription under `/data/fleet-subscriptions/<name>/auth.json` and links it into the
+//! Storage: the agent profiles Secret (`crate::secrets`), entry `sub_<cli>_<name>.json` =
+//! `{"harness", "vars", "machine", "mcpServers": []}`. The same name may exist once per CLI.
+//! Login-file subscriptions are tied to the machine their login came from (`machine`); the machine
+//! keeps the one shared login file per subscription under
+//! `/data/fleet-subscriptions/<cli>_<name>/auth.json` and links it into the
 //! agent homes, so OAuth refresh-token rotation affects all agents of that subscription together.
 
 use std::collections::BTreeMap;
@@ -271,9 +272,32 @@ pub fn display_name(harness: &str, name: &str) -> String {
     format!("{cli}/{name}")
 }
 
-/// Key of a subscription in the agent profiles Secret.
-pub fn entry_name(name: &str) -> String {
-    format!("{SUBSCRIPTION_PREFIX}{name}")
+/// Key suffix of a subscription under `sub_`: `{cli}_{name}`, so the same name can exist once
+/// per CLI (`claude_max` and `codex_max`).
+pub fn subscription_id(harness: &str, name: &str) -> String {
+    format!("{harness}_{name}")
+}
+
+/// The user-facing name part of a subscription id (`claude_max` -> `max`).
+pub fn short_name(id: &str) -> String {
+    HARNESSES
+        .iter()
+        .find_map(|h| id.strip_prefix(&format!("{}_", h.id)))
+        .unwrap_or(id)
+        .to_string()
+}
+
+/// Key of a subscription in the agent profiles Secret (`sub_<id>`).
+pub fn entry_name(id: &str) -> String {
+    format!("{SUBSCRIPTION_PREFIX}{id}")
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 63
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
 /// A `claude setup-token` token (`sk-ant-…`); whitespace from copying out of a terminal (line
@@ -328,6 +352,8 @@ impl LoginStatusView {
 /// A stored subscription.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Subscription {
+    /// Entry/assignment id: `{cli}_{name}`.
+    pub id: String,
     pub name: String,
     pub harness: String,
     pub vars: BTreeMap<String, String>,
@@ -414,19 +440,22 @@ impl Subscription {
     }
 }
 
-/// The subscriptions among the stored entries (sorted by name).
+/// The subscriptions among the stored entries (sorted by name, then CLI).
 pub fn subscriptions_of(stored: &BTreeMap<String, Value>) -> Vec<Subscription> {
-    stored
+    let mut out: Vec<Subscription> = stored
         .iter()
         .filter_map(|(k, v)| {
+            let id = k.strip_prefix(SUBSCRIPTION_PREFIX)?.to_string();
             let harness_id = v["harness"].as_str().unwrap_or_default().to_string();
+            let name = id.strip_prefix(&format!("{harness_id}_"))?.to_string();
             let vars = vars_of(v);
             let cred_id = harness(&harness_id)
                 .and_then(|h| h.creds.iter().find(|c| vars.contains_key(c.var)))
                 .map(|c| c.id.to_string())
                 .unwrap_or_default();
             Some(Subscription {
-                name: k.strip_prefix(SUBSCRIPTION_PREFIX)?.to_string(),
+                id,
+                name,
                 harness: harness_id,
                 vars,
                 machine: v["machine"]
@@ -437,7 +466,9 @@ pub fn subscriptions_of(stored: &BTreeMap<String, Value>) -> Vec<Subscription> {
                 status: None,
             })
         })
-        .collect()
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.harness.cmp(&b.harness)));
+    out
 }
 
 /// Checks a submitted subscription. `credential`: the value typed for the selected option (empty:
@@ -461,7 +492,7 @@ pub fn check(
     }
     if !editing && exists {
         return Err(format!(
-            "A subscription named {name} exists already; edit it instead."
+            "A subscription named {name} for this CLI exists already; edit it instead."
         ));
     }
     if editing && !exists {
@@ -513,6 +544,7 @@ pub fn check(
         None
     };
     Ok(Subscription {
+        id: subscription_id(harness_id, name),
         name: name.to_string(),
         harness: harness_id.to_string(),
         vars,
@@ -746,7 +778,7 @@ async fn render(
     let logins = crate::terminal::login_names(&st.0.config);
     let mut subscriptions = subscriptions_of(&stored?);
     for s in &mut subscriptions {
-        s.status = statuses.get(&s.name).cloned();
+        s.status = statuses.get(&s.id).cloned();
     }
     let shared_providers = crate::shared_providers::system_views(
         &crate::shared_providers::all(st).await?,
@@ -788,6 +820,8 @@ async fn list(State(st): State<AppState>, User(user): User) -> Result<Response, 
 struct SubscriptionForm {
     csrf: String,
     name: String,
+    #[serde(default)]
+    id: String,
     #[serde(default)]
     editing: String,
     #[serde(default)]
@@ -834,19 +868,30 @@ async fn save(
     };
     let acc = a.name_any();
     let editing = !f.editing.is_empty();
+    let name = f.name.trim();
     let _guard = lock_profiles_write().await;
     let mut stored = load_profiles(&st, &acc).await?;
-    let key = entry_name(f.name.trim());
     // the type of a stored subscription never changes (agents of that CLI use it)
     let harness_id = if editing {
+        let existing_id = if f.id.trim().is_empty() {
+            subscription_id(&f.harness, name)
+        } else {
+            f.id.trim().to_string()
+        };
         stored
-            .get(&key)
+            .get(&entry_name(&existing_id))
             .and_then(|v| v["harness"].as_str())
             .unwrap_or(&f.harness)
             .to_string()
     } else {
         f.harness.clone()
     };
+    let id = if editing && !f.id.trim().is_empty() {
+        f.id.trim().to_string()
+    } else {
+        subscription_id(&harness_id, name)
+    };
+    let key = entry_name(&id);
     // Credential option: the radio (method_<cli>) or, when absent, the stored/first one.
     let raw_field = |p: &str| {
         f.fields
@@ -889,7 +934,7 @@ async fn save(
     };
     let mut checked = Ok(());
     if is_login && credential.is_empty() && !from.is_empty() {
-        match login_file_from(&st, &a, &from, &harness_id, f.name.trim()).await {
+        match login_file_from(&st, &a, &from, &harness_id, &id).await {
             Ok(c) => credential = c,
             Err(e) => checked = Err(e),
         }
@@ -904,8 +949,15 @@ async fn save(
         None
     };
     let checked = checked.and_then(|()| {
+        let exists = if editing {
+            stored.contains_key(&key)
+        } else {
+            subscriptions_of(&stored)
+                .iter()
+                .any(|s| s.harness == harness_id && s.name == name)
+        };
         check(
-            &f.name,
+            name,
             &harness_id,
             &chosen_id,
             &credential,
@@ -913,14 +965,15 @@ async fn save(
             existing_vars.as_ref(),
             existing_machine.as_deref(),
             editing,
-            stored.contains_key(&key),
+            exists,
         )
     });
-    let sub = match checked {
+    let mut sub = match checked {
         Ok(s) => s,
         Err(e) => {
             let form = Subscription {
-                name: f.name.trim().into(),
+                id: id.clone(),
+                name: name.into(),
                 harness: harness_id,
                 vars: BTreeMap::new(),
                 machine: (!machine.is_empty()).then_some(machine.clone()),
@@ -930,12 +983,14 @@ async fn save(
             return render(&st, user, &a, form, editing, Some(e)).await;
         }
     };
+    sub.id = id.clone();
     if let Some(bound) = &sub.machine {
         let machines = all_machines(&st, &a).await?;
         if !machines.iter().any(|(n, _)| n == bound) {
             let e = format!("Machine {bound} does not exist in your account.");
             let form = Subscription {
-                name: f.name.trim().into(),
+                id: id.clone(),
+                name: name.into(),
                 harness: sub.harness.clone(),
                 vars: BTreeMap::new(),
                 machine: Some(bound.clone()),
@@ -951,7 +1006,7 @@ async fn save(
         .record(crate::audit::Audit::event(
             &user,
             "subscription.save",
-            &format!("{acc}/{}", sub.name),
+            &format!("{acc}/{}", sub.id),
             format!(
                 "{} vars {}{}",
                 sub.harness,
@@ -974,7 +1029,7 @@ struct CsrfOnly {
 async fn delete(
     State(st): State<AppState>,
     User(user): User,
-    Path(name): Path<String>,
+    Path(id): Path<String>,
     Form(f): Form<CsrfOnly>,
 ) -> Result<Response, AppError> {
     csrf_check(&user, &f.csrf)?;
@@ -985,13 +1040,13 @@ async fn delete(
     let acc = a.name_any();
     let _guard = lock_profiles_write().await;
     let mut stored = load_profiles(&st, &acc).await?;
-    if valid_name(&name) && stored.remove(&entry_name(&name)).is_some() {
+    if valid_id(&id) && stored.remove(&entry_name(&id)).is_some() {
         save_profiles(&st, &acc, &stored).await?;
         st.0.audit
             .record(crate::audit::Audit::event(
                 &user,
                 "subscription.delete",
-                &format!("{acc}/{name}"),
+                &format!("{acc}/{id}"),
                 "",
             ))
             .await;
@@ -1067,11 +1122,50 @@ mod tests {
         )
         .unwrap();
         let v = ok.value();
+        assert_eq!(ok.id, "claude_max");
         assert_eq!(v["harness"], "claude");
         assert_eq!(v["vars"][CLAUDE_TOKEN_VAR], "sk-ant-oat01-abcdef0123456789");
         assert_eq!(ok.credential_summary(), CLAUDE_TOKEN_VAR);
-        let stored = BTreeMap::from([(entry_name("max"), v), ("gh".to_string(), json!({}))]);
+        let old = BTreeMap::from([(entry_name("max"), v), ("gh".to_string(), json!({}))]);
+        assert!(
+            subscriptions_of(&old).is_empty(),
+            "old sub_<name> keys are ignored"
+        );
+        let stored = BTreeMap::from([
+            (entry_name(&ok.id), ok.value()),
+            ("gh".to_string(), json!({})),
+        ]);
         assert_eq!(subscriptions_of(&stored), std::slice::from_ref(&ok));
+        // same name for another CLI is a separate subscription; the ids stay distinct
+        let codex = check(
+            "max",
+            "codex",
+            "api-key",
+            "sk-openai-12345",
+            None,
+            None,
+            None,
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(codex.id, "codex_max");
+        let both = BTreeMap::from([
+            (entry_name(&ok.id), ok.value()),
+            (entry_name(&codex.id), codex.value()),
+        ]);
+        let subs = subscriptions_of(&both);
+        assert_eq!(
+            subs.iter()
+                .map(|s| (s.id.as_str(), s.name.as_str(), s.harness.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("claude_max", "max", "claude"),
+                ("codex_max", "max", "codex")
+            ]
+        );
+        assert_eq!(short_name("claude_max"), "max");
+        assert_eq!(display_name("claude", "max"), "claude-code/max");
 
         let err =
             |n: &str, h: &str, cred_id: &str, cred: &str, machine: Option<&str>, exists: bool| {

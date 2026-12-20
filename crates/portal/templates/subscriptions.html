@@ -50,7 +50,7 @@
   <div class="modal-body stack">
     {% if !err.is_empty() %}<div class="alert alert-error" role="alert"><p>{{ err }}</p></div>{% endif %}
     <input type="hidden" name="csrf" value="{{ csrf }}">
-    {% if editing %}<input type="hidden" name="editing" value="1"><input type="hidden" name="name" value="{{ s.name }}"><input type="hidden" name="harness" value="{{ s.harness }}">{% endif %}
+    {% if editing %}<input type="hidden" name="editing" value="1"><input type="hidden" name="id" value="{{ s.id }}"><input type="hidden" name="name" value="{{ s.name }}"><input type="hidden" name="harness" value="{{ s.harness }}">{% endif %}
     <div class="form-grid">
       {% if !editing %}
       <label>Name <small>lowercase, digits, -</small><input name="name" value="{{ s.name }}" required maxlength="30" pattern="[a-z]([a-z0-9-]*[a-z0-9])?"></label>
@@ -104,10 +104,10 @@
         {% endif %}
       </div>
       <div class="actions end">
-        <button type="button" class="secondary" data-open-dialog="sub-edit-{{ s.name }}">Edit</button>
-        <form method="post" action="/subscriptions/{{ s.name }}/delete" data-confirm="Delete subscription {{ s.display() }}? Agents using it fall back to the machine's own login."><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary danger" type="submit">Delete</button></form>
+        <button type="button" class="secondary" data-open-dialog="sub-edit-{{ s.id }}">Edit</button>
+        <form method="post" action="/subscriptions/{{ s.id }}/delete" data-confirm="Delete subscription {{ s.display() }}? Agents using it fall back to the machine's own login."><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary danger" type="submit">Delete</button></form>
       </div>
-      <dialog id="sub-edit-{{ s.name }}" class="modal">{% call sub_form(s, true, harnesses, machines, all_machines, user.csrf, "") %}{% endcall %}</dialog>
+      <dialog id="sub-edit-{{ s.id }}" class="modal">{% call sub_form(s, true, harnesses, machines, all_machines, user.csrf, "") %}{% endcall %}</dialog>
     </li>
   {% endfor %}
   </ul>

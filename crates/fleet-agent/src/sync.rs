@@ -5,7 +5,7 @@
 //! repeats it every `FLEET_AGENT_PROFILE_SYNC_SECONDS` (default 5, 0 = off) because the profiles
 //! Secret can change while the machine runs:
 //!
-//! - subscriptions (`sub_<name>.json`): create `<subscriptions>/<name>/auth.json` from the
+//! - subscriptions (`sub_<id>.json`, id `{cli}_{name}`): create `<subscriptions>/<id>/auth.json` from the
 //!   portal's copy only if it is missing. After that the machine's file is the current one and is
 //!   never overwritten (CLIs refresh their own token there; all agents of the subscription share
 //!   the link).
@@ -400,23 +400,27 @@ mod tests {
         let p = paths(dir.path());
         std::fs::create_dir_all(&p.profiles).unwrap();
         std::fs::write(
-            p.profiles.join("sub_team.json"),
+            p.profiles.join("sub_claude_team.json"),
             r#"{"vars": {"PI_AUTH_JSON": "{\"a\":1}"}}"#,
         )
         .unwrap();
-        std::fs::write(p.profiles.join("sub_none.json"), r#"{"vars": {"X": "1"}}"#).unwrap();
+        std::fs::write(
+            p.profiles.join("sub_codex_none.json"),
+            r#"{"vars": {"X": "1"}}"#,
+        )
+        .unwrap();
         std::fs::write(
             p.profiles.join("sub_...json"),
             r#"{"vars": {"PI_AUTH_JSON": "{\"evil\":1}"}}"#,
         )
         .unwrap();
         sync_once(&p);
-        let file = p.subscriptions.join("team/auth.json");
+        let file = p.subscriptions.join("claude_team/auth.json");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"a\":1}\n");
         assert!(!p.subscriptions.parent().unwrap().join("auth.json").exists());
         let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
-        assert!(!p.subscriptions.join("none").exists());
+        assert!(!p.subscriptions.join("codex_none").exists());
         // the CLI refreshed its token: never overwritten
         std::fs::write(&file, "refreshed").unwrap();
         sync_once(&p);

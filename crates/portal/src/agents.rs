@@ -5,7 +5,7 @@
 //! - An agent uses at most one subscription of its CLI (`crate::subscriptions`) and none, one or
 //!   several agent profiles. The portal keeps that in the agents map of the profiles Secret
 //!   (`api::AGENTS_MAP_KEY`, keyed by the Multica agent id); the machine looks up the task's
-//!   `MULTICA_AGENT_ID` (set by the daemon) there and applies `sub_<subscription>, a, b` in order.
+//!   `MULTICA_AGENT_ID` (set by the daemon) there and applies `sub_<subscription_id>, a, b` in order.
 //!   Nothing is written into the agent's custom env. Two of them must not set one variable to
 //!   different values: the browser shows such a collision at once (keyed fingerprints of the
 //!   values) and the server refuses to save it.
@@ -262,7 +262,7 @@ pub fn effective_skillsets(stored: &BTreeMap<String, Value>, profiles: &[String]
 /// profile name.
 pub fn entry_label(name: &str) -> String {
     if let Some(s) = name.strip_prefix(crate::secrets::SUBSCRIPTION_PREFIX) {
-        format!("subscription {s}")
+        format!("subscription {}", crate::subscriptions::short_name(s))
     } else if let Some(s) = name.strip_prefix("shared_") {
         format!("shared provider {s}")
     } else {
@@ -445,10 +445,20 @@ impl AgentRow {
     pub fn missing(&self, profile: &str) -> bool {
         self.missing_profiles.iter().any(|p| p == profile)
     }
+
+    /// `claude-code/max` for the subscription assignment id `claude_max`.
+    pub fn subscription_display(&self) -> String {
+        crate::subscriptions::display_name(
+            &self.provider,
+            &crate::subscriptions::short_name(&self.subscription),
+        )
+    }
 }
 
 /// A subscription as the agent forms offer it.
 pub struct SubscriptionOption {
+    /// Assignment id/option value: `{cli}_{name}`.
+    pub id: String,
     pub name: String,
     pub harness: String,
     /// Machine a login-file subscription is tied to (empty: not tied).
@@ -482,13 +492,11 @@ pub fn subscription_options(
     crate::subscriptions::subscriptions_of(stored)
         .into_iter()
         .map(|s| {
-            let status_note = statuses
-                .get(&s.name)
-                .map(|st| st.line())
-                .unwrap_or_default();
+            let status_note = statuses.get(&s.id).map(|st| st.line()).unwrap_or_default();
             SubscriptionOption {
-                label: entry_label(&crate::subscriptions::entry_name(&s.name)),
+                label: entry_label(&crate::subscriptions::entry_name(&s.id)),
                 fingerprints: fingerprints(&s.vars, key),
+                id: s.id,
                 name: s.name,
                 harness: s.harness,
                 machine: s.machine.unwrap_or_default(),
@@ -814,7 +822,10 @@ pub fn effective_env(
         let entry = crate::subscriptions::entry_name(subscription);
         if let Some(p) = stored.get(&entry) {
             apply(
-                format!("subscription {subscription}"),
+                format!(
+                    "subscription {}",
+                    crate::subscriptions::short_name(subscription)
+                ),
                 crate::secrets::vars_of(p),
                 true,
             );
@@ -1470,12 +1481,13 @@ pub fn checked_chain(
     if !subscription.is_empty() {
         let found = crate::subscriptions::subscriptions_of(stored)
             .into_iter()
-            .find(|s| s.name == subscription);
+            .find(|s| s.id == subscription);
         match found {
             None => return Err(format!("Subscription {subscription} does not exist.")),
             Some(s) if s.harness != input.provider => {
                 return Err(format!(
-                    "Subscription {subscription} is for {}, not for this agent's CLI ({}).",
+                    "Subscription {} is for {}, not for this agent's CLI ({}).",
+                    s.display(),
                     s.harness_label(),
                     crate::subscriptions::harness_label(input.provider)
                 ));
@@ -1486,7 +1498,8 @@ pub fn checked_chain(
                     .is_some_and(|m| !m.is_empty() && m != input.machine) =>
             {
                 return Err(format!(
-                    "Subscription {subscription} belongs to machine {}, not to {}.",
+                    "Subscription {} belongs to machine {}, not to {}.",
+                    s.display(),
                     s.machine.unwrap_or_default(),
                     input.machine
                 ));
@@ -2410,7 +2423,7 @@ mod tests {
     fn effective_agent_configuration() {
         let stored = BTreeMap::from([
             (
-                "sub_max".to_string(),
+                "sub_claude_max".to_string(),
                 json!({"harness": "claude", "vars": {
                     "CLAUDE_CODE_OAUTH_TOKEN": "sk-secret", "SHARED": "same"
                 }}),
@@ -2424,7 +2437,7 @@ mod tests {
         ]);
         let env = effective_env(
             &stored,
-            "max",
+            "claude_max",
             "",
             &["p1".to_string()],
             Some("FLEET_PI_GATEWAY_KEY"),
@@ -2520,11 +2533,11 @@ mod tests {
     fn subscription_chain() {
         let stored = BTreeMap::from([
             (
-                "sub_max".to_string(),
+                "sub_claude_max".to_string(),
                 json!({"harness": "claude", "vars": {"CLAUDE_CODE_OAUTH_TOKEN": "t1"}}),
             ),
             (
-                "sub_team".to_string(),
+                "sub_codex_team".to_string(),
                 json!({"harness": "codex", "vars": {"OPENAI_API_KEY": "k"}}),
             ),
             (
@@ -2536,17 +2549,17 @@ mod tests {
         assert_eq!(
             checked_chain(
                 &stored,
-                plain("max", "", &["docs".into()], "claude", "web", "")
+                plain("claude_max", "", &["docs".into()], "claude", "web", "")
             )
             .unwrap(),
-            ["sub_max", "docs"]
+            ["sub_claude_max", "docs"]
         );
         assert_eq!(
             checked_chain(&stored, plain("", "", &["gh".into()], "codex", "web", "")).unwrap(),
             ["gh"]
         );
         assert!(
-            checked_chain(&stored, plain("team", "", &[], "claude", "web", ""))
+            checked_chain(&stored, plain("codex_team", "", &[], "claude", "web", ""))
                 .unwrap_err()
                 .contains("is for Codex")
         );
@@ -2558,21 +2571,21 @@ mod tests {
         // a login-file subscription tied to one machine is refused on another
         let mut machine_bound = stored.clone();
         machine_bound.insert(
-            "sub_pi".to_string(),
+            "sub_pi_home".to_string(),
             json!({"harness": "pi", "vars": {"PI_AUTH_JSON": "{}"}, "machine": "web"}),
         );
         assert_eq!(
-            checked_chain(&machine_bound, plain("pi", "", &[], "pi", "web", "")).unwrap(),
-            ["sub_pi"]
+            checked_chain(&machine_bound, plain("pi_home", "", &[], "pi", "web", "")).unwrap(),
+            ["sub_pi_home"]
         );
         assert!(
-            checked_chain(&machine_bound, plain("pi", "", &[], "pi", "other", ""))
+            checked_chain(&machine_bound, plain("pi_home", "", &[], "pi", "other", ""))
                 .unwrap_err()
                 .contains("belongs to machine web")
         );
         let clash = checked_chain(
             &stored,
-            plain("max", "", &["gh".into()], "claude", "web", ""),
+            plain("claude_max", "", &["gh".into()], "claude", "web", ""),
         )
         .unwrap_err();
         assert!(
@@ -2581,10 +2594,14 @@ mod tests {
         );
         // the agents map: one entry per agent, removed when it uses nothing
         let mut st = stored.clone();
-        set_assignment(&mut st, "ag-1", "max", "", &["docs".into()]);
+        set_assignment(&mut st, "ag-1", "claude_max", "", &["docs".into()]);
         assert_eq!(
             assignment_of(&st, "ag-1"),
-            ("max".to_string(), String::new(), vec!["docs".to_string()])
+            (
+                "claude_max".to_string(),
+                String::new(),
+                vec!["docs".to_string()]
+            )
         );
         assert_eq!(
             assignment_of(&st, "ag-2"),

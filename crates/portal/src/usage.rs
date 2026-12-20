@@ -6,7 +6,7 @@
 //! subscription are shown once, asked by the portal itself with the subscription's credential
 //! (`crate::limits`), so they show without a running machine. Only when the portal cannot answer
 //! for a subscription, the first machine that reports it (`fleet-agent` labels profile tokens
-//! `agent profile sub_<name>`) is used. The machine sections below show only what is not a
+//! `agent profile sub_<id>`) is used. The machine sections below show only what is not a
 //! subscription: the CLI logins found on the machine (`fleet-agent` `GET /v1/usage`, which asks
 //! the providers with the same `plan-limits` crate). A machine without own logins is left out.
 //!
@@ -237,7 +237,7 @@ fn group_view(g: &LimitGroup, via: &str, now: f64) -> GroupView {
 }
 
 /// Subscription names a collector group came from: `usage_cli.py` labels values found in agent
-/// profiles `agent profile <entry>, <entry>`, subscriptions are the `sub_<name>` entries.
+/// profiles `agent profile <entry>, <entry>`, subscriptions are the `sub_<id>` entries.
 pub fn subscription_sources(sources: &[String]) -> Vec<String> {
     sources
         .iter()
@@ -259,7 +259,7 @@ pub struct SubscriptionUsage {
 }
 
 /// One entry per subscription: its limit windows as the portal asked them (`own`, per
-/// subscription name), else from the first machine that reports them (a fresh answer preferred
+/// subscription id), else from the first machine that reports them (a fresh answer preferred
 /// over a stale or failed one).
 pub fn subscription_usage(
     subs: &[crate::subscriptions::Subscription],
@@ -274,7 +274,7 @@ pub fn subscription_usage(
     subs.iter()
         .map(|sub| {
             let mut groups = vec![];
-            let mine = own.get(&sub.name).map(Vec::as_slice).unwrap_or_default();
+            let mine = own.get(&sub.id).map(Vec::as_slice).unwrap_or_default();
             for (key, label) in collectors {
                 let found: Vec<LimitGroup> = mine
                     .iter()
@@ -284,7 +284,7 @@ pub fn subscription_usage(
                         payloads
                             .iter()
                             .flat_map(|p| parse_list::<LimitGroup>(p.get(key)).0)
-                            .filter(|g| subscription_sources(&g.sources).contains(&sub.name)),
+                            .filter(|g| subscription_sources(&g.sources).contains(&sub.id)),
                     )
                     .collect();
                 let best = found
@@ -422,7 +422,7 @@ async fn data(
         async move {
             let groups =
                 crate::limits::of_subscription(&portal.http, &portal.config, sub, refresh).await;
-            (sub.name.clone(), groups)
+            (sub.id.clone(), groups)
         }
     });
     let ((machines, payloads), own): ((Vec<MachineUsage>, Vec<Option<Value>>), Vec<_>) = tokio::join!(
@@ -524,12 +524,13 @@ mod tests {
         };
         // two machines see the same subscription token; the first one has a failed check
         let a = json!({"claude_limits": [
-            group(json!(["agent profile sub_max"]), 10.0, json!("unreachable")),
+            group(json!(["agent profile sub_claude_max"]), 10.0, json!("unreachable")),
             group(json!(["claude"]), 50.0, Value::Null),
         ]});
-        let b = json!({"claude_limits": [group(json!(["agent profile gh, sub_max"]), 20.0, Value::Null)],
+        let b = json!({"claude_limits": [group(json!(["agent profile gh, sub_claude_max"]), 20.0, Value::Null)],
                        "opencode_go": {"error": "boom"}});
         let sub = |name: &str, harness: &str| crate::subscriptions::Subscription {
+            id: format!("{harness}_{name}"),
             name: name.into(),
             harness: harness.into(),
             ..Default::default()
@@ -560,7 +561,7 @@ mod tests {
             ..Default::default()
         };
         let own = std::collections::BTreeMap::from([(
-            "idle".to_string(),
+            "claude_idle".to_string(),
             vec![(crate::limits::CLAUDE_LABEL, own_group)],
         )]);
         let u = subscription_usage(&subs, &own, &[], now);

@@ -1113,7 +1113,7 @@ fn apply_mcp(
 }
 
 /// Profiles a probe of `cli` applies: Pi/OMP all shared providers, then the subscriptions whose
-/// `harness` is `cli`, by name, each only if it sets none of the variables of an earlier one (one
+/// `harness` is `cli`, by id/name, each only if it sets none of the variables of an earlier one (one
 /// credential per variable, no conflict refusal) and has a real value besides login files (those
 /// are linked only into task homes). Generic over CLIs and credential variables on purpose: a new
 /// CLI or credential kind needs no change here.

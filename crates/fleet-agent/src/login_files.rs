@@ -175,14 +175,16 @@ pub async fn login_files(State(st): State<Arc<AgentState>>) -> Response {
     Json(json!({ "logins": list_login_files(&st).await })).into_response()
 }
 
-/// Safe subscription directory name (same rule as the portal's subscription names).
+/// Safe subscription directory name: `{cli}_{name}` (`claude_max`), lowercase letters, digits,
+/// `-` and `_`.
 pub fn valid_subscription(name: &str) -> bool {
-    (1..=30).contains(&name.len())
+    (1..=63).contains(&name.len())
         && name.starts_with(|c: char| c.is_ascii_lowercase())
         && !name.ends_with('-')
+        && !name.ends_with('_')
         && name
             .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
 pub fn shared_login_path(dir: &Path, sub: &str) -> Option<PathBuf> {
@@ -218,16 +220,16 @@ mod tests {
     fn scans_subscription_dirs() {
         let dir = std::env::temp_dir().join(format!("fleet-login-files-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("max")).unwrap();
+        std::fs::create_dir_all(dir.join("claude_max")).unwrap();
         std::fs::write(
-            dir.join("max/auth.json"),
+            dir.join("claude_max/auth.json"),
             r#"{"x":{"type":"api_key","key":"k"}}"#,
         )
         .unwrap();
         std::fs::create_dir_all(dir.join("missing")).unwrap();
         let files = scan(&dir);
         assert_eq!(files.len(), 2);
-        assert_eq!(files[0].subscription, "max");
+        assert_eq!(files[0].subscription, "claude_max");
         assert!(files[0].present && !files[0].expired);
         assert_eq!(files[1].subscription, "missing");
         assert!(!files[1].present);

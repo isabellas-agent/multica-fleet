@@ -98,8 +98,8 @@ async fn kube() -> MockServer {
                 "gitea.json": enc(json!({"description": "Gitea", "vars": {"X": "1"}, "mcpServers": ["gitea"]})),
                 "other.json": enc(json!({"vars": {"X": "2"}})),
                 "docs.json": enc(json!({"vars": {"Y": "y"}})),
-                "sub_max.json": enc(json!({"harness": "claude", "vars": {"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-secret"}})),
-                "sub_cx.json": enc(json!({"harness": "codex", "vars": {"OPENAI_API_KEY": "k"}})),
+                "sub_claude_max.json": enc(json!({"harness": "claude", "vars": {"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-secret"}})),
+                "sub_codex_cx.json": enc(json!({"harness": "codex", "vars": {"OPENAI_API_KEY": "k"}})),
                 // which agent uses what (the machine looks up MULTICA_AGENT_ID here)
                 "agents.map": enc(json!({"ag-1": {"subscription": "", "profiles": ["user-gitea", "user-gone"]}}))
             }
@@ -283,13 +283,14 @@ async fn agents_on_own_machines() {
     );
     // subscriptions: a select, never their values; an edit form only offers the agent's CLI's
     assert!(
-        body.contains("data-subscription") && body.contains(r#"value="max" data-harness="claude""#)
+        body.contains("data-subscription")
+            && body.contains(r#"value="claude_max" data-harness="claude""#)
     );
     assert!(!body.contains("sk-ant-oat01-secret"));
     let edit = &body[body.find(r#"id="agent-edit-ag-1""#).unwrap()..];
     let edit = &edit[..edit.find("</dialog>").unwrap()];
     assert!(
-        edit.contains(r#"value="max""#) && !edit.contains(r#"value="cx""#),
+        edit.contains(r#"value="claude_max""#) && !edit.contains(r#"value="codex_cx""#),
         "{edit}"
     );
     assert!(
@@ -427,7 +428,7 @@ async fn agents_on_own_machines() {
         post(
             "/agents",
             &s,
-            "ws=ws-1&name=Sub&runtime_id=rt-1&subscription=cx",
+            "ws=ws-1&name=Sub&runtime_id=rt-1&subscription=codex_cx",
         ),
     )
     .await;
@@ -437,7 +438,7 @@ async fn agents_on_own_machines() {
         post(
             "/agents",
             &s,
-            "ws=ws-1&name=Sub&runtime_id=rt-1&subscription=max&profile%3Auser-docs=on",
+            "ws=ws-1&name=Sub&runtime_id=rt-1&subscription=claude_max&profile%3Auser-docs=on",
         ),
     )
     .await;
@@ -531,7 +532,7 @@ async fn agents_on_own_machines() {
     );
     assert_eq!(
         maps[1]["ag-4"],
-        json!({"subscription": "max", "profiles": ["user-docs"]})
+        json!({"subscription": "claude_max", "profiles": ["user-docs"]})
     );
     // ag-1 saved without anything: its entry (the only one) is gone
     assert!(maps[2].is_null(), "{}", maps[2]);

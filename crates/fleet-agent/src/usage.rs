@@ -16,7 +16,7 @@
 //!   environment and in the agent profiles.
 //!
 //! Values from agent profiles are labelled `agent profile <name>, …`, so the portal recognises
-//! subscriptions (`sub_<name>`). Answers are cached per credential
+//! subscriptions (`sub_<id>`). Answers are cached per credential
 //! (`FLEET_AGENT_USAGE_CACHE_SECONDS`, default 300).
 
 use std::collections::BTreeMap;
@@ -478,7 +478,7 @@ mod tests {
             r#"{"claudeAiOauth": {"accessToken": "tok-b"}}"#,
         );
         write(
-            &r.join("profiles/sub_max.json"),
+            &r.join("profiles/sub_claude_max.json"),
             r#"{"vars": {"CLAUDE_CODE_OAUTH_TOKEN": "tok-a", "OPENCODE_API_KEY": "go-key-1234"}}"#,
         );
         write(
@@ -505,7 +505,7 @@ mod tests {
             c.iter().map(|f| f.cred.as_str()).collect::<Vec<_>>(),
             ["tok-a", "tok-b", "tok-env", "tok-c"]
         );
-        assert_eq!(c[0].sources, ["claude", "agent profile sub_max"]);
+        assert_eq!(c[0].sources, ["claude", "agent profile sub_claude_max"]);
         assert_eq!(
             (c[0].subscription.as_str(), c[0].expires_at),
             ("max", Some(1797268800.0))
@@ -515,7 +515,7 @@ mod tests {
         assert_eq!(c[3].sources, ["agent profile gh"]);
         let g = go_keys(&src).await;
         assert_eq!(g.len(), 2);
-        assert_eq!(g[0].sources, ["opencode", "agent profile sub_max"]);
+        assert_eq!(g[0].sources, ["opencode", "agent profile sub_claude_max"]);
         assert_eq!(g[1].sources, ["pi (agent-x)"]);
     }
 

@@ -713,16 +713,69 @@ async fn subscriptions() {
     let applied = common::applied(&k).await;
     let (p, secret) = &applied[0];
     assert!(p.ends_with("/secrets/envp-alice-1"), "{p}");
-    let max = decode(&secret["data"]["sub_max.json"]);
+    let max = decode(&secret["data"]["sub_claude_max.json"]);
     assert_eq!(max["harness"], json!("claude"));
     assert_eq!(
         max["vars"],
         json!({"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-abcdef0123456789abc"})
     );
 
-    // Pi: the login file is taken from the running machine
+    // same name for another CLI is allowed; the same CLI again is refused
+    use base64::Engine;
     use wiremock::matchers::{method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+    let enc =
+        |v: serde_json::Value| base64::engine::general_purpose::STANDARD.encode(v.to_string());
+    Mock::given(method("GET"))
+        .and(path("/api/v1/namespaces/fleet-system/secrets/envp-alice-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "apiVersion": "v1", "kind": "Secret",
+            "metadata": {"name": "envp-alice-1", "namespace": "fleet-system"},
+            "data": {
+                "sub_claude_max.json": enc(json!({
+                    "harness": "claude",
+                    "vars": {"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-abcdef0123456789abc"}
+                }))
+            }
+        })))
+        .with_priority(1)
+        .mount(&k)
+        .await;
+    let (st, loc, body) = call(
+        app(&k.uri()),
+        post(
+            "/subscriptions",
+            &s,
+            "name=max&harness=codex&method_codex=api-key&cred_codex_api-key=sk-openai-12345",
+        ),
+    )
+    .await;
+    assert_eq!(
+        (st, loc.as_deref()),
+        (StatusCode::SEE_OTHER, Some("/subscriptions")),
+        "{body}"
+    );
+    let applied = common::applied(&k).await;
+    let data = &applied.last().unwrap().1["data"];
+    let codex = decode(&data["sub_codex_max.json"]);
+    assert_eq!(codex["harness"], json!("codex"));
+    assert_eq!(codex["vars"], json!({"OPENAI_API_KEY": "sk-openai-12345"}));
+    assert!(data.get("sub_claude_max.json").is_some());
+    let before = common::applied(&k).await.len();
+    let (st, _, body) = call(
+        app(&k.uri()),
+        post(
+            "/subscriptions",
+            &s,
+            "name=max&harness=claude&method_claude=token&cred_claude_token=sk-ant-oat01-abcdef0123456789xyz",
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body.contains("exists already"), "{body}");
+    assert_eq!(common::applied(&k).await.len(), before);
+
+    // Pi: the login file is taken from the running machine
     let agent = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/v1/login-file"))
@@ -747,7 +800,7 @@ async fn subscriptions() {
         "{body}"
     );
     let applied = common::applied(&k).await;
-    let pi = decode(&applied.last().unwrap().1["data"]["sub_pi1.json"]);
+    let pi = decode(&applied.last().unwrap().1["data"]["sub_pi_pi1.json"]);
     assert_eq!(
         pi["vars"]["PI_AUTH_JSON"],
         json!(r#"{"anthropic":{"type":"oauth"}}"#)

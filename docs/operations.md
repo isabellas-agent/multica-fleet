@@ -229,7 +229,7 @@ spec:
   with `kubectl -n fleet-<account> get netpol <machine>-egress -o yaml`.
 
 Subscription OAuth login files are shared per subscription on one machine
-(`/data/fleet-subscriptions/<name>/auth.json`, tied to the machine they were taken from); the
+(`/data/fleet-subscriptions/<cli>_<name>/auth.json`, tied to the machine they were taken from); the
 portal shows "login expired – log in again on <machine>" when the token expired. Machines use
 per-machine `ReadWriteOnce` volumes by default, so sharing one OAuth login across several machines
 needs a shared `ReadWriteMany` volume (not wired in); API keys and `claude setup-token` tokens avoid

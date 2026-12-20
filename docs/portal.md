@@ -18,7 +18,7 @@ the browser never talks to Kubernetes, and no page needs inline JavaScript or st
 | MCP servers | `/mcp` | user | own streamable-HTTP MCP servers (URL, headers) and a read-only table of the admin-configured ones (users see those available to them, admins all) |
 | Agent profiles | `/agent-profiles` | user | named sets of environment variables (values shown and editable: "List" tab with key/value rows or "Text" tab with one `KEY=value` box), MCP servers visible to the user's groups and skill sets (own and allowed shared sets, picked in the profile dialog); the list shows a profile's MCP servers, skill sets (and ones no longer available) and its number of variables; agents pick own profiles as `user-<name>`. A second card lists the admins' `SharedAgentProfile`s for the user's groups read-only (variables by name, values as tooltip, `secretVars` only by name with 🔒; admins see all, with groups and invalid/unavailable ones marked) |
 | Skills | `/skills` | user | two tabs: "Your skill sets" (folders) with skills (markdown files) in a tree next to the navigation; split-pane editor (CodeMirror 6 source, rendered preview, Ctrl/Cmd+S saves); upload a markdown file, a folder (a folder of `.md` files, or `<name>/SKILL.md`) or a skill set ZIP (stored or deflated; "New set from ZIP" creates the set from its top-level folder or file name); download a skill set as a ZIP file (button in the set row); "Shared skill sets" is the read-only view of the `SharedSkillset`s visible to the user's groups (download ZIP too); agent profiles pick both kinds of sets |
-| Subscriptions | `/subscriptions` | user | CLI logins: one subscription = one CLI (harness) + one credential (a token, an API key or the CLI's login file, see below); "Open login terminal" runs a CLI's login command on a running machine |
+| Subscriptions | `/subscriptions` | user | CLI logins: one subscription = one CLI (harness) + one credential (a token, an API key or the CLI's login file, see below); the same name can be used once per CLI (`claude-code/max`, `codex/max`), only a duplicate of the same CLI is refused; "Open login terminal" runs a CLI's login command on a running machine |
 | Account | `/account` | user | without a linked Multica user: only the onboarding dialog (no navigation; says where in Multica to create a key; "Connect with SSO" when the provider has `multicaLogin`, see below); linked: account facts and "Replace Multica key" (and "Renew key via SSO"); **Task data cleanup** card: how long machines keep completed task directories, build artifacts and idle chat checkouts (`Account.spec.retention.taskDirs`, merge patch, `POST /account/retention`, audit `account.retention`) — empty = installation value, only shorter values than the installation's `FLEET_RETENTION_TASK_DIRS_*` are accepted, the effective (lower) value is shown |
 | Audit log | `/audit` | admin | the whole audit log with filters (action, who) |
 | Admin | `/admin` | admin | all accounts (limits, shell, block/unblock; Block always force-stops), all machines (pause/delete; resume refused while the account is blocked; with `backup.restore.inPlaceObjects` also *Restore home…* (opens a dialog for the restore settings: as-of time and source) / *Cancel restore*, see `operations.md` → Restore in place), machine profiles, machine images with per-image and all-image prefetch (see `operations.md`); each table is a tab (Accounts, Machines, Machine profiles, Machine images, MCP servers, Capacity), MCP servers (read-only, with an example), capacity per node |
@@ -144,12 +144,13 @@ with `user-` are only ever resolved from that map, so they cannot collide with a
 controller resolves them like the others and does not hand the map to the machine.
 
 Which agent uses which subscription, shared provider and profiles is stored by the portal in the
-**agents map**: key `agents.map` of the same Secret, `{"<Multica agent id>": {"subscription": "max",
-"shared": "gateway", "profiles": ["a", "b"]}}` (subscription and shared are mutually exclusive and
-the keys are omitted when unused), copied unchanged by the controller and mounted next to the
+**agents map**: key `agents.map` of the same Secret, `{"<Multica agent id>": {"subscription": "claude_max",
+"shared": "gateway", "profiles": ["a", "b"]}}` (subscription is the subscription id `<cli>_<name>`;
+subscription and shared are mutually exclusive and the keys are omitted when unused), copied
+unchanged by the controller and mounted next to the
 profiles. Nothing is written into the agent's custom env. Per task, the machine-side shim looks up the
 task's `MULTICA_AGENT_ID` (set by the Multica daemon for every task) in the map and applies
-`shared_<provider>`, then `sub_<subscription>`, then the profiles, in order. The machine reads
+`shared_<provider>`, then `sub_<cli>_<name>`, then the profiles, in order. The machine reads
 the mounted Secret, so a change reaches running machines within about a minute without a restart. The portal refuses to save an agent whose profiles set one variable to different values.
 The dialog checks this live in the browser from per-variable fingerprints (HMAC of name+value with a per-session key — values never
 reach the browser) and the server checks again on save.
@@ -193,6 +194,8 @@ opencode `.opencode/skills`, pi `.pi/skills`, omp `.omp/skills`.
 
 A subscription is the login of one agent CLI: a name, a type (the harness: Claude Code, Codex,
 OpenCode, Pi, Oh My Pi — the Multica runtime `provider`; fixed once created) and **one credential**.
+Its id is `<cli>_<name>`, so the same name can be created once for each CLI; creating the same name
+again for the same CLI is refused.
 The form shows one credential block for the picked CLI, no variable editor. Each CLI offers its
 non-rotating credential first and its OAuth login file second:
 
@@ -217,7 +220,7 @@ empty; values are never shown again.
 **One shared login file per subscription on its machine.** A login-file subscription is
 tied to one machine (`machine` in its stored entry; filled from the machine it was taken from or
 picked when pasted). The machine creates
-`/data/fleet-subscriptions/<name>/auth.json` from the portal's copy only if it is missing; after
+`/data/fleet-subscriptions/<cli>_<name>/auth.json` from the portal's copy only if it is missing; after
 that the machine's file is the current one and is never overwritten by the portal copy. At every
 task start `agent-env-profile` (`fleet-agent env-profile`) links the agent's home (`~/.pi/agent/auth.json`,
 `~/.omp/agent/auth.json`, or the task's `$CODEX_HOME/auth.json`) to that shared file, repointing it
@@ -251,9 +254,9 @@ task (or a shared file linked per task), several subscriptions of one CLI run si
 machine, each isolated to its agents. An agent without a subscription uses the CLI's own login on
 the machine (e.g. `codex login` done in a login terminal, stored in that machine's home).
 
-Storage: entries `sub_<name>.json` = `{description, harness, vars, machine?}` in the same Secret as
+Storage: entries `sub_<cli>_<name>.json` = `{description, harness, vars, machine?}` in the same Secret as
 the agent profiles (`envp-<account>`; profile names cannot contain `_`). Machines read them like
-profiles, as the first entry of the agent's chain from the agents map (`sub_<name>`, then its
+profiles, as the first entry of the agent's chain from the agents map (`sub_<cli>_<name>`, then its
 profiles), and a subscription and a profile setting one variable differently are refused like two
 profiles.
 
@@ -385,7 +388,7 @@ collected or shown.
   file's valid `anthropic` OAuth access token — never refreshed), OpenCode Go's usage endpoint for
   `OPENCODE_API_KEY` and the `opencode-go` key of a login file. Every subscription is shown once,
   also when no machine runs. Only when the portal has no answer, a machine's report of the same
-  subscription is used (`fleet-agent` labels profile tokens `agent profile sub_<name>`).
+  subscription is used (`fleet-agent` labels profile tokens `agent profile sub_<cli>_<name>`).
   Endpoints: `FLEET_PORTAL_CLAUDE_LIMITS_URL`, `FLEET_PORTAL_OPENCODE_GO_URL` (`off` disables).
 - **Machines: only their own CLI logins.** `fleet-agent`'s `GET /v1/usage`
   (`crates/fleet-agent/src/usage.rs`) finds the logins on the machine — Claude's `.credentials.json`

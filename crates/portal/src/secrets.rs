@@ -348,7 +348,7 @@ pub const USER_MCP_ENTRY: &str = "@mcp";
 pub const AGENTS_ENTRY: &str = "@agents";
 
 /// Everything stored in the account's agent profiles Secret: agent profiles and subscriptions
-/// (`sub_<name>`). Save it back whole with [`save_profiles`].
+/// (`sub_<cli>_<name>`). Save it back whole with [`save_profiles`].
 pub async fn load_profiles(st: &AppState, acc: &str) -> Result<BTreeMap<String, Value>, AppError> {
     let s = api_(st)
         .get_opt(&env_profiles_secret_name(acc))
