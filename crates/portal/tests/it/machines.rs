@@ -426,6 +426,11 @@ async fn machine_page_and_upload_use_the_derived_token() {
         body.contains(r#"href="/machines/web/logs/download""#) && body.contains("Download log"),
         "{body}"
     );
+    assert!(
+        body.contains(r##"data-copy="#machine-log-text""##)
+            && body.contains(r#"id="machine-log-text""#),
+        "{body}"
+    );
     let resp = a()
         .oneshot(get("/machines/web/logs/download", &s))
         .await

@@ -97,6 +97,32 @@
     startProgress();
   });
 
+  // Buttons with data-copy="<selector>" copy that element's text (machine log); the label
+  // confirms for a moment. Fallback for plain-http portals without the clipboard API.
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest && e.target.closest('[data-copy]');
+    if (!b) return;
+    var src = document.querySelector(b.getAttribute('data-copy'));
+    if (!src) return;
+    var text = src.textContent;
+    var label = b.dataset.label || (b.dataset.label = b.textContent);
+    var done = function (ok) {
+      b.textContent = ok ? 'Copied \u2713' : 'Copy failed';
+      setTimeout(function () { b.textContent = label; }, 2500);
+    };
+    var fallback = function () {
+      var t = document.createElement('textarea');
+      t.value = text; t.setAttribute('readonly', ''); t.style.position = 'fixed'; t.style.opacity = '0';
+      document.body.appendChild(t); t.select();
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (_) {}
+      t.remove(); done(ok);
+    };
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(function () { done(true); }, fallback);
+    } else fallback();
+  });
+
   function openDialog(id) {
     var d = document.getElementById(id);
     if (d && typeof d.showModal === 'function' && !d.open) {
