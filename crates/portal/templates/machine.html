@@ -16,6 +16,7 @@
     <form method="post" action="/machines/{{ row.name }}/restore" data-confirm="Cancel the deletion and bring {{ row.name }} back? Its volume and settings are kept."><input type="hidden" name="csrf" value="{{ user.csrf }}"><button type="submit">Cancel deletion</button></form>
     {% else %}
     <form method="post" action="/machines/{{ row.name }}/{% if row.paused %}resume{% else %}pause{% endif %}"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button type="submit" class="secondary">{% if row.paused %}Resume{% else %}Pause{% endif %}</button></form>
+    {% if !row.paused %}<form method="post" action="/machines/{{ row.name }}/restart" data-confirm="Restart {{ row.name }}? Running tasks get the drain grace period, then the machine starts again."><input type="hidden" name="csrf" value="{{ user.csrf }}"><button type="submit" class="secondary">Restart</button></form>{% endif %}
     <a class="button secondary danger" href="/machines/{{ row.name }}/delete">Delete</a>
     {% endif %}
   </div>

@@ -43,6 +43,9 @@ pub fn device_name(account: &str, machine: &str) -> String {
 pub const DOCKER_DEVICE: &str = "/dev/docker-disk";
 /// Annotation on the pod template with the hash of all inputs (detects pending changes).
 pub const HASH_ANNOTATION: &str = "fleet.multica-community.github.io/applied-hash";
+/// Pod template annotation carrying `Machine.spec.restartRequest`: a new value changes the
+/// template (and its hash), which restarts the pod.
+pub const RESTART_ANNOTATION: &str = "fleet.multica-community.github.io/restart-request";
 pub use api::machine::{RELEASED_ANNOTATION, RELEASED_LABEL, VOLUMES, machine_of_pvc};
 
 /// Directory of the fleet-agent token (`token`) in the machine; see `fleet.sh`.
@@ -548,15 +551,22 @@ pub fn desired(
     let mut template = PodTemplateSpec {
         metadata: Some(ObjectMeta {
             labels: Some(labels.clone()),
+            annotations: spec
+                .restart_request
+                .as_ref()
+                .map(|r| BTreeMap::from([(RESTART_ANNOTATION.to_string(), r.clone())])),
             ..Default::default()
         }),
         spec: Some(pod_spec),
     };
     let hash = fnv_hash(&serde_json::to_string(&template).expect("pod template serializes"));
-    template.metadata.as_mut().unwrap().annotations = Some(BTreeMap::from([(
-        HASH_ANNOTATION.to_string(),
-        hash.clone(),
-    )]));
+    template
+        .metadata
+        .as_mut()
+        .unwrap()
+        .annotations
+        .get_or_insert_with(BTreeMap::new)
+        .insert(HASH_ANNOTATION.to_string(), hash.clone());
 
     // ---- egress
     // `Account` installs default-deny (Ingress+Egress) plus DNS in the user namespace; a machine
@@ -1233,5 +1243,36 @@ egress:
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn restart_request_changes_the_pod_template() {
+        let m: Machine = serde_yaml::from_str(
+            "metadata: {name: web, namespace: fleet-alice, uid: u}\nspec: {displayName: Web}",
+        )
+        .unwrap();
+        let p = profile("image: img:1");
+        let a = account("{}");
+        let before = desired(&m, &p, &a, &cfg());
+        let mut again = m.clone();
+        again.spec.restart_request = Some("2026-12-20T10:00:00Z".into());
+        let after = desired(&again, &p, &a, &cfg());
+        assert_ne!(before.hash, after.hash);
+        let ann = |o: &MachineObjects| {
+            o.statefulset
+                .spec
+                .as_ref()
+                .unwrap()
+                .template
+                .metadata
+                .as_ref()
+                .unwrap()
+                .annotations
+                .clone()
+                .unwrap()
+        };
+        assert_eq!(ann(&after)[RESTART_ANNOTATION], "2026-12-20T10:00:00Z");
+        assert_eq!(ann(&after)[HASH_ANNOTATION], after.hash);
+        assert!(!ann(&before).contains_key(RESTART_ANNOTATION));
     }
 }

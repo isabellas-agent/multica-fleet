@@ -13,6 +13,10 @@
       <input type="hidden" name="csrf" value="{{ token }}">
       <button type="submit" class="secondary">{% if r.paused %}Resume{% else %}Pause{% endif %}</button>
     </form>
+    {% if !r.paused %}<form method="post" action="/machines/{{ r.name }}/restart" data-confirm="Restart {{ r.name }}? Running tasks get the drain grace period, then the machine starts again.">
+      <input type="hidden" name="csrf" value="{{ token }}">
+      <button type="submit" class="secondary">Restart</button>
+    </form>{% endif %}
     <a href="/machines/{{ r.name }}/delete" class="button secondary danger">Delete</a>
     </div>
   </td>

@@ -31,8 +31,9 @@ use tracing::{info, warn};
 use crate::Ctx;
 use crate::account::{KEY_SECRET, MANAGER};
 use crate::machine::{
-    HASH_ANNOTATION, RELEASED_ANNOTATION, RELEASED_LABEL, agent_secret_name, agent_token_secret,
-    desired, device_name, egress_name, machine_of_pvc, pvc_name, validate_profile,
+    HASH_ANNOTATION, RELEASED_ANNOTATION, RELEASED_LABEL, RESTART_ANNOTATION, agent_secret_name,
+    agent_token_secret, desired, device_name, egress_name, machine_of_pvc, pvc_name,
+    validate_profile,
 };
 use crate::machine_state::{Observed, Plan, Wanted, decide};
 use crate::metrics::{MachineMetrics, unix_of};
@@ -233,6 +234,13 @@ pub fn observe(
             .and_then(|m| m.annotations.as_ref())
             .and_then(|a| a.get(HASH_ANNOTATION))
             .cloned(),
+        running_restart: sts
+            .spec
+            .as_ref()
+            .and_then(|s| s.template.metadata.as_ref())
+            .and_then(|m| m.annotations.as_ref())
+            .and_then(|a| a.get(RESTART_ANNOTATION))
+            .cloned(),
         replicas: sts.spec.as_ref().and_then(|s| s.replicas).unwrap_or(1),
         ready,
         daemon_reachable: agent.daemon_reachable,
@@ -306,6 +314,16 @@ pub fn pending_changes(current: &StatefulSet, wanted: &StatefulSet) -> Vec<Strin
     };
     if pod(current) != pod(wanted) {
         out.push("profile".to_string());
+    }
+    let restart = |s: &StatefulSet| {
+        s.spec
+            .as_ref()
+            .and_then(|s| s.template.metadata.as_ref())
+            .and_then(|m| m.annotations.as_ref())
+            .and_then(|a| a.get(RESTART_ANNOTATION).cloned())
+    };
+    if restart(current) != restart(wanted) {
+        out.push("restart".to_string());
     }
     if out.is_empty() {
         out.push("podTemplate".to_string());
@@ -803,6 +821,7 @@ async fn apply(machine: Arc<Machine>, ctx: &Ctx) -> Result<Action, Error> {
     let force_stop = account.spec.blocked && account.spec.force_stop;
     let wanted = Wanted {
         hash: objs.hash.clone(),
+        restart: machine_for_pod.spec.restart_request.clone(),
         paused: machine_for_pod.spec.paused || account.spec.blocked,
         force_stop,
         update_wait: cfg.machine_update_wait,

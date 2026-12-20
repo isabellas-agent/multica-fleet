@@ -49,6 +49,7 @@ pub fn routes() -> Router<AppState> {
         .route("/machines/{name}/maintenance", post(maintenance))
         .route("/machines/{name}/pause", post(pause))
         .route("/machines/{name}/resume", post(resume))
+        .route("/machines/{name}/restart", post(restart))
         .route("/machines/{name}/delete", get(delete_confirm).post(delete))
         .route("/machines/{name}/restore", post(restore))
         .route("/volumes/{claim}/delete", post(volume_delete))
@@ -772,6 +773,28 @@ async fn resume(
         &f.csrf,
         "machine.resume",
         json!({"spec": {"paused": false}}),
+    )
+    .await
+}
+
+/// Restarts a running machine: a new `spec.restartRequest` makes the controller drain the daemon
+/// and replace the pod right away (running tasks get the drain grace period).
+async fn restart(
+    State(st): State<AppState>,
+    User(user): User,
+    Path(name): Path<String>,
+    Form(f): Form<CsrfOnly>,
+) -> Result<Response, AppError> {
+    let now = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_default();
+    action(
+        &st,
+        &user,
+        &name,
+        &f.csrf,
+        "machine.restart",
+        json!({"spec": {"restartRequest": now}}),
     )
     .await
 }

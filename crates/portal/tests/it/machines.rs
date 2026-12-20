@@ -125,6 +125,9 @@ async fn list_shows_rows_and_actions() {
     assert!(body.contains("web box") && body.contains("phase-Online"));
     assert!(body.contains(r#"action="/machines/gpu/resume""#));
     assert!(body.contains(r#"action="/machines/web/pause""#));
+    // restart next to pause, only for running machines
+    assert!(body.contains(r#"action="/machines/web/restart""#));
+    assert!(!body.contains(r#"action="/machines/gpu/restart""#));
     // changes wait until no task runs: there is no "apply now"
     assert!(!body.contains("apply-now"));
     assert!(body.contains(r#"sse-connect="/machines/stream""#));
@@ -282,6 +285,8 @@ async fn edit_and_actions() {
 
     call(app(&k.uri()), post("/machines/web/edit", &s, FORM)).await;
     call(app(&k.uri()), post("/machines/web/resume", &s, "")).await;
+    let (st, loc, _) = call(app(&k.uri()), post("/machines/web/restart", &s, "")).await;
+    assert_eq!((st, loc.as_deref()), (StatusCode::SEE_OTHER, Some("/")));
     let (st, _, body) = call(app(&k.uri()), get("/machines/web/delete", &s)).await;
     assert_eq!(st, StatusCode::OK);
     assert!(body.contains("Volumes are kept"));
@@ -292,10 +297,13 @@ async fn edit_and_actions() {
         .iter()
         .map(|(p, _)| p.split(' ').next().unwrap())
         .collect();
-    assert_eq!(ops, ["PATCH", "PATCH", "DELETE"]);
+    assert_eq!(ops, ["PATCH", "PATCH", "PATCH", "DELETE"]);
     // edit keeps paused from the current object
     assert_eq!(applied[0].1["spec"]["paused"], json!(true));
     assert_eq!(applied[1].1, json!({"spec": {"paused": false}}));
+    // restart: a new request time, nothing else
+    let req = applied[2].1["spec"]["restartRequest"].as_str().unwrap();
+    assert!(req.ends_with('Z') && applied[2].1["spec"].as_object().unwrap().len() == 1);
 }
 
 #[tokio::test]

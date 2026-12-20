@@ -231,6 +231,12 @@ spec:
                   `MachineProfile` name in `fleet-system`. The profile decides everything else: image, VM,
                   CLIs, parallel tasks, CPU/memory and volume sizes.
                 type: string
+              restartRequest:
+                description: |-
+                  Restart the machine: a new value (the portal writes the request time) drains the daemon
+                  and replaces the pod right away, without waiting for the machine to become idle.
+                nullable: true
+                type: string
               restoreFrom:
                 description: |-
                   Where a *new* home (and other backed-up) volume is restored from when the installation

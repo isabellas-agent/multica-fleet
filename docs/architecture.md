@@ -59,6 +59,10 @@ a `<machine>-fleet-agent` token Secret and the StatefulSet `<machine>`.
    the wait timed out) and when the parallel update limit leaves a slot; there is no other update
    policy. It drains the daemon first (`POST /v1/drain` → daemon
    `/shutdown`) and never restarts a pod whose drain was refused.
+   **Restart** (Restart button): a new `spec.restartRequest` value goes into the pod template as the
+   `restart-request` annotation, which changes the hash; unlike other changes it does not wait for
+   the machine to become idle — the daemon is drained and the pod replaced in the same round
+   (`pendingChanges` shows `restart` until then; the parallel update limit still applies).
 4. **Pause.** `spec.paused` sets the StatefulSet replicas to 0. Volumes stay. A blocked account
    (`Account.spec.blocked`) forces every machine to be treated as paused regardless of its own
    flag; `Account.spec.forceStop` skips drain and force-deletes the pod with grace period 0.

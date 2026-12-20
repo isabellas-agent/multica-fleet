@@ -18,6 +18,8 @@ pub struct Observed {
     pub exists: bool,
     /// Hash annotation of the StatefulSet's current pod template.
     pub running_hash: Option<String>,
+    /// Restart request annotation of the StatefulSet's current pod template.
+    pub running_restart: Option<String>,
     /// Current `spec.replicas` of the StatefulSet.
     pub replicas: i32,
     /// Ready pods of the StatefulSet.
@@ -40,6 +42,8 @@ pub struct Observed {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Wanted {
     pub hash: String,
+    /// `Machine.spec.restartRequest`.
+    pub restart: Option<String>,
     pub paused: bool,
     /// Stop now: skip the drain and let the controller force-delete the pod.
     pub force_stop: bool,
@@ -112,7 +116,9 @@ pub fn decide(o: &Observed, w: &Wanted) -> Plan {
         // A pod that never became ready has nothing to protect: replace it right away.
         let not_serving = o.ready == 0 && !o.daemon_reachable;
         let timed_out = o.waiting_for.is_some_and(|d| d >= w.update_wait);
-        let go = not_serving || idle || timed_out;
+        // a user asked for a restart: no waiting for the machine to become idle
+        let restart = w.restart.is_some() && w.restart != o.running_restart;
+        let go = not_serving || idle || timed_out || restart;
         if go && o.update_slot_free {
             let drain = o.daemon_reachable && !idle && !o.drain_requested;
             return Plan {
@@ -155,6 +161,7 @@ mod tests {
     fn wanted() -> Wanted {
         Wanted {
             hash: "new".into(),
+            restart: None,
             paused: false,
             force_stop: false,
             update_wait: Duration::from_secs(6 * 3600),
@@ -239,6 +246,25 @@ mod tests {
         let p = decide(&changed(0), &wanted());
         assert_eq!(p.phase, MachinePhase::Restarting);
         assert!(p.apply && !p.drain);
+    }
+
+    #[test]
+    fn restart_request_drains_and_restarts_without_waiting() {
+        let w = Wanted {
+            restart: Some("2026-12-20T10:00:00Z".into()),
+            ..wanted()
+        };
+        let p = decide(&changed(2), &w);
+        assert_eq!(p.phase, MachinePhase::Draining);
+        assert!(p.apply && p.drain);
+        // the running template already has this request: an ordinary change waits again
+        let done = Observed {
+            running_restart: w.restart.clone(),
+            ..changed(2)
+        };
+        let p = decide(&done, &w);
+        assert_eq!(p.phase, MachinePhase::UpdatePending);
+        assert!(!p.apply);
     }
 
     #[test]

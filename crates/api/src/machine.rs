@@ -53,6 +53,10 @@ pub struct MachineSpec {
     /// machine again. A new `id` starts a new restore; removing the field cancels a running one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_request: Option<RestoreRequest>,
+    /// Restart the machine: a new value (the portal writes the request time) drains the daemon
+    /// and replaces the pod right away, without waiting for the machine to become idle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restart_request: Option<String>,
 }
 
 /// An in-place restore of the machine's backed-up volumes.
