@@ -610,7 +610,17 @@ pub fn load_declarative(directory: &str) -> (ProfileMap, Vec<LoadError>) {
         let mut unknown: Vec<&str> = doc_obj
             .keys()
             .map(String::as_str)
-            .filter(|k| !["description", "vars", "mcp", "skillsets"].contains(k))
+            .filter(|k| {
+                ![
+                    "description",
+                    "vars",
+                    "mcp",
+                    "skillsets",
+                    "harness",
+                    "machine",
+                ]
+                .contains(k)
+            })
             .collect();
         unknown.sort_unstable();
         if !unknown.is_empty() {
@@ -627,6 +637,12 @@ pub fn load_declarative(directory: &str) -> (ProfileMap, Vec<LoadError>) {
             .or_insert_with(|| Value::Object(new_decl_entry()))
             .as_object_mut()
             .unwrap();
+        // a subscription's CLI (`sub_<name>.json` from the portal): model probes pick by it
+        if let Some(h) = doc_obj.get("harness").and_then(Value::as_str)
+            && PROFILE_NAME.is_match(h)
+        {
+            entry.insert("harness".into(), Value::String(h.to_string()));
+        }
         if let Some(desc) = doc_obj.get("description").and_then(Value::as_str) {
             let desc = desc.trim();
             if !desc.is_empty() {

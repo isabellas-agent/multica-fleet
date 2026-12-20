@@ -1112,6 +1112,47 @@ fn apply_mcp(
     args
 }
 
+/// Profiles a probe of `cli` applies: Pi/OMP all shared providers, then the subscriptions whose
+/// `harness` is `cli`, by name, each only if it sets none of the variables of an earlier one (one
+/// credential per variable, no conflict refusal) and has a real value besides login files (those
+/// are linked only into task homes). Generic over CLIs and credential variables on purpose: a new
+/// CLI or credential kind needs no change here.
+fn probe_profiles(profiles: &ProfileMap, cli: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if cli == "pi" || cli == "omp" {
+        out.extend(
+            profiles
+                .keys()
+                .filter(|n| n.starts_with("shared_"))
+                .cloned(),
+        );
+    }
+    let mut subs: Vec<(&String, &Map<String, Value>)> = profiles
+        .iter()
+        .filter(|(n, p)| {
+            n.starts_with("sub_") && p.get("harness").and_then(Value::as_str) == Some(cli)
+        })
+        .filter_map(|(n, p)| Some((n, p.get("vars")?.as_object()?)))
+        .collect();
+    subs.sort_by(|a, b| a.0.cmp(b.0));
+    let mut taken: HashSet<&str> = HashSet::new();
+    for (name, vars) in subs {
+        let real = |k: &String, v: &Value| {
+            !LOGIN_FILES.iter().any(|(var, _, _)| var == k)
+                && v.as_str()
+                    .is_some_and(|v| !v.trim().is_empty() && v.trim() != "CHANGEME")
+        };
+        if !vars.iter().any(|(k, v)| real(k, v)) || vars.keys().any(|k| taken.contains(k.as_str()))
+        {
+            continue;
+        }
+        taken.extend(vars.keys().map(String::as_str));
+        out.push(name.clone());
+    }
+    out.sort();
+    out
+}
+
 pub fn apply(env: &mut EnvMap, cli: &str, mut args: Vec<String>) -> Result<Vec<String>, String> {
     let agent_id = env.get("MULTICA_AGENT_ID").cloned().unwrap_or_default();
     let task = env.get("MULTICA_TASK_ID").is_some_and(|s| !s.is_empty());
@@ -1135,47 +1176,18 @@ pub fn apply(env: &mut EnvMap, cli: &str, mut args: Vec<String>) -> Result<Vec<S
                 });
         args = crate::compact::apply(env, cli, args, threshold.as_deref());
     }
-    let mut probe_shared = false;
-    if requested.is_empty() && !task && (cli == "pi" || cli == "omp") {
-        probe_shared = true;
-        source = "shared providers";
-    }
-    // OpenCode model probe (agent dialog, no agent yet): without a key `opencode models` lists only
-    // Zen's free models. Apply one OpenCode subscription's key so the Go (and paid Zen) models are
-    // offered too; the catalog does not depend on which key.
-    let probe_sub = requested.is_empty() && !task && cli == "opencode";
-    if probe_sub {
-        source = "subscriptions";
-    }
-    let profiles = if !requested.is_empty() || probe_shared || probe_sub {
+    // Version and model probes (the agent dialog's model list, no agent yet) get the
+    // credentials this CLI's tasks could have, so discovery lists what the subscriptions unlock
+    // (e.g. OpenCode Go instead of only Zen's free models, Pi providers with a key).
+    let probe = requested.is_empty() && !task;
+    let profiles = if !requested.is_empty() || probe {
         load_profiles(env, task)
     } else {
         Map::new()
     };
-    if probe_sub {
-        let mut names: Vec<String> = profiles
-            .iter()
-            .filter(|(n, p)| {
-                n.starts_with("sub_")
-                    && p.get("vars")
-                        .and_then(|v| v.get(crate::usage::GO_KEY_VAR))
-                        .and_then(Value::as_str)
-                        .is_some_and(|k| !k.trim().is_empty() && k.trim() != "CHANGEME")
-            })
-            .map(|(n, _)| n.clone())
-            .collect();
-        names.sort();
-        names.truncate(1);
-        requested = names;
-    }
-    if probe_shared {
-        let mut names: Vec<String> = profiles
-            .keys()
-            .filter(|n| n.starts_with("shared_"))
-            .cloned()
-            .collect();
-        names.sort();
-        requested = names;
+    if probe {
+        requested = probe_profiles(&profiles, cli);
+        source = "model probe";
     }
     let mut skill_sets: Vec<String> = Vec::new();
     for profile in &requested {
@@ -1544,34 +1556,67 @@ mod tests {
         assert!(e["AGENT_SANDBOX_PASS_ENV"].contains("FLEET_PI_GATEWAY_KEY"));
     }
 
+    /// Every CLI's probe (model list in the agent dialog) gets its own subscriptions' credentials
+    /// and nothing of another CLI's; tasks keep using the agent's chain only. Keep this list in
+    /// step with the portal's `HARNESSES`.
     #[test]
-    fn opencode_model_probe_gets_a_subscription_key() {
+    fn model_probes_get_their_cli_subscription_credentials() {
+        let cases: &[(&str, &str)] = &[
+            ("claude", "CLAUDE_CODE_OAUTH_TOKEN"),
+            ("codex", "OPENAI_API_KEY"),
+            ("opencode", "OPENCODE_API_KEY"),
+            ("pi", "ANTHROPIC_OAUTH_TOKEN"),
+            ("omp", "ANTHROPIC_OAUTH_TOKEN"),
+        ];
         let dir = tempfile::tempdir().unwrap();
         let profiles = dir.path().join("profiles");
         std::fs::create_dir_all(&profiles).unwrap();
-        let sub = |key: &str| {
-            format!(r#"{{"harness":"opencode","vars":{{"OPENCODE_API_KEY":"{key}"}}}}"#)
+        let write = |name: &str, harness: &str, vars: &str| {
+            std::fs::write(
+                profiles.join(format!("sub_{name}.json")),
+                format!(r#"{{"harness":"{harness}","vars":{{{vars}}}}}"#),
+            )
+            .unwrap();
         };
-        std::fs::write(profiles.join("sub_b.json"), sub("key-b")).unwrap();
-        std::fs::write(profiles.join("sub_a.json"), sub("key-a")).unwrap();
-        std::fs::write(
-            profiles.join("sub_c.json"),
-            r#"{"vars":{"CLAUDE_CODE_OAUTH_TOKEN":"t"}}"#,
-        )
-        .unwrap();
+        for (cli, var) in cases {
+            // two subscriptions with the same variable: the first by name wins, no refusal
+            write(
+                &format!("{cli}-b"),
+                cli,
+                &format!(r#""{var}":"{cli}-key-b""#),
+            );
+            write(
+                &format!("{cli}-a"),
+                cli,
+                &format!(r#""{var}":"{cli}-key-a""#),
+            );
+            // placeholder-only and login-file-only subscriptions are skipped
+            write(&format!("{cli}-0"), cli, &format!(r#""{var}":"CHANGEME""#));
+        }
+        write("pi-file", "pi", r#""PI_AUTH_JSON":"{}""#);
         let dir_s = profiles.to_str().unwrap();
-        // probe (no agent, no task): one subscription's key, passed into the sandbox
-        let mut e = env(&[("AGENT_PROFILES_DIR", dir_s)]);
-        apply(&mut e, "opencode", vec![]).unwrap();
-        assert_eq!(e["OPENCODE_API_KEY"], "key-a");
-        assert!(e["AGENT_SANDBOX_PASS_ENV"].contains("OPENCODE_API_KEY"));
-        assert!(!e.contains_key("CLAUDE_CODE_OAUTH_TOKEN"));
-        // other CLIs' probes and tasks are untouched
-        let mut e = env(&[("AGENT_PROFILES_DIR", dir_s)]);
-        apply(&mut e, "claude", vec![]).unwrap();
-        assert!(!e.contains_key("OPENCODE_API_KEY"));
-        let mut e = env(&[("AGENT_PROFILES_DIR", dir_s), ("MULTICA_TASK_ID", "t")]);
-        apply(&mut e, "opencode", vec![]).unwrap();
-        assert!(!e.contains_key("OPENCODE_API_KEY"));
+        for (cli, var) in cases {
+            let mut e = env(&[("AGENT_PROFILES_DIR", dir_s)]);
+            apply(&mut e, cli, vec![]).unwrap();
+            assert_eq!(
+                e.get(*var).map(String::as_str),
+                Some(format!("{cli}-key-a").as_str()),
+                "{cli}"
+            );
+            assert!(e["AGENT_SANDBOX_PASS_ENV"].contains(var), "{cli}");
+            assert!(!e.contains_key("PI_AUTH_JSON"), "{cli}");
+            for (other, other_var) in cases {
+                if other_var != var {
+                    assert!(
+                        !e.contains_key(*other_var),
+                        "{cli} got {other}'s {other_var}"
+                    );
+                }
+            }
+            // a task without an agent chain gets nothing
+            let mut e = env(&[("AGENT_PROFILES_DIR", dir_s), ("MULTICA_TASK_ID", "t")]);
+            apply(&mut e, cli, vec![]).unwrap();
+            assert!(!e.contains_key(*var), "{cli} task");
+        }
     }
 }
