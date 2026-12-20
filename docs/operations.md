@@ -177,6 +177,14 @@ spec:
     GITEA_TOKEN: {name: team-gitea, key: token}   # Secret in fleet-system
   mcpServers: [gitea]
   skillsets: [devops]
+---
+apiVersion: fleet.multica-community.github.io/v1alpha1
+kind: SharedUserGroup
+metadata: {name: reviewers, namespace: fleet-system}
+spec:
+  description: Code reviewers
+  groups: [developers]                 # who may share agents with it; empty: every user
+  members: [alice@example.com, bob@example.com]   # Multica users by email
 ```
 
 ### Egress presets

@@ -87,7 +87,40 @@ pub fn split_choice(raw: &str) -> (String, String) {
 }
 
 /// Agent-map keys edited by their own form fields, kept when the assignment changes.
-const DEDICATED_AGENT_KEYS: [&str; 2] = ["handoffDirectMaxTokens", "autoCompactThreshold"];
+const DEDICATED_AGENT_KEYS: [&str; 3] = ["handoffDirectMaxTokens", "autoCompactThreshold", "group"];
+
+/// The user group an agent is shared with (`user-<name>` or a `SharedUserGroup`; empty: private).
+pub fn group_of(stored: &BTreeMap<String, Value>, agent: &str) -> String {
+    stored
+        .get(crate::secrets::AGENTS_ENTRY)
+        .and_then(|m| m.get(agent))
+        .and_then(|e| e.get("group"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Checks the Sharing choice against the groups the user may use, then stores it (empty: private).
+pub fn set_group(
+    stored: &mut BTreeMap<String, Value>,
+    agent: &str,
+    group: &str,
+    options: &[crate::groups::GroupOption],
+) -> Result<(), String> {
+    let group = group.trim();
+    if !group.is_empty() && !options.iter().any(|o| o.name == group) {
+        return Err(format!(
+            "The user group {group} does not exist or is not available to you."
+        ));
+    }
+    set_agent_field(
+        stored,
+        agent,
+        "group",
+        (!group.is_empty()).then(|| json!(group)),
+    );
+    Ok(())
+}
 
 fn assignment_entry(subscription: &str, shared: &str, profiles: &[String]) -> Value {
     let mut entry = json!({"subscription": subscription, "profiles": profiles});
@@ -424,6 +457,10 @@ pub struct AgentRow {
     pub missing_profiles: Vec<String>,
     /// Effective skill sets (from its profiles).
     pub skillsets: Vec<String>,
+    /// User group it is shared with (empty: private).
+    pub group: String,
+    /// The group no longer exists or is no longer available (the agent is private).
+    pub group_missing: bool,
     pub activity: Activity,
 }
 
@@ -567,6 +604,8 @@ impl AgentsPage {
             profiles: vec![],
             missing_profiles: vec![],
             skillsets: vec![],
+            group: String::new(),
+            group_missing: false,
             activity: Activity::default(),
         }
     }
@@ -585,6 +624,8 @@ struct AgentsPage {
     profiles: Vec<ProfileOption>,
     subscriptions: Vec<SubscriptionOption>,
     shared_providers: Vec<crate::shared_providers::SharedProviderView>,
+    /// Groups an agent can be shared with.
+    user_groups: Vec<crate::groups::GroupOption>,
     error: Option<String>,
 }
 
@@ -947,7 +988,7 @@ async fn list(
     let server = st.0.config.multica_server_url.clone();
     // independent lookups in parallel: the Multica key + workspaces, the machines, the profiles
     let name = a.name_any();
-    let (workspaces, machines, stored, shared_all, shared_profiles) = tokio::join!(
+    let (workspaces, machines, stored, shared_all, shared_profiles, shared_groups) = tokio::join!(
         async {
             let c = client(&st, &a).await?;
             let w = c.workspaces().await.map_err(|e| multica_err(&server, e))?;
@@ -957,12 +998,14 @@ async fn list(
         crate::secrets::load_profiles(&st, &name),
         crate::shared_providers::all(&st),
         crate::shared_agent_profiles::all(&st),
+        crate::groups::all_shared(&st),
     );
     let (c, workspaces) = workspaces?;
     let machines = machines?;
     let stored =
         crate::shared_agent_profiles::for_agents(&stored?, &shared_profiles?, &user.groups);
     let shared_providers = crate::shared_providers::system_views(&shared_all?, &user.groups, false);
+    let user_groups = crate::groups::options(&stored, &shared_groups?, &user.groups);
     let statuses = if crate::subscriptions::subscriptions_of(&stored)
         .iter()
         .any(|s| s.is_login_file())
@@ -1010,8 +1053,11 @@ async fn list(
         };
         let rt = runtimes.iter().find(|r| r.id == ag.runtime_id);
         let skillsets = effective_skillsets(&stored, &profiles);
+        let group = group_of(&stored, &ag.id);
         agents.push(AgentRow {
             skillsets,
+            group_missing: !group.is_empty() && !user_groups.iter().any(|o| o.name == group),
+            group,
             missing_profiles: profiles
                 .iter()
                 .filter(|p| !stored.contains_key(*p))
@@ -1048,6 +1094,7 @@ async fn list(
         profiles: profile_options(&stored, user.csrf.as_bytes()),
         subscriptions: subscription_options(&stored, user.csrf.as_bytes(), &statuses),
         shared_providers,
+        user_groups,
         workspaces: workspaces
             .iter()
             .map(|w| (w.id.clone(), w.name.clone()))
@@ -1174,8 +1221,16 @@ async fn detail(
     let shared_key_var =
         (!shared.is_empty() && !shared_missing).then(|| api::pi_shared_provider::key_var(&shared));
     let skillsets = effective_skillsets(&stored, &profiles);
+    let group = group_of(&stored, &id);
+    let user_groups = crate::groups::options(
+        &stored,
+        &crate::groups::all_shared(&st).await?,
+        &user.groups,
+    );
     let row = AgentRow {
         skillsets,
+        group_missing: !group.is_empty() && !user_groups.iter().any(|o| o.name == group),
+        group,
         missing_profiles: profiles
             .iter()
             .filter(|p| !stored.contains_key(*p))
@@ -1390,6 +1445,9 @@ struct AgentForm {
     auto_compact_threshold: String,
     #[serde(default)]
     instructions: String,
+    /// Sharing: a user group (`user-<name>` or a shared group), empty = private.
+    #[serde(default)]
+    group: String,
     /// Checkboxes `profile:<name>`.
     #[serde(flatten)]
     extra: BTreeMap<String, String>,
@@ -1621,6 +1679,15 @@ async fn create(
         &user.groups,
     );
     let picked = f.picked(&view);
+    let user_groups = crate::groups::options(
+        &stored,
+        &crate::groups::all_shared(&st).await?,
+        &user.groups,
+    );
+    if let Err(e) = set_group(&mut stored, "__validated__", &f.group, &user_groups) {
+        return Ok(back(&f.ws, Some(&e)));
+    }
+    set_agent_field(&mut stored, "__validated__", "group", None);
     let (subscription, shared) = split_choice(&f.subscription);
     let shared_provider = shared_resource(&shared_all, &shared);
     if let Err(e) = checked_chain(
@@ -1659,6 +1726,8 @@ async fn create(
                 return Ok(back(&f.ws, Some(&multica_err(&server, e).1)));
             }
             set_assignment(&mut stored, &ag.id, &subscription, &shared, &picked);
+            set_group(&mut stored, &ag.id, &f.group, &user_groups)
+                .map_err(|e| AppError(StatusCode::BAD_REQUEST, e))?;
             set_handoff_threshold(&mut stored, &ag.id, &f.handoff_direct_max_tokens)
                 .map_err(|e| AppError(StatusCode::BAD_REQUEST, e))?;
             set_auto_compact_threshold(&mut stored, &ag.id, &f.auto_compact_threshold)
@@ -1720,6 +1789,20 @@ async fn update(
         &user.groups,
     );
     let profiles = f.picked(&view);
+    let user_groups = crate::groups::options(
+        &stored,
+        &crate::groups::all_shared(&st).await?,
+        &user.groups,
+    );
+    let previous_group = group_of(&stored, &id);
+    let group = f.group.trim().to_string();
+    // keep a group that is no longer offered as long as the user does not change it
+    if group != previous_group || previous_group.is_empty() {
+        if let Err(e) = set_group(&mut stored, "__validated__", &group, &user_groups) {
+            return Ok(back(&f.ws, Some(&e)));
+        }
+        set_agent_field(&mut stored, "__validated__", "group", None);
+    }
     let (subscription, shared, _) = assignment_of(&stored, &id);
     let shared_provider = shared_resource(&shared_all, &shared);
     if let Err(e) =
@@ -1765,7 +1848,20 @@ async fn update(
     if let Err(e) = c.update_agent(&f.ws, &id, &patch).await {
         return Ok(back(&f.ws, Some(&multica_err(&server, e).1)));
     }
+    // made private again: the controller only manages agents that have a group
+    if group.is_empty() && !previous_group.is_empty() {
+        let private = multica_client::member_permission(&[]);
+        if let Err(e) = c.update_agent(&f.ws, &id, &private).await {
+            return Ok(back(&f.ws, Some(&multica_err(&server, e).1)));
+        }
+    }
     set_assignment(&mut stored, &id, &subscription, &shared, &profiles);
+    set_agent_field(
+        &mut stored,
+        &id,
+        "group",
+        (!group.is_empty()).then(|| json!(group)),
+    );
     set_handoff_threshold(&mut stored, &id, &f.handoff_direct_max_tokens)
         .map_err(|e| AppError(StatusCode::BAD_REQUEST, e))?;
     set_auto_compact_threshold(&mut stored, &id, &f.auto_compact_threshold)
@@ -1778,7 +1874,7 @@ async fn update(
             &user,
             "agent.update",
             &id,
-            format!("{} profiles={value}", current.name),
+            format!("{} profiles={value} group={group}", current.name),
         ))
         .await;
     Ok(back(&f.ws, None))
@@ -2979,6 +3075,28 @@ models:
         set_auto_compact_threshold(&mut st, "ag-3", "90%").unwrap();
         set_auto_compact_threshold(&mut st, "ag-3", "").unwrap();
         assert!(st[crate::secrets::AGENTS_ENTRY].get("ag-3").is_none());
+    }
+
+    #[test]
+    fn group_is_checked_and_kept_by_assignment_changes() {
+        let opts = [crate::groups::GroupOption {
+            name: "user-team".into(),
+            description: String::new(),
+            members: 2,
+            shared: false,
+        }];
+        let mut st = BTreeMap::new();
+        assert!(set_group(&mut st, "ag-1", "ops", &opts).is_err());
+        set_group(&mut st, "ag-1", "user-team", &opts).unwrap();
+        // an entry with only a group stays, and a new assignment keeps it
+        set_assignment(&mut st, "ag-1", "", "", &[]);
+        assert_eq!(group_of(&st, "ag-1"), "user-team");
+        set_assignment(&mut st, "ag-1", "max", "", &[]);
+        assert_eq!(group_of(&st, "ag-1"), "user-team");
+        set_group(&mut st, "ag-1", "", &opts).unwrap();
+        assert_eq!(group_of(&st, "ag-1"), "");
+        set_assignment(&mut st, "ag-1", "", "", &[]);
+        assert!(!st.contains_key(crate::secrets::AGENTS_ENTRY));
     }
 
     #[test]

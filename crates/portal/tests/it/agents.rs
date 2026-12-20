@@ -762,3 +762,75 @@ async fn groups_page_lists_shared_and_saves_own_groups() {
         [json!({"team": {"description": "Mine", "members": ["bob@x.io", "carol@x.io"]}})]
     );
 }
+
+#[tokio::test]
+async fn agents_are_shared_with_one_user_group() {
+    let k = kube().await;
+    let m = multica().await;
+    let s = Session::new(
+        "kanidm",
+        "sub-1",
+        "alice@example.org",
+        "Alice",
+        false,
+        Duration::from_secs(600),
+    );
+    let page = Request::get("/agents?ws=ws-1")
+        .header(header::COOKIE, cookie(&s))
+        .body(Body::empty())
+        .unwrap();
+    let (st, _, body) = call(app(&k.uri(), &m.uri()), page).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(
+        body.contains("Private (only you)") && body.contains("value=\"reviewers\""),
+        "{body}"
+    );
+    let (_, loc, _) = call(
+        app(&k.uri(), &m.uri()),
+        post(
+            "/agents/ag-1",
+            &s,
+            "ws=ws-1&name=Coder&model=opus&group=user-nope",
+        ),
+    )
+    .await;
+    let loc = loc.unwrap();
+    assert!(loc.contains("not") && loc.contains("available"), "{loc}");
+    let (_, loc, _) = call(
+        app(&k.uri(), &m.uri()),
+        post(
+            "/agents/ag-1",
+            &s,
+            "ws=ws-1&name=Coder&model=opus&group=reviewers",
+        ),
+    )
+    .await;
+    assert_eq!(loc.as_deref(), Some("/agents?ws=ws-1"));
+    use base64::Engine;
+    let maps: Vec<serde_json::Value> = common::applied(&k)
+        .await
+        .into_iter()
+        .filter(|(p, _)| p.ends_with("/secrets/envp-alice-1"))
+        .filter_map(|(_, b)| b["data"]["agents.map"].as_str().map(String::from))
+        .map(|b| {
+            serde_json::from_slice(&base64::engine::general_purpose::STANDARD.decode(b).unwrap())
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(maps.len(), 1, "{maps:?}");
+    assert_eq!(maps[0]["ag-1"]["group"], "reviewers");
+    // the agent was not private before: no permission change from the portal (the controller
+    // applies the group)
+    let puts: Vec<serde_json::Value> = m
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.method.as_str() == "PUT")
+        .map(|r| serde_json::from_slice(&r.body).unwrap())
+        .collect();
+    assert!(
+        puts.iter().all(|b| b.get("permission_mode").is_none()),
+        "{puts:?}"
+    );
+}
