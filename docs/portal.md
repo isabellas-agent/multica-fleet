@@ -386,9 +386,11 @@ collected or shown.
   (`crates/portal/src/limits.rs`, cached 5 min per credential, last good answer kept when a request
   fails): Claude's OAuth usage endpoint for `CLAUDE_CODE_OAUTH_TOKEN` (and a Pi/Oh My Pi login
   file's valid `anthropic` OAuth access token — never refreshed), OpenCode Go's usage endpoint for
-  `OPENCODE_API_KEY` and the `opencode-go` key of a login file. Every subscription is shown once,
-  also when no machine runs. Only when the portal has no answer, a machine's report of the same
-  subscription is used (`fleet-agent` labels profile tokens `agent profile sub_<cli>_<name>`).
+  `OPENCODE_API_KEY` and the `opencode-go` key of a login file. Each credential key is shown once,
+  also when no machine runs; subscriptions using the same key are bundled in one entry with their
+  names listed (e.g. `opencode-go`, `pi-opencode-go`). Only when the portal has no answer, a
+  machine's report of the same subscription is used (`fleet-agent` labels profile tokens
+  `agent profile sub_<cli>_<name>`).
   Endpoints: `FLEET_PORTAL_CLAUDE_LIMITS_URL`, `FLEET_PORTAL_OPENCODE_GO_URL` (`off` disables).
 - **Machines: only their own CLI logins.** `fleet-agent`'s `GET /v1/usage`
   (`crates/fleet-agent/src/usage.rs`) finds the logins on the machine — Claude's `.credentials.json`

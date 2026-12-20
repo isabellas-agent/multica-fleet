@@ -248,70 +248,165 @@ pub fn subscription_sources(sources: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// The usage of one configured subscription, shown once.
-pub struct SubscriptionUsage {
+/// One subscription name in a usage bundle (several subscriptions can share one credential).
+pub struct UsageName {
     pub name: String,
     pub harness: String,
     pub cli: String,
+}
+
+/// The usage of one credential key, shared by every subscription that uses it (or a
+/// subscription without a key to ask).
+pub struct SubscriptionUsage {
+    pub names: Vec<UsageName>,
     /// `(collector, limits)`: "Plan limits" (Claude), "OpenCode Go".
     pub groups: Vec<(&'static str, GroupView)>,
     pub note: Option<String>,
 }
 
-/// One entry per subscription: its limit windows as the portal asked them (`own`, per
-/// subscription id), else from the first machine that reports them (a fresh answer preferred
-/// over a stale or failed one).
+impl SubscriptionUsage {
+    pub fn avatar_harness(&self) -> &str {
+        self.names
+            .first()
+            .map(|n| n.harness.as_str())
+            .unwrap_or_default()
+    }
+
+    pub fn avatar_char(&self) -> char {
+        self.names
+            .first()
+            .and_then(|n| n.name.chars().next())
+            .unwrap_or('?')
+    }
+}
+
+struct KeyUsage {
+    label: &'static str,
+    ids: Vec<String>,
+    names: Vec<UsageName>,
+    found: Vec<LimitGroup>,
+}
+
+fn subscription_note(sub: &crate::subscriptions::Subscription) -> String {
+    if matches!(sub.harness.as_str(), "claude" | "opencode" | "pi" | "omp") {
+        "No plan limits to show for this credential (only Claude subscription logins and OpenCode Go keys have them; a `claude setup-token` token cannot read plan limits).".to_string()
+    } else {
+        format!("No usage source for {} yet.", sub.harness_label())
+    }
+}
+
+/// One entry per distinct credential key: subscriptions sharing the same key are bundled and
+/// listed by name. Its limit windows come from the portal (`own`, per subscription id), else
+/// from the first machine that reports them (a fresh answer preferred over a stale/failed one).
+/// Subscriptions without a usage group get a note in their own entry.
 pub fn subscription_usage(
     subs: &[crate::subscriptions::Subscription],
     own: &std::collections::BTreeMap<String, Vec<(&'static str, LimitGroup)>>,
     payloads: &[&Value],
     now: f64,
 ) -> Vec<SubscriptionUsage> {
-    let collectors: [(&str, &'static str); 2] = [
-        ("claude_limits", crate::limits::CLAUDE_LABEL),
-        ("opencode_go", crate::limits::GO_LABEL),
-    ];
-    subs.iter()
-        .map(|sub| {
-            let mut groups = vec![];
-            let mine = own.get(&sub.id).map(Vec::as_slice).unwrap_or_default();
-            for (key, label) in collectors {
-                let found: Vec<LimitGroup> = mine
-                    .iter()
-                    .filter(|(l, _)| *l == label)
-                    .map(|(_, g)| g.clone())
-                    .chain(
-                        payloads
-                            .iter()
-                            .flat_map(|p| parse_list::<LimitGroup>(p.get(key)).0)
-                            .filter(|g| subscription_sources(&g.sources).contains(&sub.id)),
-                    )
-                    .collect();
-                let best = found
-                    .iter()
-                    .find(|g| g.error.is_none())
-                    .or_else(|| found.iter().find(|g| !g.windows.is_empty()))
-                    .or(found.first());
-                if let Some(g) = best {
-                    groups.push((label, group_view(g, "", now)));
-                }
-            }
-            let note = if !groups.is_empty() {
-                None
-            } else if matches!(sub.harness.as_str(), "claude" | "opencode" | "pi" | "omp") {
-                Some("No plan limits to show for this credential (only Claude subscription logins and OpenCode Go keys have them; a `claude setup-token` token cannot read plan limits).".to_string())
-            } else {
-                Some(format!("No usage source for {} yet.", sub.harness_label()))
+    use plan_limits::Kind;
+
+    let claude_payloads: Vec<LimitGroup> = payloads
+        .iter()
+        .flat_map(|p| parse_list::<LimitGroup>(p.get("claude_limits")).0)
+        .collect();
+    let go_payloads: Vec<LimitGroup> = payloads
+        .iter()
+        .flat_map(|p| parse_list::<LimitGroup>(p.get("opencode_go")).0)
+        .collect();
+    let mut keys: Vec<KeyUsage> = vec![];
+    let mut key_index: std::collections::BTreeMap<(Kind, String), usize> =
+        std::collections::BTreeMap::new();
+    for sub in subs {
+        let creds = crate::limits::credentials(sub, now);
+        if creds.is_empty() {
+            continue;
+        }
+        for (kind, cred) in creds {
+            let label = match kind {
+                Kind::Claude => crate::limits::CLAUDE_LABEL,
+                Kind::Go => crate::limits::GO_LABEL,
             };
-            SubscriptionUsage {
+            let idx = match key_index.get(&(kind, cred.clone())) {
+                Some(&i) => i,
+                None => {
+                    let i = keys.len();
+                    key_index.insert((kind, cred), i);
+                    keys.push(KeyUsage {
+                        label,
+                        ids: vec![],
+                        names: vec![],
+                        found: vec![],
+                    });
+                    i
+                }
+            };
+            let acc = &mut keys[idx];
+            if !acc.ids.contains(&sub.id) {
+                acc.ids.push(sub.id.clone());
+                acc.names.push(UsageName {
+                    name: sub.name.clone(),
+                    harness: sub.harness.clone(),
+                    cli: sub.harness_label(),
+                });
+            }
+            if let Some(g) = own.get(&sub.id).and_then(|groups| {
+                groups
+                    .iter()
+                    .find(|(l, _)| *l == label)
+                    .map(|(_, g)| g.clone())
+            }) {
+                acc.found.push(g);
+            }
+            let machine = match kind {
+                Kind::Claude => &claude_payloads,
+                Kind::Go => &go_payloads,
+            };
+            acc.found.extend(
+                machine
+                    .iter()
+                    .filter(|g| subscription_sources(&g.sources).contains(&sub.id))
+                    .cloned(),
+            );
+        }
+    }
+    let mut out = vec![];
+    let mut shown: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for acc in keys {
+        let best = acc
+            .found
+            .iter()
+            .find(|g| g.error.is_none())
+            .or_else(|| acc.found.iter().find(|g| !g.windows.is_empty()))
+            .or_else(|| acc.found.first());
+        let Some(g) = best else {
+            continue;
+        };
+        for id in &acc.ids {
+            shown.insert(id.clone());
+        }
+        out.push(SubscriptionUsage {
+            names: acc.names,
+            groups: vec![(acc.label, group_view(g, "", now))],
+            note: None,
+        });
+    }
+    for sub in subs {
+        if shown.contains(&sub.id) {
+            continue;
+        }
+        out.push(SubscriptionUsage {
+            names: vec![UsageName {
                 name: sub.name.clone(),
                 harness: sub.harness.clone(),
                 cli: sub.harness_label(),
-                groups,
-                note,
-            }
-        })
-        .collect()
+            }],
+            groups: vec![],
+            note: Some(subscription_note(sub)),
+        });
+    }
+    out
 }
 
 /// Turns the machine's `/v1/usage` answer into the page's view: its own logins only.
@@ -529,11 +624,22 @@ mod tests {
         ]});
         let b = json!({"claude_limits": [group(json!(["agent profile gh, sub_claude_max"]), 20.0, Value::Null)],
                        "opencode_go": {"error": "boom"}});
-        let sub = |name: &str, harness: &str| crate::subscriptions::Subscription {
-            id: format!("{harness}_{name}"),
-            name: name.into(),
-            harness: harness.into(),
-            ..Default::default()
+        let sub = |name: &str, harness: &str| {
+            let vars = if harness == "claude" {
+                std::collections::BTreeMap::from([(
+                    "CLAUDE_CODE_OAUTH_TOKEN".to_string(),
+                    format!("tok-{name}"),
+                )])
+            } else {
+                std::collections::BTreeMap::new()
+            };
+            crate::subscriptions::Subscription {
+                id: format!("{harness}_{name}"),
+                name: name.into(),
+                harness: harness.into(),
+                vars,
+                ..Default::default()
+            }
         };
         let subs = [
             sub("max", "claude"),
@@ -565,8 +671,10 @@ mod tests {
             vec![(crate::limits::CLAUDE_LABEL, own_group)],
         )]);
         let u = subscription_usage(&subs, &own, &[], now);
-        assert_eq!(u[2].groups[0].1.windows[0].percent_text, "7%");
-        assert!(u[0].note.as_deref().unwrap().contains("No plan limits"));
+        assert_eq!(u[0].names[0].name, "idle");
+        assert_eq!(u[0].groups[0].1.windows[0].percent_text, "7%");
+        let max = u.iter().find(|u| u.names[0].name == "max").unwrap();
+        assert!(max.note.as_deref().unwrap().contains("No plan limits"));
         // the machine section keeps only its own logins
         let m = machine_usage("web", "web", &a, now);
         assert_eq!(m.claude.len(), 1);
@@ -575,6 +683,69 @@ mod tests {
             subscription_sources(&["agent profile gh, sub_a".into(), "claude".into()]),
             ["a"]
         );
+    }
+
+    #[test]
+    fn subscriptions_sharing_a_key_are_bundled() {
+        let now = 1797268800.0;
+        let sub = |name: &str, harness: &str| crate::subscriptions::Subscription {
+            id: format!("{harness}_{name}"),
+            name: name.into(),
+            harness: harness.into(),
+            vars: std::collections::BTreeMap::from([(
+                "OPENCODE_API_KEY".to_string(),
+                "sk-opencode-shared-key".to_string(),
+            )]),
+            ..Default::default()
+        };
+        let subs = [sub("opencode-go", "opencode"), sub("pi-opencode-go", "pi")];
+        // portal answers from the two subscriptions, same key: one entry, both names
+        let group = |pct: f64| LimitGroup {
+            key_hint: "…abcd".into(),
+            checked_at: Some(now),
+            windows: vec![Window {
+                id: "rolling".into(),
+                label: "5 hours".into(),
+                percent: pct,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let own = std::collections::BTreeMap::from([
+            (
+                "opencode_opencode-go".to_string(),
+                vec![(crate::limits::GO_LABEL, group(1.0))],
+            ),
+            (
+                "pi_pi-opencode-go".to_string(),
+                vec![(crate::limits::GO_LABEL, group(1.0))],
+            ),
+        ]);
+        let u = subscription_usage(&subs, &own, &[], now);
+        assert_eq!(u.len(), 1);
+        assert_eq!(
+            u[0].names
+                .iter()
+                .map(|n| (n.name.as_str(), n.cli.as_str()))
+                .collect::<Vec<_>>(),
+            [("opencode-go", "OpenCode"), ("pi-opencode-go", "Pi")]
+        );
+        assert_eq!(u[0].groups.len(), 1);
+        assert_eq!(u[0].groups[0].0, "OpenCode Go");
+        assert_eq!(u[0].groups[0].1.windows[0].percent_text, "1%");
+        assert!(u[0].groups[0].1.via.contains("key …abcd"));
+
+        // machine fallback: the combined profile source matches both subscriptions once
+        let payload = json!({"opencode_go": [{
+            "id": "k", "key_hint": "…abcd", "checked_at": now,
+            "sources": ["agent profile sub_opencode_opencode-go, sub_pi_pi-opencode-go"],
+            "windows": [{"id": "rolling", "label": "5 hours", "percent": 17}]
+        }]});
+        let u = subscription_usage(&subs, &std::collections::BTreeMap::new(), &[&payload], now);
+        assert_eq!(u.len(), 1);
+        assert_eq!(u[0].names.len(), 2);
+        assert_eq!(u[0].groups.len(), 1);
+        assert_eq!(u[0].groups[0].1.windows[0].percent_text, "17%");
     }
 
     #[test]
