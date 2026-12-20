@@ -120,15 +120,6 @@ const OPENCODE_CREDS: &[Credential] = &[Credential {
 
 const PI_CREDS: &[Credential] = &[
     Credential {
-        id: "claude-token",
-        var: ANTHROPIC_OAUTH_TOKEN_VAR,
-        kind: CredKind::Secret,
-        field: "Claude token",
-        hint: "Recommended: run `claude setup-token` in a login terminal and paste the sk-ant-… token. It does not rotate and works on every machine.",
-        login: Some("claude"),
-        non_rotating: true,
-    },
-    Credential {
         id: "login-file",
         var: "PI_AUTH_JSON",
         kind: CredKind::LoginFile(".pi/agent/auth.json"),
@@ -137,18 +128,18 @@ const PI_CREDS: &[Credential] = &[
         login: Some("pi"),
         non_rotating: false,
     },
+    Credential {
+        id: "api-key",
+        var: "OPENCODE_API_KEY",
+        kind: CredKind::Secret,
+        field: "OPENCODE_API_KEY",
+        hint: "An OpenCode Zen / Go API key. It does not rotate and works on every machine.",
+        login: None,
+        non_rotating: true,
+    },
 ];
 
 const OMP_CREDS: &[Credential] = &[
-    Credential {
-        id: "claude-token",
-        var: ANTHROPIC_OAUTH_TOKEN_VAR,
-        kind: CredKind::Secret,
-        field: "Claude token",
-        hint: "Recommended: run `claude setup-token` in a login terminal and paste the sk-ant-… token. It does not rotate and works on every machine.",
-        login: Some("claude"),
-        non_rotating: true,
-    },
     Credential {
         id: "login-file",
         var: "OMP_AUTH_JSON",
@@ -157,6 +148,15 @@ const OMP_CREDS: &[Credential] = &[
         hint: "OAuth login: run omp in a login terminal and log in with /login, then take its login file from that machine (or paste it). Tied to one machine: sharing copies across machines can log the others out.",
         login: Some("omp"),
         non_rotating: false,
+    },
+    Credential {
+        id: "api-key",
+        var: "OPENCODE_API_KEY",
+        kind: CredKind::Secret,
+        field: "OPENCODE_API_KEY",
+        hint: "An OpenCode Zen / Go API key. It does not rotate and works on every machine.",
+        login: None,
+        non_rotating: true,
     },
 ];
 
@@ -1095,12 +1095,12 @@ mod tests {
         assert_eq!(pi.machine.as_deref(), Some("web"));
         assert_eq!(pi.credential_summary(), "login file ~/.pi/agent/auth.json");
         assert_eq!(pi.value()["machine"], "web");
-        // preferred non-rotating options come first: Pi Claude token, Codex OpenAI key
+        // Pi: login file or OpenCode key (no Claude token option); Codex OpenAI key
         let pi_token = check(
             "p2",
             "pi",
-            "claude-token",
-            "sk-ant-oat01-abcdef0123456789",
+            "api-key",
+            "sk-opencode-abcdef0123456789",
             None,
             None,
             None,
@@ -1109,8 +1109,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            pi_token.vars[ANTHROPIC_OAUTH_TOKEN_VAR],
-            "sk-ant-oat01-abcdef0123456789"
+            pi_token.vars["OPENCODE_API_KEY"],
+            "sk-opencode-abcdef0123456789"
         );
         let codex = check(
             "c",

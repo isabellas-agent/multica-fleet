@@ -663,9 +663,11 @@ async fn subscriptions() {
         "{body}"
     );
     assert!(!body.contains("data-kv"), "{body}");
-    // preferred non-rotating options first: Pi Claude token, Codex API key
+    // first options: Pi login file (no Claude token option), Codex API key
     assert!(
-        body.contains(r#"name="method_pi" value="claude-token" checked"#),
+        body.contains(r#"name="method_pi" value="login-file" checked"#)
+            && !body.contains(r#"value="claude-token""#)
+            && body.contains(r#"name="method_pi" value="api-key""#),
         "{body}"
     );
     assert!(

@@ -201,8 +201,8 @@ non-rotating credential first and its OAuth login file second:
 | Claude Code | token from `claude setup-token` (whitespace from line wraps removed, `sk-ant-` checked), stored as `CLAUDE_CODE_OAUTH_TOKEN` | — |
 | OpenCode | OpenCode Zen / Go API key, stored as `OPENCODE_API_KEY` | — |
 | Codex | `OPENAI_API_KEY` (billed per API use, not the ChatGPT plan) | login file `~/.codex/auth.json` |
-| Pi | Claude token from `claude setup-token`, stored as `ANTHROPIC_OAUTH_TOKEN` | login file `~/.pi/agent/auth.json` |
-| Oh My Pi | Claude token from `claude setup-token`, stored as `ANTHROPIC_OAUTH_TOKEN` | login file `~/.omp/agent/auth.json` |
+| Pi | login file `~/.pi/agent/auth.json` | `OPENCODE_API_KEY` |
+| Oh My Pi | login file `~/.omp/agent/auth.json` | `OPENCODE_API_KEY` |
 
 A login file can be pasted, or taken from a running machine. Next to the credential block is one
 login-terminal section: a **Machine** dropdown and one **Open login terminal** button (the CLI's
