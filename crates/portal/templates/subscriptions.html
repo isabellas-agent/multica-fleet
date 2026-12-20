@@ -18,25 +18,17 @@
   {% for c in h.creds %}
   <div class="cred-detail" data-cred-option="{{ c.id }}"{% if !s.selects_in(h.id, c.id, c.first) %} hidden{% endif %}>
     <p class="hint">{{ c.hint }}</p>
-    {% if let Some(l) = c.login %}
-      {% if machines.is_empty() %}<p class="hint">Start one of your <a href="/">machines</a> to open a login terminal.</p>
-      {% else %}
-      <div class="login-terminal">
-        <label>Run login terminal on
-          <select data-login-machine="{{ l }}">{% for (name, display) in machines %}<option value="{{ name }}">{{ display }}</option>{% endfor %}</select>
-        </label>
-        <a class="button secondary" data-login-link="{{ l }}" href="/subscriptions/login?machine={% for (name, _) in machines %}{% if loop.first %}{{ name }}{% endif %}{% endfor %}&login={{ l }}" target="_blank" rel="noopener">Open login terminal ↗</a>
-      </div>
-      {% endif %}
-    {% endif %}
     {% if let Some(path) = c.file %}
     {% if !all_machines.is_empty() %}
-    <label><span>Machine this login belongs to <small class="hint">a login file is tied to one machine</small></span>
-      <select name="machine_{{ h.id }}_{{ c.id }}"><option value="">— pick a machine —</option>{% for (name, display) in all_machines %}<option value="{{ name }}"{% if s.machine_is(name) %} selected{% endif %}>{{ display }} ({{ name }})</option>{% endfor %}</select></label>
+    <label>Machine <small class="hint">a login file is tied to one machine; the login terminal runs there</small>
+      <select name="machine_{{ h.id }}_{{ c.id }}"{% if let Some(l) = c.login %} data-login-machine="{{ l }}"{% endif %}>{% for (name, display) in all_machines %}<option value="{{ name }}"{% if s.machine_is(name) %} selected{% endif %}>{{ display }} ({{ name }})</option>{% endfor %}</select></label>
+    {% if let Some(l) = c.login %}
+    <div class="login-terminal">
+      <a class="button secondary" data-login-link="{{ l }}" href="/subscriptions/login?machine={% for (name, _) in all_machines %}{% if loop.first %}{{ name }}{% endif %}{% endfor %}&login={{ l }}" target="_blank" rel="noopener">Open login terminal ↗</a>
+      <label class="check"><input type="checkbox" name="from_{{ h.id }}_{{ c.id }}" value="1"> Take <code>~/{{ path }}</code> from that machine after logging in</label>
+    </div>
     {% endif %}
-    {% if !machines.is_empty() %}
-    <label><span>Take <code>~/{{ path }}</code> from a running machine <small class="hint">after logging in there; the current shared login file wins when one exists</small></span>
-      <select name="from_{{ h.id }}_{{ c.id }}"><option value="">— no machine, paste it below —</option>{% for (name, display) in machines %}<option value="{{ name }}">{{ display }}</option>{% endfor %}</select></label>
+    {% else %}<p class="hint">Create a <a href="/">machine</a> first: a login file is tied to one.</p>
     {% endif %}
     <label>{% if machines.is_empty() %}{{ c.field }}{% else %}…or paste the file{% endif %}{% if editing %} <small>leave empty to keep the current login{% if !s.credential_summary().is_empty() %} ({{ s.credential_summary() }}){% endif %}</small>{% endif %}
       <textarea name="cred_{{ h.id }}_{{ c.id }}" rows="4" spellcheck="false" autocomplete="off" placeholder="{&quot;…&quot;: {&quot;type&quot;: &quot;oauth&quot;, …}}"></textarea></label>
@@ -52,7 +44,7 @@
 {% macro sub_form(s, editing, harnesses, machines, all_machines, csrf, err) %}
 <form method="post" action="/subscriptions" class="modal-card">
   <header class="modal-head">
-    <h2>{% if editing %}Edit subscription <code>{{ s.name }}</code>{% else %}New subscription{% endif %}</h2>
+    <h2>{% if editing %}Edit subscription <code>{{ s.display() }}</code>{% else %}New subscription{% endif %}</h2>
     <button type="button" class="icon-button" data-close-dialog aria-label="Close">×</button>
   </header>
   <div class="modal-body stack">
@@ -99,7 +91,7 @@
     <li class="item">
       <div class="agent-avatar provider-{{ s.harness }}" aria-hidden="true">{{ s.name.chars().next().unwrap_or('?') }}</div>
       <div class="item-main">
-        <div class="item-title"><strong>{{ s.name }}</strong> <span class="tag">{{ s.harness_label() }}</span></div>
+        <div class="item-title"><strong>{{ s.display() }}</strong> <span class="tag">{{ s.harness_label() }}</span></div>
         <div class="item-meta">
           <span class="tag tag-var">{{ s.credential_summary() }}</span>
           {% if s.is_login_file() %}{% if let Some(m) = s.machine %}<span class="tag" title="login file is tied to this machine">on {{ m }}</span>{% endif %}{% endif %}
@@ -113,7 +105,7 @@
       </div>
       <div class="actions end">
         <button type="button" class="secondary" data-open-dialog="sub-edit-{{ s.name }}">Edit</button>
-        <form method="post" action="/subscriptions/{{ s.name }}/delete" data-confirm="Delete subscription {{ s.name }}? Agents using it fall back to the machine's own login."><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary danger" type="submit">Delete</button></form>
+        <form method="post" action="/subscriptions/{{ s.name }}/delete" data-confirm="Delete subscription {{ s.display() }}? Agents using it fall back to the machine's own login."><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary danger" type="submit">Delete</button></form>
       </div>
       <dialog id="sub-edit-{{ s.name }}" class="modal">{% call sub_form(s, true, harnesses, machines, all_machines, user.csrf, "") %}{% endcall %}</dialog>
     </li>

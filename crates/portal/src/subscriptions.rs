@@ -261,6 +261,16 @@ pub fn harness_label(id: &str) -> String {
         .unwrap_or_else(|| id.to_string())
 }
 
+/// Display name of a subscription: `{cli}/{name}`, e.g. `claude-code/work`, `pi/home`, `omp/lab`.
+pub fn display_name(harness: &str, name: &str) -> String {
+    let cli = if harness == "claude" {
+        "claude-code"
+    } else {
+        harness
+    };
+    format!("{cli}/{name}")
+}
+
 /// Key of a subscription in the agent profiles Secret.
 pub fn entry_name(name: &str) -> String {
     format!("{SUBSCRIPTION_PREFIX}{name}")
@@ -332,6 +342,9 @@ pub struct Subscription {
 impl Subscription {
     pub fn harness_label(&self) -> String {
         harness_label(&self.harness)
+    }
+    pub fn display(&self) -> String {
+        display_name(&self.harness, &self.name)
     }
     pub fn var_names(&self) -> Vec<String> {
         self.vars.keys().cloned().collect()
@@ -867,11 +880,13 @@ async fn save(
     let chosen_cred = harness(&harness_id).and_then(|h| h.credential(&chosen_id));
     let is_login = chosen_cred.is_some_and(|c| c.needs_machine());
     let mut credential = raw_field(&format!("cred_{harness_id}_{chosen_id}"));
-    let from = raw_field(&format!("from_{harness_id}_{chosen_id}"));
     let mut machine = raw_field(&format!("machine_{harness_id}_{chosen_id}"));
-    if machine.is_empty() && !from.is_empty() {
-        machine = from.clone();
-    }
+    // the checkbox only asks to take the file from the machine chosen above
+    let from = if raw_field(&format!("from_{harness_id}_{chosen_id}")).is_empty() {
+        String::new()
+    } else {
+        machine.clone()
+    };
     let mut checked = Ok(());
     if is_login && credential.is_empty() && !from.is_empty() {
         match login_file_from(&st, &a, &from, &harness_id, f.name.trim()).await {

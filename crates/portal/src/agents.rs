@@ -467,6 +467,12 @@ fn fingerprints(vars: &BTreeMap<String, String>, key: &[u8]) -> String {
     serde_json::to_string(&fp).unwrap_or_else(|_| "{}".into())
 }
 
+impl SubscriptionOption {
+    pub fn display(&self) -> String {
+        crate::subscriptions::display_name(&self.harness, &self.name)
+    }
+}
+
 pub fn subscription_options(
     stored: &BTreeMap<String, Value>,
     key: &[u8],

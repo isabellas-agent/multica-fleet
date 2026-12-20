@@ -655,13 +655,14 @@ async fn subscriptions() {
         "{body}"
     );
     assert!(
-        body.contains(r#"<select name="from_pi_login-file">"#),
+        body.contains(r#"<input type="checkbox" name="from_pi_login-file""#),
         "{body}"
     );
     assert!(
-        body.contains(r#"<select name="machine_pi_login-file">"#),
+        body.contains(r#"<select name="machine_pi_login-file" data-login-machine="pi">"#),
         "{body}"
     );
+    assert!(!body.contains("pick a machine"), "{body}");
     assert!(!body.contains("data-kv"), "{body}");
     // first options: Pi login file (no Claude token option), Codex API key
     assert!(
@@ -736,7 +737,7 @@ async fn subscriptions() {
         post(
             "/subscriptions",
             &s,
-            "name=pi1&harness=pi&method_pi=login-file&cred_pi_login-file=&from_pi_login-file=web&machine_pi_login-file=web",
+            "name=pi1&harness=pi&method_pi=login-file&cred_pi_login-file=&from_pi_login-file=1&machine_pi_login-file=web",
         ),
     )
     .await;

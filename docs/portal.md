@@ -204,9 +204,10 @@ non-rotating credential first and its OAuth login file second:
 | Pi | login file `~/.pi/agent/auth.json` | `OPENCODE_API_KEY` |
 | Oh My Pi | login file `~/.omp/agent/auth.json` | `OPENCODE_API_KEY` |
 
-A login file can be pasted, or taken from a running machine. Next to the credential block is one
-login-terminal section: a **Machine** dropdown and one **Open login terminal** button (the CLI's
-login command, e.g. `pi` → `/login`, `codex login --device-auth`). "Take `~/<file>` from a machine"
+A login file can be pasted, or taken from a running machine. A login-file option has one **Machine**
+dropdown (defaults to the first machine; the subscription is tied to it and the login terminal runs
+there), an **Open login terminal** button (the CLI's login command, e.g. `pi` → `/login`,
+`codex login --device-auth`) and a checkbox "Take `~/<file>` from that machine", which
 makes the portal read the current login file from that machine (`fleet-agent`
 `GET /v1/login-file?cli=&sub=`, only these three paths; when the subscription already has a shared
 file on the machine that file wins, otherwise the CLI's home file is used). It must be a non-empty
@@ -457,3 +458,6 @@ The audit log has its own page (`/audit`, admins) with filters for action and ac
   "Nix garbage collection" (`nix-collect-garbage --delete-older-than <d>d`) via `POST /v1/maintenance`
   (closed set of actions, numeric parameters only). Both write audit events
   (`machine.workspace_delete`, `machine.maintenance`).
+
+Subscriptions are shown everywhere as `{cli}/{name}` (`claude-code/work`, `codex/x`, `pi/home`,
+`omp/lab`); the stored name is only `{name}`.

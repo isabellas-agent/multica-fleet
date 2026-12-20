@@ -406,12 +406,12 @@ dialog.modal[open] { animation: pop .14s ease-out; }
 
 .activity { min-height: 14rem; max-height: 65vh; }
 .activity-head { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; margin-bottom: .9rem; }
-.activity-what { font-weight: 600; }
+.activity-what { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
 .steps { list-style: none; margin: 0; padding: 0; display: grid; gap: .45rem; }
-.step { display: grid; grid-template-columns: 6.5rem 1fr; gap: .75rem; padding: .45rem .7rem; border-radius: var(--radius-sm); background: var(--surface-2); font-size: .9rem; }
+.step { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); gap: .75rem; padding: .45rem .7rem; min-width: 0; border-radius: var(--radius-sm); background: var(--surface-2); font-size: .9rem; }
 .step-label { font-family: var(--mono); font-size: .78rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.step-body { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
-.step-text { grid-template-columns: 1fr; background: transparent; padding-left: 0; }
+.step-body { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; min-width: 0; max-width: 100%; }
+.step-text { grid-template-columns: minmax(0, 1fr); background: transparent; padding-left: 0; }
 .step-tool .step-label { color: var(--accent); font-weight: 600; }
 .step-tool .step-body { font-family: var(--mono); font-size: .82rem; }
 .step-result .step-body { font-family: var(--mono); font-size: .8rem; color: var(--muted); }
@@ -420,9 +420,9 @@ dialog.modal[open] { animation: pop .14s ease-out; }
 .step-error .step-label, .step-error .step-body { color: var(--bad); }
 
 .live-head { padding: .7rem 1.25rem 0; margin: 0; }
-.live-console { display: grid; gap: .3rem; align-content: start; background: #0d1117; color: #d6dde6; font-family: var(--mono); margin: .6rem 1.25rem 1rem; border-radius: var(--radius-sm); padding: .8rem; }
-.live-console .step { background: transparent; padding: .1rem 0; font-size: .82rem; grid-template-columns: 5rem 1fr; }
-.live-console .step-text { grid-template-columns: 1fr; }
+.live-console { display: grid; min-width: 0; overflow-x: hidden; gap: .3rem; align-content: start; background: #0d1117; color: #d6dde6; font-family: var(--mono); margin: .6rem 1.25rem 1rem; border-radius: var(--radius-sm); padding: .8rem; }
+.live-console .step { background: transparent; padding: .1rem 0; font-size: .82rem; grid-template-columns: 5rem minmax(0, 1fr); }
+.live-console .step-text { grid-template-columns: minmax(0, 1fr); }
 .live-console .step-label, .live-console .step-result .step-body { color: #8b98a8; }
 .live-console .step-tool .step-label { color: #7fb2ff; }
 .live-console .step-error .step-label, .live-console .step-error .step-body { color: #ff8a8a; }
@@ -438,7 +438,7 @@ progress.meter.meter-full::-moz-progress-bar { background: var(--bad); }
 @media (max-width: 720px) {
   .item { flex-wrap: wrap; }
   .item .actions.end { width: 100%; justify-content: flex-start; }
-  .step { grid-template-columns: 1fr; gap: .2rem; }
+  .step { grid-template-columns: minmax(0, 1fr); gap: .2rem; }
 }
 .model-picker { display: block; }
 .model-picker select { width: 100%; }

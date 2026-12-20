@@ -24,7 +24,7 @@
       <label class="full">Subscription <small>the login of its CLI (<a href="/subscriptions">manage</a>)</small>
         <select name="subscription" data-subscription{% if editing %} data-provider="{{ ag.provider }}"{% else %} required{% endif %}>
           {% if !editing %}<option value="" data-vars="{}" disabled selected hidden>Select a subscription…</option>{% else if ag.subscription.is_empty() && ag.shared.is_empty() && !ag.subscription_missing %}<option value="" data-vars="{}" selected>None — the machine's own login of the CLI</option>{% endif %}
-          {% for s in subscriptions %}{% if !editing || s.harness == ag.provider %}<option value="{{ s.name }}" data-harness="{{ s.harness }}"{% if !s.machine.is_empty() %} data-machine="{{ s.machine }}"{% endif %} data-profile="{{ s.label }}" data-vars="{{ s.fingerprints }}"{% if s.name == ag.subscription %} selected{% endif %}>{{ s.name }}{% if !s.status_note.is_empty() %} [{{ s.status_note }}]{% endif %}</option>{% endif %}{% endfor %}
+          {% for s in subscriptions %}{% if !editing || s.harness == ag.provider %}<option value="{{ s.name }}" data-harness="{{ s.harness }}"{% if !s.machine.is_empty() %} data-machine="{{ s.machine }}"{% endif %} data-profile="{{ s.label }}" data-vars="{{ s.fingerprints }}"{% if s.name == ag.subscription %} selected{% endif %}>{{ s.display() }}{% if !s.status_note.is_empty() %} [{{ s.status_note }}]{% endif %}</option>{% endif %}{% endfor %}
           {% if !shared_providers.is_empty() && (!editing || ag.provider == "pi" || ag.provider == "omp") %}
           <optgroup label="Shared providers (no subscription needed)">
             {% for p in shared_providers %}<option value="shared:{{ p.name }}" data-harness="pi omp" data-profile="shared:{{ p.name }}" data-vars="{}"{% if p.name == ag.shared %} selected{% endif %}>⚡ {{ p.display_name }}{% if !p.description.is_empty() %} — {{ p.description }}{% endif %}</option>{% endfor %}
@@ -100,7 +100,7 @@
         <div class="item-meta">
           <span class="meta">{{ ag.provider }}{% if !ag.model.is_empty() %} · {{ ag.model }}{% endif %}{% if !ag.thinking_level.is_empty() %} · thinking {{ ag.thinking_level }}{% endif %}</span>
           <span class="meta">on <a href="/machines/{{ ag.machine }}">{{ ag.machine }}</a></span>
-          {% if !ag.subscription.is_empty() %}{% if ag.subscription_missing %}<span class="tag tag-missing" title="subscription does not exist">{{ ag.subscription }}?</span>{% else %}<span class="tag tag-sub" title="subscription">★ {{ ag.subscription }}</span>{% endif %}{% endif %}
+          {% if !ag.subscription.is_empty() %}{% if ag.subscription_missing %}<span class="tag tag-missing" title="subscription does not exist">{{ ag.subscription }}?</span>{% else %}<span class="tag tag-sub" title="subscription">★ {{ crate::subscriptions::display_name(ag.provider, ag.subscription) }}</span>{% endif %}{% endif %}
           {% if !ag.shared.is_empty() %}{% if ag.shared_missing %}<span class="tag tag-missing" title="shared provider does not exist or is not available">{{ ag.shared }}?</span>{% else %}<span class="tag tag-shared" title="shared provider">⚡ {{ ag.shared }}</span>{% endif %}{% endif %}
           {% for p in ag.profiles %}<span class="tag tag-profile">{{ p }}</span>{% endfor %}
           {% for k in ag.skillsets %}<span class="tag" title="skill set">✦ {{ k }}</span>{% endfor %}

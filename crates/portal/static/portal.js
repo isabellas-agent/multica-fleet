@@ -527,7 +527,7 @@
     }
     if (e.target.matches && e.target.matches('select[data-login-machine]')) {
       var login = e.target.getAttribute('data-login-machine');
-      var box = e.target.closest('.login-terminal');
+      var box = e.target.closest('.cred-detail');
       var a = box && box.querySelector('[data-login-link]');
       if (a) a.setAttribute('href', '/subscriptions/login?machine=' + encodeURIComponent(e.target.value) + '&login=' + encodeURIComponent(login));
     }
@@ -632,7 +632,7 @@
       var cli = b.getAttribute('data-cred-for');
       if (form && form.querySelector('input[name=method_' + cli + ']')) showCredOption(b);
     });
-    document.querySelectorAll('.login-terminal').forEach(function (box) {
+    document.querySelectorAll('.cred-detail').forEach(function (box) {
       var sel = box.querySelector('select[data-login-machine]');
       var a = box.querySelector('[data-login-link]');
       if (sel && a) a.setAttribute('href', '/subscriptions/login?machine=' + encodeURIComponent(sel.value) + '&login=' + encodeURIComponent(a.getAttribute('data-login-link')));
