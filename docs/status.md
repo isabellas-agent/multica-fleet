@@ -6,13 +6,14 @@ What the code does today and what is still open. History lives in the git log an
 
 | Area | Notes |
 |---|---|
-| CRDs | `Account`, `Machine`, `MachineProfile`, `McpServer`, `PiSharedProvider`, `SharedSkillset`; `crdgen` keeps `charts/multica-fleet/crds/crds.yaml` generated (a test fails when stale) |
+| CRDs | `Account`, `Machine`, `MachineProfile`, `McpServer`, `PiSharedProvider`, `SharedSkillset`, `SharedAgentProfile`; `crdgen` keeps `charts/multica-fleet/crds/crds.yaml` generated (a test fails when stale) |
 | Configuration | `FLEET_*` variables with defaults and validation in `crates/api/src/config.rs`; chart values map into the `<release>-config` ConfigMap |
 | Account reconcile | Namespace, ServiceAccount, default-deny NetworkPolicies, quota (`pods`, `limits.cpu/memory`; no PVC count), key Secret copy, agent-profile copy with MCP servers/shared skill sets, per-account `handoff` PVC by the installation handoff mode (RWX `handoff`, RWO `handoff-rwo`, none); admin block/unblock (`blocked`, `blockedReason`, `forceStop`) enforced by the machine controller and portal gate |
 | Machine reconcile | Per-machine RWO PVCs (`home`, `data`, `docker` block device), Service, egress NetworkPolicy from profile presets, fleet-agent token Secret, StatefulSet, status/conditions, drain/update/delete, mounting the shared handoff PVC |
 | Storage and retention | Grow-only controller-owned PVCs, `Retain`/`Delete` reclaim, release markers and expiry sweep, portal "delete now" for kept volumes |
 | Agent profiles | One account Secret with `<name>.json` (`vars`, `mcpServers`, `skillsets`); an agent picks none/one/several in the `agents.map` entry (with subscription/shared provider, handoff and auto-compact thresholds); variables/MCP/skills are merged per task |
 | MCP servers and shared skill sets | Declarative `McpServer` and `SharedSkillset` in `fleet-system` filtered by OIDC groups; users can add personal HTTP MCP servers; shared sets are copied into account profiles for allowed groups |
+| Shared agent profiles | Declarative `SharedAgentProfile` in `fleet-system` (vars, Secret-backed `secretVars`, MCP servers, skill sets) filtered by OIDC groups, written to `env-profiles` as `<name>.json`; users' own profiles go there as `user-<name>.json`; portal lists them read-only and agents pick them |
 | Pi/OMP shared providers | Declarative `PiSharedProvider` resources with group access, key Secret/placeholder handling, model catalogs written to `~/.pi/agent/models.json` and `~/.omp/agent/models.yml`, selectable on the Agents page |
 | Machine image | Built from public bases (`images/machine`): Multica daemon, Claude Code/Codex/OpenCode/Pi/OMP, OmniSession, Docker, Nix, Chrome/Playwright, bubblewrap sandbox, thin rootfs shims |
 | Auto-compact threshold | Dedicated per-agent field (`80%` or tokens, empty = CLI default; auto compact always on), translated at task start for Claude Code, Codex, OpenCode, Pi and Oh My Pi (`crates/fleet-agent/src/compact.rs`). Not yet cluster-tested |

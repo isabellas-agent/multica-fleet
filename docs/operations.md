@@ -58,6 +58,17 @@ Secret (`shared-skillsets`); the portal shows them read-only on the Skills page'
 tab and lists them for selection in agent profiles only for users in one of the groups. Changing a
 `SharedSkillset` reconciles every account and reaches running machines within seconds.
 
+Shared agent profiles are `SharedAgentProfile` resources in `fleet-system` (`kubectl -n fleet-system
+get sharedagentprofiles`, short `fap`): `spec.description`, `spec.groups` (empty = everyone), `spec.vars`
+(shown to users), `spec.secretVars` (`VAR: {name, key}` of a Secret in `fleet-system`; users only see
+the name), `spec.mcpServers` (admin `McpServer` names) and `spec.skillsets` (`SharedSkillset` names).
+Names are lowercase DNS labels of at most 30 characters and cannot start with `user-` (users' own
+profiles go by `user-<name>`); variables follow the same rules as in users' profiles (no `FLEET_*`,
+`MULTICA_*`, … of the machine). The controller writes each allowed profile into the account's
+`env-profiles` as `<name>.json` with the Secret values filled in (a missing Secret/key leaves the
+variable unset and logs a warning); agents pick them on the Agents page. Changing the resource or one
+of its Secrets reconciles every account.
+
 Pi and Oh My Pi model providers are `PiSharedProvider` resources in `fleet-system`
 (`kubectl -n fleet-system get pisharedproviders`). Each provider has `spec.groups` (empty = everyone),
 `displayName`, `description`, `baseUrl`, `api`, `compat`, a hand-maintained `models` list (`id`,
@@ -145,6 +156,18 @@ spec:
       ---
       # Terraform review
       Check plan output, state drift and destructive changes.
+---
+apiVersion: fleet.multica-community.github.io/v1alpha1
+kind: SharedAgentProfile
+metadata: {name: team-gitea, namespace: fleet-system}
+spec:
+  description: Gitea access for developers
+  groups: [developers]                 # empty: every user
+  vars: {GITEA_URL: https://gitea.example}
+  secretVars:
+    GITEA_TOKEN: {name: team-gitea, key: token}   # Secret in fleet-system
+  mcpServers: [gitea]
+  skillsets: [devops]
 ```
 
 ### Egress presets
