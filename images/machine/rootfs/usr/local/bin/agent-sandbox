@@ -506,6 +506,21 @@ done
 
 args+=(--chdir "$CWD")
 cmd=("$real" "${cli_args[@]}")
+# OpenCode 2's ACP session can see an incomplete provider catalog on a cold agent home (the
+# first task fails model selection with "model not found", the next one works). Warm its model
+# catalog once per agent home with a private server (--standalone: port 0, no shared service).
+if [ "$task_mode" = 1 ] && [ "$cli" = opencode ] && [ -z "$proxy_cli" ]; then
+  warm_marker=$home/.fleet-opencode-models-warm
+  # shellcheck disable=SC2016
+  cmd=(bash -c '
+    marker=$1
+    shift
+    if [ ! -e "$marker" ]; then
+      timeout 30 "$1" --standalone models </dev/null >/dev/null 2>&1 && : > "$marker"
+    fi
+    exec "$@"
+  ' _ "$warm_marker" "$real" "${cli_args[@]}")
+fi
 if [ -n "$proxy_cli" ]; then
   proxy_args=(/usr/local/bin/fleet-agent cli-proxy --cli "$proxy_cli")
   if [ "$proxy_reject" = 1 ]; then

@@ -281,7 +281,7 @@ async fn agents_on_own_machines() {
             && !body.contains("(Secret team/token)"),
         "{body}"
     );
-    // subscriptions: a select, never their values; an edit form only offers the agent's CLI's
+    // subscriptions: a select on create, never their values; an edit form keeps it fixed
     assert!(
         body.contains("data-subscription")
             && body.contains(r#"value="claude_max" data-harness="claude""#)
@@ -290,8 +290,18 @@ async fn agents_on_own_machines() {
     let edit = &body[body.find(r#"id="agent-edit-ag-1""#).unwrap()..];
     let edit = &edit[..edit.find("</dialog>").unwrap()];
     assert!(
-        edit.contains(r#"value="claude_max""#) && !edit.contains(r#"value="codex_cx""#),
+        edit.contains("Subscription <small class=\"hint\">fixed once created")
+            && !edit.contains("name=\"subscription\"")
+            && !edit.contains(r#"value="claude_max""#),
         "{edit}"
+    );
+    // the create dialog is a two-step wizard: step 1 picks name/machine/CLI/subscription
+    assert!(
+        body.contains(r#"data-wizard="1""#)
+            && body.contains(r#"data-create-step="1""#)
+            && body.contains(r#"data-create-step="2" hidden"#)
+            && body.contains(r#"data-create-next"#),
+        "{body}"
     );
     assert!(
         !edit.contains(r#"name="runtime_id""#),
@@ -304,7 +314,7 @@ async fn agents_on_own_machines() {
     // the page does not wait for model discovery: each form loads its dropdown when it opens
     // (and again when its CLI changes); until then the current model stays selected
     assert!(
-        body.contains(r#"data-models="/agents/models?ws=ws-1" data-runtime="rt-1" data-current="opus" data-thinking-current=""><select name="model"><option value="">Default of the CLI</option><option value="opus" selected>"#),
+        body.contains(r#"data-models="/agents/models?ws=ws-1" data-runtime="rt-1" data-current="opus" data-thinking-current="" data-shared-fixed=""><select name="model"><option value="">Default of the CLI</option><option value="opus" selected>"#),
         "{body}"
     );
     assert!(

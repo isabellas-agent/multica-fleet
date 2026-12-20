@@ -1707,7 +1707,8 @@ async fn update(
     if f.name.trim().is_empty() {
         return Ok(back(&f.ws, Some("Name the agent.")));
     }
-    // the CLI (runtime) is fixed at creation; subscription, model and profiles may change
+    // The CLI (runtime), machine and subscription are fixed at creation; only the model,
+    // thresholds, profiles and name change here.
     let acc = a.name_any();
     let guard = crate::secrets::lock_profiles_write().await;
     let mut stored = crate::secrets::load_profiles(&st, &acc).await?;
@@ -1719,7 +1720,7 @@ async fn update(
         &user.groups,
     );
     let profiles = f.picked(&view);
-    let (subscription, shared) = split_choice(&f.subscription);
+    let (subscription, shared, _) = assignment_of(&stored, &id);
     let shared_provider = shared_resource(&shared_all, &shared);
     if let Err(e) =
         set_handoff_threshold(&mut stored, "__validated__", &f.handoff_direct_max_tokens).and_then(

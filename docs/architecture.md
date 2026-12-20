@@ -125,7 +125,7 @@ Values are plain environment variables: the UI shows and edits them.
 
 ### Agent profiles and the sandbox
 
-Every task runs in the `agent-sandbox` (bubblewrap): the controller always sets
+For OpenCode tasks, `agent-sandbox` warms OpenCode 2's model catalog once per agent home with `opencode --standalone models` before the task CLI starts (its ACP first session can otherwise miss providers on a cold home and fail model selection with `model not found`). Every task runs in the `agent-sandbox` (bubblewrap): the controller always sets
 `AGENT_SANDBOX=required` on machines. There is no profile field for it, and a profile's `env` cannot
 override it.
 

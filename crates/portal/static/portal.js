@@ -127,6 +127,8 @@
     var d = document.getElementById(id);
     if (d && typeof d.showModal === 'function' && !d.open) {
       d.showModal();
+      var wizard = d.querySelector('form[data-wizard]');
+      if (wizard) createStep(wizard, 1);
       d.querySelectorAll('[data-models]').forEach(function (box) {
         if (box.dataset.loaded !== '1') loadModels(box);
       });
@@ -376,7 +378,11 @@
   // while its own CLI is picked.
   function selectedShared(form) {
     var sub = form && form.querySelector('select[data-subscription]');
-    var v = sub ? (sub.value || '') : '';
+    if (!sub) {
+      var box = form && form.querySelector('[data-models]');
+      return box ? (box.getAttribute('data-shared-fixed') || '') : '';
+    }
+    var v = sub.value || '';
     return v.indexOf('shared:') === 0 ? v.slice(7) : '';
   }
 
@@ -385,8 +391,22 @@
     var rt = form && form.querySelector('select[name=runtime_id]');
     var runtime = rt ? rt.value : box.dataset.runtime;
     var picked = box.querySelector('select[name=model]');
-    var current = runtime === box.dataset.runtime ? box.dataset.current : '';
-    if (picked && picked.value && runtime === box.dataset.runtime) current = picked.value;
+    var sameRuntime = runtime === box.dataset.runtime;
+    var current = sameRuntime ? box.dataset.current : '';
+    if (picked && picked.value && sameRuntime) current = picked.value;
+    if (picked && !sameRuntime) {
+      // Never leave the previous CLI's models in the dropdown (or submit one) while the new
+      // CLI's list loads.
+      picked.innerHTML = '';
+      var def = document.createElement('option');
+      def.value = '';
+      def.textContent = 'Default of the CLI';
+      picked.appendChild(def);
+      picked.value = '';
+      picked.disabled = true;
+      box.dataset.runtime = runtime;
+      updateThinking(box, true);
+    }
     var shared = selectedShared(form);
     box.dataset.shared = shared;
     var seq = String(Number(box.dataset.seq || 0) + 1);
@@ -394,7 +414,11 @@
     box.dataset.loaded = '1';
     var hint = box.querySelector('small');
     if (hint) { hint.className = 'hint loading'; hint.innerHTML = SPINNER + " Loading the CLI's models…"; }
-    if (!runtime) { if (hint) { hint.className = 'hint'; hint.textContent = 'Pick a CLI first.'; } return; }
+    if (!runtime) {
+      if (picked) picked.disabled = false;
+      if (hint) { hint.className = 'hint'; hint.textContent = 'Pick a CLI first.'; }
+      return;
+    }
     var thinkingBox = form && form.querySelector('select[name=thinking_level]');
     var thinking = thinkingBox ? thinkingBox.value : (box.getAttribute('data-thinking-current') || '');
     var url = box.dataset.models + '&runtime=' + encodeURIComponent(runtime) + '&current=' + encodeURIComponent(current || '') + '&thinking=' + encodeURIComponent(thinking || '') + '&shared=' + encodeURIComponent(shared || '');
@@ -403,6 +427,8 @@
       .catch(function (err) {
         if (box.dataset.seq !== seq) return;
         box.dataset.loaded = '';
+        var sel = box.querySelector('select[name=model]');
+        if (sel) sel.disabled = false;
         var h = box.querySelector('small') || box.appendChild(document.createElement('small'));
         h.className = 'hint error';
         h.textContent = 'Model list unavailable: ' + err.message + '. ';
@@ -493,6 +519,52 @@
     var box = form && form.querySelector('[data-models]');
     if (box) loadModels(box);
     if (form) { filterSubscriptions(form); checkCollisions(form); }
+  });
+
+  // New agent: two steps. Step 1 picks name, machine, CLI and subscription; Next reveals the rest.
+  function createStep(form, n) {
+    form.dataset.step = String(n);
+    form.querySelectorAll('[data-create-step]').forEach(function (el) {
+      el.hidden = el.getAttribute('data-create-step') !== String(n);
+    });
+    var next = form.querySelector('[data-create-next]');
+    var back = form.querySelector('[data-create-back]');
+    var submit = form.querySelector('button[type=submit]');
+    if (next) next.hidden = n !== 1;
+    if (back) back.hidden = n !== 2;
+    if (submit) submit.hidden = n !== 2;
+    if (n === 1) syncSubscriptionRequired(form); else checkCollisions(form);
+  }
+  document.addEventListener('click', function (e) {
+    var next = e.target.closest && e.target.closest('[data-create-next]');
+    if (next) {
+      var form = next.closest('form');
+      var step = form && form.querySelector('[data-create-step="1"]');
+      if (!form || !step) return;
+      var valid = true;
+      step.querySelectorAll('input, select, textarea').forEach(function (el) {
+        if (!el.disabled && !el.checkValidity()) {
+          el.reportValidity();
+          valid = false;
+        }
+      });
+      if (!valid) return;
+      createStep(form, 2);
+      var box = form.querySelector('[data-models]');
+      if (box) loadModels(box);
+      return;
+    }
+    if (e.target.closest && e.target.closest('[data-create-back]')) {
+      var backForm = e.target.closest('form');
+      if (backForm) createStep(backForm, 1);
+    }
+  });
+  document.addEventListener('submit', function (e) {
+    if (e.target.dataset && e.target.dataset.wizard === '1' && e.target.dataset.step !== '2') {
+      e.preventDefault();
+      var next = e.target.querySelector('[data-create-next]');
+      if (next) next.click();
+    }
   });
 
   // New subscription: only the picked CLI's credential block and the picked credential option
@@ -666,6 +738,7 @@
       var o = sel.options[sel.selectedIndex];
       if (o && o.hasAttribute('data-harness')) picked.push(o);
     });
+    form.querySelectorAll('[data-subscription-fixed]').forEach(function (el) { picked.push(el); });
     form.querySelectorAll('input[data-vars]').forEach(function (box) { if (box.checked) picked.push(box); });
     picked.forEach(function (box) {
       var vars = {};
