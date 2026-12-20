@@ -277,7 +277,9 @@ Multica; the handoff below detects the predecessor run in the workspace and cont
   Stale temp files (including OmniSession's `.tmp*` files) are cleaned on later runs and swallowed
   errors go to `<handoff>/errors.jsonl`. Errors never fail the task.
 - **Task start**: same machine + same agent + same CLI keeps native resume (the cold-resume guard
-  handles it). Otherwise:
+  handles it), except OpenCode: its 2.x ACP `session/load` follow-ups can hang with no output, so
+  OpenCode always uses the indirect handoff (fresh session, `HANDOFF.md` + transcript and
+  `reject-resume`). Otherwise:
   - **Direct** (`AGENT_SANDBOX_HANDOFF=auto` default, estimated context ≤
     `HANDOFF_DIRECT_MAX_TOKENS` — agent field, then `FLEET_HANDOFF_DIRECT_MAX_TOKENS`, else
     150000 — bundle present): `omni import` + `omni resume <imported> --in <cli>

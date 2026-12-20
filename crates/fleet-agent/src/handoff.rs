@@ -5,7 +5,9 @@
 //! the CLI exits (`--mode=push`). Runs are immutable records under
 //! `<dir>/ledger/<workspace>/<issue>/<task>.json`; task end also stores the redacted OmniSession
 //! bundle, transcript and repo snapshots. Task start decides for the target CLI:
-//! - same machine, same agent and CLI: no handoff (native resume / cold-resume guard);
+//! - same machine, same agent and CLI: no handoff (native resume / cold-resume guard), except
+//!   OpenCode, whose `session/load` follow-ups can hang: it always gets an indirect handoff and a
+//!   fresh session;
 //! - direct (context <= threshold): OmniSession materialises a native target session;
 //! - indirect: digest in `handoff/HANDOFF.md` + `handoff/transcript.md` + `fleet-history`.
 //!
@@ -1690,7 +1692,10 @@ fn run_start(a: &Args) {
     let same_machine = opt_string(&Some(pred.clone()), "machine") == a.machine;
     let same_agent = pred.get("agent_id").and_then(Value::as_str) == Some(a.agent.as_str());
     let same_cli = pred.get("cli").and_then(Value::as_str) == Some(a.cli.as_str());
-    if same_machine && same_agent && same_cli {
+    // OpenCode 2 ACP follow-ups resume with `session/load`, which can hang without any output;
+    // always hand over in the indirect form (fresh session, HANDOFF.md + transcript) instead.
+    let opencode_resume_unsafe = a.cli == "opencode";
+    if same_machine && same_agent && same_cli && !opencode_resume_unsafe {
         // Keep the native resume / cold-resume path only if the predecessor session still exists.
         let exists = match pred.get("session_path").and_then(Value::as_str) {
             Some(path) => Path::new(path).is_file(),
@@ -1714,7 +1719,7 @@ fn run_start(a: &Args) {
     let same_dir =
         prev_workdir_ok && realpath(Path::new(&prev_workdir)) == realpath(Path::new(&a.workdir));
 
-    if a.mode == "auto" {
+    if a.mode == "auto" && !opencode_resume_unsafe {
         let bundle_rel = pred.get("bundle").and_then(Value::as_str);
         let tokens = pred
             .get("context_tokens")
@@ -2090,6 +2095,48 @@ mod tests {
         let v2: Value = serde_json::from_str(&std::fs::read_to_string(&rec2).unwrap()).unwrap();
         assert_eq!(v2["cli"], "codex");
         assert_eq!(v2["agent_id"], "agent2");
+    }
+
+    #[test]
+    fn opencode_same_agent_follow_up_gets_indirect_handoff() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("handoff");
+        let ws = t.path().join("ws1/task1/workdir");
+        std::fs::create_dir_all(ws.join(".multica")).unwrap();
+        std::fs::write(
+            ws.join(".multica/daemon_task_context.json"),
+            r#"{"issue_id":"issue1"}"#,
+        )
+        .unwrap();
+        std::fs::write(ws.join("AGENTS.md"), "# brief\n").unwrap();
+        let mut a = Args {
+            mode: "auto".into(),
+            dir: dir.to_string_lossy().into(),
+            workspace: "ws1".into(),
+            agent: "agent1".into(),
+            agent_name: "OpenCode agent".into(),
+            cli: "opencode".into(),
+            task: "task1".into(),
+            task_root: t.path().join("ws1/task1").to_string_lossy().into(),
+            workdir: ws.to_string_lossy().into(),
+            home: "/nonexistent".into(),
+            machine: "machine-a".into(),
+            ..Default::default()
+        };
+        run_start(&a);
+        let rec = issue_dir(&a, "issue1").join("task1.json");
+        let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&rec).unwrap()).unwrap();
+        v["started_epoch"] = json!(clock::now() - 100.0);
+        // A recorded native session that would normally keep the same-agent resume path.
+        v["session_ref"] = json!("ses_1");
+        std::fs::write(&rec, serde_json::to_vec_pretty(&v).unwrap()).unwrap();
+        a.task = "task2".into();
+        a.task_root = t.path().join("ws1/task2").to_string_lossy().into();
+        run_start(&a);
+        let md = t.path().join("ws1/task2/handoff/HANDOFF.md");
+        assert!(md.is_file(), "OpenCode follow-up must get indirect handoff");
+        let agents = std::fs::read_to_string(ws.join("AGENTS.md")).unwrap();
+        assert!(agents.contains("HANDOFF.md"), "{agents}");
     }
 
     #[test]
