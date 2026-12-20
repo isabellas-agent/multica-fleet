@@ -16,7 +16,7 @@ rules:
   # MCP servers, shared model providers and shared skill sets are declarative (kubectl / GitOps);
   # the controller resolves agent profiles and shared skills from them
   - apiGroups: [fleet.multica-community.github.io]
-    resources: [mcpservers, pisharedproviders, sharedskillsets]
+    resources: [mcpservers, pisharedproviders, sharedskillsets, sharedagentprofiles]
     verbs: [get, list, watch]
   - apiGroups: [fleet.multica-community.github.io]
     resources: [accounts/status, machines/status, machineprofiles/status, accounts/finalizers, machines/finalizers]

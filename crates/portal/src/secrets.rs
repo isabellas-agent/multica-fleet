@@ -47,17 +47,11 @@ pub fn routes() -> Router<AppState> {
 
 /// Profile name: short DNS label.
 pub fn valid_name(n: &str) -> bool {
-    (1..=30).contains(&n.len())
-        && n.starts_with(|c: char| c.is_ascii_lowercase())
-        && !n.ends_with('-')
-        && n.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    api::shared_agent_profile::valid_name(n)
 }
 
 pub fn valid_var(k: &str) -> bool {
-    (1..=128).contains(&k.len())
-        && k.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-        && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    api::shared_agent_profile::valid_var(k)
 }
 
 /// Variables the machine and the profile chain set themselves; shared with the machine image's

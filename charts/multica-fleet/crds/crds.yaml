@@ -935,3 +935,78 @@ spec:
         type: object
     served: true
     storage: true
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: sharedagentprofiles.fleet.multica-community.github.io
+spec:
+  group: fleet.multica-community.github.io
+  names:
+    categories:
+    - fleet
+    kind: SharedAgentProfile
+    plural: sharedagentprofiles
+    shortNames:
+    - fap
+    singular: sharedagentprofile
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.description
+      name: Description
+      type: string
+    - jsonPath: .spec.groups
+      name: Groups
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Auto-generated derived type for SharedAgentProfileSpec via `CustomResource`
+        properties:
+          spec:
+            properties:
+              description:
+                description: One line shown to users.
+                type: string
+              groups:
+                description: 'OIDC groups whose members may use the profile; empty: every user.'
+                items:
+                  type: string
+                type: array
+              mcpServers:
+                description: Names of admin `McpServer`s (resolved with the user's groups).
+                items:
+                  type: string
+                type: array
+              secretVars:
+                additionalProperties:
+                  description: Secret key in `fleet-system` holding a variable's value.
+                  properties:
+                    key:
+                      type: string
+                    name:
+                      type: string
+                  required:
+                  - key
+                  - name
+                  type: object
+                description: Environment variables read from Secrets in `fleet-system`; users never see the values.
+                type: object
+              skillsets:
+                description: Names of `SharedSkillset`s (resolved with the user's groups).
+                items:
+                  type: string
+                type: array
+              vars:
+                additionalProperties:
+                  type: string
+                description: Environment variables, shown to users.
+                type: object
+            type: object
+        required:
+        - spec
+        title: SharedAgentProfile
+        type: object
+    served: true
+    storage: true
