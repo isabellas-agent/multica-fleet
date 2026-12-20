@@ -198,6 +198,9 @@ label.check { display: flex; gap: .5rem; align-items: center; font-weight: 500; 
 .alert p { margin: 0; }
 .error, .alert-error { color: var(--bad); }
 .ok, .alert-ok { color: var(--ok); }
+.terminal-down { padding: 2rem; font-size: 1.15rem; text-align: center; }
+.terminal-down h2 { font-size: 1.6rem; margin: 0 0 .5rem; }
+.terminal-down .actions { justify-content: center; margin-top: 1rem; }
 .alert-error { background: var(--bad-soft); border-color: color-mix(in srgb, var(--bad) 30%, transparent); }
 .alert-ok { background: var(--ok-soft); border-color: color-mix(in srgb, var(--ok) 30%, transparent); }
 .alert-info { background: var(--accent-soft); color: var(--accent-text); border-color: color-mix(in srgb, var(--accent) 30%, transparent); }

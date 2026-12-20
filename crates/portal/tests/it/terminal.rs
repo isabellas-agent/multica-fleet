@@ -265,3 +265,29 @@ async fn refusals() {
     // only the admin's shell reached the agent
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn stopped_machine_is_refused() {
+    let k = common::kube_with(
+        vec![common::account("alice-1", ISSUER, "sub-1", "u1")],
+        vec![common::machine("web", "Starting", false, &[])],
+    )
+    .await;
+    let seen = Arc::new(Mutex::new(vec![]));
+    let agent = agent(seen.clone()).await;
+    let dir = std::env::temp_dir();
+    let base = serve(&k.uri(), &agent, &dir.join("unused-audit-stopped")).await;
+    let alice = Session::new(
+        "kanidm",
+        "sub-1",
+        "a@x",
+        "Alice",
+        false,
+        Duration::from_secs(600),
+    );
+    let e = connect(&base, "mode=login&login=claude", &alice, ORIGIN)
+        .await
+        .unwrap_err();
+    assert_eq!(http_status(e), 409);
+    assert!(seen.lock().unwrap().is_empty());
+}

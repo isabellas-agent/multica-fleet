@@ -87,6 +87,19 @@ struct TermPage {
     machine: String,
     label: String,
     ws_path: String,
+    /// Set when the machine's pod is not running: the phase, shown instead of the terminal.
+    not_running: Option<String>,
+}
+
+/// A terminal needs the machine's pod: `None` when it runs (online, waiting for an update,
+/// draining), otherwise the phase to report.
+pub fn not_running(m: &api::Machine) -> Option<String> {
+    use api::MachinePhase::*;
+    let phase = m.status.as_ref().map(|s| s.phase).unwrap_or_default();
+    match phase {
+        Online | UpdatePending | Draining => None,
+        p => Some(format!("{p:?}")),
+    }
 }
 
 /// Same as for the browser: the WebSocket must come from the portal's own pages.
@@ -102,18 +115,18 @@ async fn owner_and_machine(
     st: &AppState,
     user: &Session,
     name: &str,
-) -> Result<(Account, String), AppError> {
+) -> Result<(Account, String, api::Machine), AppError> {
     let a =
         st.0.account_of(user)
             .await?
             .ok_or_else(|| AppError(StatusCode::FORBIDDEN, "no account".into()))?;
     let ns = api::account_namespace(&a.name_any());
-    kube::Api::<api::Machine>::namespaced(st.0.kube.clone(), &ns)
+    let m = kube::Api::<api::Machine>::namespaced(st.0.kube.clone(), &ns)
         .get_opt(name)
         .await
         .map_err(AppError::kube)?
         .ok_or_else(|| AppError(StatusCode::NOT_FOUND, "no such machine".into()))?;
-    Ok((a, ns))
+    Ok((a, ns, m))
 }
 
 pub async fn page_handler(
@@ -122,7 +135,7 @@ pub async fn page_handler(
     Path(name): Path<String>,
     Query(q): Query<TermQuery>,
 ) -> Result<Response, AppError> {
-    let (a, _) = owner_and_machine(&st, &user, &name).await?;
+    let (a, _, m) = owner_and_machine(&st, &user, &name).await?;
     let label = permit(&q, &a, &user, &st.0.config)
         .map_err(|m| AppError(StatusCode::FORBIDDEN, m.into()))?;
     let mut ws_path = format!("/machines/{name}/terminal/ws?mode={}", q.mode);
@@ -130,15 +143,25 @@ pub async fn page_handler(
         ws_path.push_str(&format!("&login={label}"));
     }
     let machine_usage = Some(crate::machines::usage_for(&st, &a).await?);
-    let mut r = page(TermPage {
-        csrf: Some(user.csrf.clone()),
-        user,
-        machine_usage,
-        machine: name,
-        label,
-        ws_path,
-    })?
-    .into_response();
+    let not_running = not_running(&m);
+    let status = if not_running.is_some() {
+        StatusCode::CONFLICT
+    } else {
+        StatusCode::OK
+    };
+    let mut r = (
+        status,
+        page(TermPage {
+            csrf: Some(user.csrf.clone()),
+            user,
+            machine_usage,
+            machine: name,
+            label,
+            ws_path,
+            not_running,
+        })?,
+    )
+        .into_response();
     // xterm.js adds <style> elements at runtime
     r.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
@@ -164,9 +187,15 @@ pub async fn ws_handler(
     if !origin_ok(&headers, &st.0.config) {
         return Err(AppError(StatusCode::FORBIDDEN, "bad origin".into()));
     }
-    let (a, ns) = owner_and_machine(&st, &user, &name).await?;
+    let (a, ns, m) = owner_and_machine(&st, &user, &name).await?;
     let label = permit(&q, &a, &user, &st.0.config)
         .map_err(|m| AppError(StatusCode::FORBIDDEN, m.into()))?;
+    if let Some(phase) = not_running(&m) {
+        return Err(AppError(
+            StatusCode::CONFLICT,
+            format!("Machine {name} is not running ({phase})."),
+        ));
+    }
 
     let (base, token) = st.0.agent(&ns, &name);
     let mut params = vec![("mode", q.mode.clone())];

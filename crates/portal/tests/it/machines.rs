@@ -754,6 +754,23 @@ async fn subscriptions() {
 }
 
 #[tokio::test]
+async fn terminal_of_a_stopped_machine_shows_an_error() {
+    let k = kube(vec![common::machine("web", "Paused", true, &[])]).await;
+    let s = alice();
+    let (st, _, body) = call(
+        app(&k.uri()),
+        get("/machines/web/terminal?mode=login&login=claude", &s),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body.contains("Machine web is not running") && body.contains("<strong>Paused</strong>"),
+        "{body}"
+    );
+    assert!(!body.contains("terminal.js") && !body.contains(r#"id="terminal""#));
+}
+
+#[tokio::test]
 async fn profiles_page_is_read_only() {
     let k = kube(vec![common::machine("web", "Online", false, &[])]).await;
     let s = alice();

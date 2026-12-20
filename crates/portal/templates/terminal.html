@@ -9,8 +9,15 @@
     <div class="crumbs"><a href="/">Machines</a> / <a href="/machines/{{ machine }}">{{ machine }}</a> / terminal</div>
     <h1><code>{{ label }}</code> on {{ machine }}</h1>
   </div>
-  <span class="badge ok" id="terminal-state">connected</span>
+  {% if not_running.is_none() %}<span class="badge ok" id="terminal-state">connected</span>{% endif %}
 </div>
+{% if let Some(phase) = not_running %}
+<div class="alert alert-error terminal-down" role="alert">
+  <h2>Machine {{ machine }} is not running</h2>
+  <p>Its state is <strong>{{ phase }}</strong>, so no terminal can be opened. Start or resume the machine and wait until it is online, then open the terminal again.</p>
+  <div class="actions"><a class="button" href="/machines/{{ machine }}">Back to {{ machine }}</a></div>
+</div>
+{% else %}
 {% if label == "claude" %}<div class="alert alert-info" id="token-help"><p>This prints a long-lived token and stores nothing. When it appears, a <strong>Copy token</strong> button shows up here (the token is only read in this browser tab, never sent to the portal). Then go back to the subscription dialog and paste it.</p>
   <div class="actions" id="token-actions" hidden><button type="button" id="copy-token">Copy token</button><a class="button secondary" href="/subscriptions?resume=1">Back to the subscription</a></div></div>{% endif %}
 <link rel="stylesheet" href="/static/xterm.css">
@@ -18,4 +25,5 @@
 <script src="/static/xterm.js" defer></script>
 <script src="/static/xterm-addon-fit.js" defer></script>
 <script src="/static/terminal.js" defer></script>
+{% endif %}
 {% endblock %}
