@@ -36,6 +36,7 @@ pub mod login_files;
 pub mod maintenance;
 pub mod omni;
 pub mod profiles;
+pub mod project_repos;
 pub mod stats;
 pub mod sync;
 pub mod tasks;

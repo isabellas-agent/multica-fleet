@@ -1345,6 +1345,8 @@ pub fn main_env_profile(cli: String, args: Vec<String>) -> ! {
     };
     // `multica repo checkout` lends the task's git credential to the daemon's repo cache
     crate::git_grant::wrap_cli_path(&mut env, Path::new(crate::git_grant::SHIM));
+    // Project repositories are registered and checked out before the task CLI starts.
+    crate::project_repos::sync(&env);
     let command = next_command(&env, &cli);
     let resolved = resolve_command(&command, &env);
     use std::os::unix::process::CommandExt;
