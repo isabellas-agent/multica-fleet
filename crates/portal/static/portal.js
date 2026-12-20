@@ -811,6 +811,25 @@
     });
     document.querySelectorAll('dialog[data-open-on-load]').forEach(function (d) { openDialog(d.id); });
   }
+  // Env tab: "Reveal" fetches one secret value on demand and toggles it back to the mask.
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest && e.target.closest('[data-env-reveal]');
+    if (!b) return;
+    var out = b.parentNode.querySelector('[data-env-value]');
+    if (b.getAttribute('data-shown') === '1') {
+      out.textContent = '••••••••';
+      b.textContent = 'Reveal';
+      b.removeAttribute('data-shown');
+      return;
+    }
+    var body = new URLSearchParams({ csrf: b.getAttribute('data-csrf'), ws: b.getAttribute('data-ws'), name: b.getAttribute('data-name') });
+    b.disabled = true;
+    fetch(b.getAttribute('data-url'), { method: 'POST', credentials: 'same-origin', body: body })
+      .then(function (r) { return r.ok ? r.text() : Promise.reject(new Error('HTTP ' + r.status)); })
+      .then(function (t) { out.textContent = t; b.textContent = 'Hide'; b.setAttribute('data-shown', '1'); })
+      .catch(function () { out.textContent = '(could not reveal)'; })
+      .then(function () { b.disabled = false; });
+  });
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
   else init();
 })();

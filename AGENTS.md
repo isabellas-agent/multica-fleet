@@ -11,6 +11,10 @@ next run resumes cheaply.
 ## Work
 
 - **No subagents.** One step at a time, in the foreground.
+- **Never `sleep` to wait** (no `sleep 540` or any fixed sleep, no sleep/retry polling loops). A fixed delay is
+  a guess: it wastes time when the thing is ready and is still wrong when it is not. Check the state once, or
+  use one blocking command that exits on the condition (`kubectl rollout status`, `kubectl wait`,
+  `gh pr checks --watch` only when the task asks for CI). Otherwise report the current state and hand off.
 - **One step = one commit**, pushed to `main` right away. The same commit updates `docs/` when behaviour
   changes. An unfinished step is simply redone; never leave half a step committed.
 - Steps are small (≈20–30 min); keep a multi-step plan in the issue, not in the repository.

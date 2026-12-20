@@ -48,6 +48,7 @@ pub fn routes() -> Router<AppState> {
         .route("/agents", get(list).post(create))
         .route("/agents/{id}", get(detail).post(update))
         .route("/agents/{id}/delete", post(delete))
+        .route("/agents/{id}/env-reveal", post(env_reveal))
         .route("/agents/{id}/activity", get(activity))
         .route("/agents/{id}/stream", get(live))
         .route("/agents/models", get(models))
@@ -1228,6 +1229,73 @@ async fn detail(
         ws,
     })?
     .into_response())
+}
+
+#[derive(Deserialize)]
+struct RevealForm {
+    csrf: String,
+    ws: String,
+    name: String,
+}
+
+/// Plain-text value of one hidden environment variable (subscription or secret profile variable)
+/// of an agent on the user's machines; the page asks for it when the user presses "Reveal".
+async fn env_reveal(
+    State(st): State<AppState>,
+    User(user): User,
+    Path(id): Path<String>,
+    Form(f): Form<RevealForm>,
+) -> Result<Response, AppError> {
+    csrf_check(&user, &f.csrf)?;
+    let a = match account(&st, &user).await? {
+        Ok(a) => a,
+        Err(r) => return Ok(r),
+    };
+    let server = st.0.config.multica_server_url.clone();
+    let acc = a.name_any();
+    let c = client(&st, &a).await?;
+    let (fleet, stored, shared_profiles) = tokio::join!(
+        fleet_runtimes(&st, &a),
+        crate::secrets::load_profiles(&st, &acc),
+        crate::shared_agent_profiles::all(&st),
+    );
+    let fleet = fleet?;
+    let stored =
+        crate::shared_agent_profiles::for_agents(&stored?, &shared_profiles?, &user.groups);
+    let current = c
+        .agents(&f.ws)
+        .await
+        .map_err(|e| multica_err(&server, e))?
+        .into_iter()
+        .find(|ag| ag.id == id);
+    let Some(current) = current.filter(|ag| fleet.contains_key(&ag.runtime_id)) else {
+        return Err(AppError(
+            StatusCode::NOT_FOUND,
+            "No such agent on your machines.".into(),
+        ));
+    };
+    let (subscription, shared, profiles) = assignment_of(&stored, &id);
+    let value = effective_env(&stored, &subscription, &shared, &profiles, None)
+        .into_iter()
+        .find(|v| v.name == f.name && v.hidden && !v.value.is_empty())
+        .map(|v| v.value)
+        .ok_or_else(|| AppError(StatusCode::NOT_FOUND, "No revealable variable.".into()))?;
+    st.0.audit
+        .record(crate::audit::Audit::event(
+            &user,
+            "agent.env.reveal",
+            &id,
+            format!("{}: {}", current.name, f.name),
+        ))
+        .await;
+    Ok((
+        [
+            ("content-type", "text/plain; charset=utf-8"),
+            ("cache-control", "no-store"),
+        ],
+        value,
+    )
+        .into_response())
 }
 
 #[derive(Deserialize)]
