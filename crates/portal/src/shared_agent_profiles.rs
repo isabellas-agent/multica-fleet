@@ -58,6 +58,56 @@ pub fn for_agents(
     out
 }
 
+/// A shared agent profile as the Agent profiles page shows it (secret values never).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SharedProfileView {
+    pub name: String,
+    pub description: String,
+    pub groups: Vec<String>,
+    pub vars: Vec<(String, String)>,
+    /// `VAR` and where its value comes from (`Secret name/key`).
+    pub secret_vars: Vec<(String, String)>,
+    pub mcp: Vec<String>,
+    pub skillsets: Vec<String>,
+    /// The viewer's groups allow it and the resource is valid.
+    pub available: bool,
+    pub valid: Result<(), String>,
+}
+
+/// Profiles to show: users only the valid ones their groups allow; admins all with their status.
+pub fn system_views(
+    all: &[SharedAgentProfile],
+    groups: &[String],
+    admin: bool,
+) -> Vec<SharedProfileView> {
+    let mut views: Vec<_> = all
+        .iter()
+        .map(|p| {
+            let name = p.name_any();
+            let valid = shared_agent_profile::validate(&name, &p.spec);
+            SharedProfileView {
+                available: shared_agent_profile::allowed(&p.spec, groups) && valid.is_ok(),
+                valid,
+                description: p.spec.description.clone(),
+                groups: p.spec.groups.clone(),
+                vars: p.spec.vars.clone().into_iter().collect(),
+                secret_vars: p
+                    .spec
+                    .secret_vars
+                    .iter()
+                    .map(|(k, r)| (k.clone(), format!("Secret {}/{}", r.name, r.key)))
+                    .collect(),
+                mcp: p.spec.mcp_servers.clone(),
+                skillsets: p.spec.skillsets.clone(),
+                name,
+            }
+        })
+        .filter(|v| admin || v.available)
+        .collect();
+    views.sort_by(|a, b| a.name.cmp(&b.name));
+    views
+}
+
 /// A shared profile entry of [`for_agents`].
 pub fn is_shared(entry: &Value) -> bool {
     entry["shared"].as_bool().unwrap_or(false)
@@ -106,5 +156,12 @@ mod tests {
         assert_eq!(secret_vars_of(&view["team"]), ["T"]);
         let view = for_agents(&stored, &all, &[]);
         assert!(!view.contains_key("team"));
+        let names = |v: Vec<SharedProfileView>| v.into_iter().map(|v| v.name).collect::<Vec<_>>();
+        assert_eq!(names(system_views(&all, &["dev".into()], false)), ["team"]);
+        assert!(names(system_views(&all, &[], false)).is_empty());
+        let admin = system_views(&all, &[], true);
+        assert_eq!(names(admin.clone()), ["bad", "team"]);
+        assert!(admin[0].valid.is_err() && !admin[1].available);
+        assert_eq!(admin[1].secret_vars, [("T".into(), "Secret s/k".into())]);
     }
 }

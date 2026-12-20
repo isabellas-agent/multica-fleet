@@ -64,7 +64,7 @@
 {% if let Some(e) = error %}<div class="alert alert-error" role="alert"><p>{{ e }}</p></div>{% endif %}
 
 <section class="card">
-  <div class="card-header"><h2>Your profiles</h2><span class="count">{{ profiles.len() }}</span></div>
+  <div class="card-header"><h2>Your profiles</h2><span class="count">{{ profiles.len() }}</span><small class="hint">agents pick them as <code>user-&lt;name&gt;</code></small></div>
   {% if profiles.is_empty() %}
   <div class="empty-state"><h3>No agent profiles yet</h3><p>Create one for the variables your agents need. CLI logins live on <a href="/subscriptions">Subscriptions</a>.</p></div>
   {% else %}
@@ -87,6 +87,31 @@
         <form method="post" action="/agent-profiles/{{ p.name }}/delete" data-confirm="Delete agent profile {{ p.name }}?"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary danger" type="submit">Delete</button></form>
       </div>
       <dialog id="profile-edit-{{ p.name }}" class="modal">{% call profile_form(p, true, mcp, skillsets, user.csrf) %}{% endcall %}</dialog>
+    </li>
+  {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
+<section class="card">
+  <div class="card-header"><h2>Shared agent profiles</h2><span class="count">{{ shared.len() }}</span><small class="hint">defined by the admins for your groups, read-only; pick them on the <a href="/agents">Agents</a> page</small></div>
+  {% if shared.is_empty() %}
+  <div class="empty-state"><p>No shared agent profiles for your groups.</p></div>
+  {% else %}
+  <ul class="item-list">
+  {% for p in shared %}
+    <li class="item">
+      <div class="item-main">
+        <div class="item-title"><strong>{{ p.name }}</strong>{% if !p.description.is_empty() %} <span class="hint">{{ p.description }}</span>{% endif %}</div>
+        <div class="item-meta">
+          {% for (k, v) in p.vars %}<span class="tag tag-var" title="{{ v }}"><code>{{ k }}</code></span>{% endfor %}
+          {% for (k, from) in p.secret_vars %}<span class="tag tag-var" title="from {{ from }}, hidden"><code>{{ k }}</code> 🔒</span>{% endfor %}
+          {% for m in p.mcp %}<span class="tag tag-mcp" title="MCP server">⚡ {{ m }}</span>{% endfor %}
+          {% for k in p.skillsets %}<span class="tag" title="skill set">✦ {{ k }}</span>{% endfor %}
+        </div>
+        {% if user.admin %}<small class="cell-sub">groups: {% if p.groups.is_empty() %}everyone{% else %}{{ p.groups.join(", ") }}{% endif %}</small>{% endif %}
+        {% if let Err(e) = p.valid %}<small class="cell-sub error">Invalid: {{ e }}</small>{% else %}{% if !p.available %}<small class="cell-sub warn">Not available to your groups</small>{% endif %}{% endif %}
+      </div>
     </li>
   {% endfor %}
   </ul>

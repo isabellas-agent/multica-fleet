@@ -486,6 +486,8 @@ struct ProfilesPage {
     machine_usage: Option<crate::machines::NavUsage>,
     profiles: Vec<ProfileView>,
     mcp: Vec<McpView>,
+    /// The admins' shared agent profiles (all of them for admins).
+    shared: Vec<crate::shared_agent_profiles::SharedProfileView>,
     /// The account's skill sets (names) the profiles may pick.
     skillsets: Vec<String>,
     /// The form to show again after an error (its dialog opens on load).
@@ -531,6 +533,11 @@ async fn render(
         .filter(|(n, _)| is_profile(n))
         .map(|(n, p)| view(n, p, &mcp, &skillsets))
         .collect();
+    let shared = crate::shared_agent_profiles::system_views(
+        &crate::shared_agent_profiles::all(st).await?,
+        &user.groups,
+        user.admin,
+    );
     let machine_usage = Some(crate::machines::usage_for(st, a).await?);
     Ok((
         status,
@@ -540,6 +547,7 @@ async fn render(
             machine_usage,
             profiles,
             mcp,
+            shared,
             skillsets,
             form: shown.form,
             editing: shown.editing,
