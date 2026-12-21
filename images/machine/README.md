@@ -24,8 +24,7 @@ Build from the repository root (the `fleet` build context provides the Rust work
 docker build --build-context fleet=. -f images/machine/Dockerfile -t multica-fleet-machine images/machine
 ```
 
-Use `--build-arg VARIANT=cuda` for the CUDA variant. Smoke tests live in `tests/` (`smoke.sh`,
-`sandbox.sh`, `cold-resume.sh`).
+Smoke tests live in `tests/` (`smoke.sh`, `sandbox.sh`, `cold-resume.sh`).
 
 Built on [Multica](https://github.com/multica-ai/multica); the `multica` binary comes from
 `ghcr.io/multica-ai/multica-backend` of the pinned version.

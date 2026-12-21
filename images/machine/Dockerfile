@@ -2,13 +2,9 @@
 # hadolint global ignore=DL3008,DL3016,DL4006,SC2016
 #
 # Multica agent runtime: the Multica daemon with Claude Code, Codex, OpenCode 2, Pi and Oh My Pi,
-# Docker-in-Docker, Nix, Chrome for Testing + Playwright, gh and tea. VARIANT picks the base:
-#   cpu   Ubuntu 26.04
-#   cuda  nvidia/cuda runtime (same Ubuntu) + nvidia-container-toolkit for GPU containers inside
+# Docker-in-Docker, Nix, Chrome for Testing + Playwright, gh and tea.
 # Layers go from rarely to often changing: apt, Docker, Chrome, Nix/Node, release binaries, browser
 # npm packages, agent CLIs (almost daily), Multica.
-
-ARG VARIANT=cpu
 
 # Multica CLI/daemon: static Go binary of the backend image; its tag is the image version.
 FROM ghcr.io/multica-ai/multica-backend:v0.17.0@sha256:a48bf09544fbe67a1fbd9e7a7e1b378c30e8b493dab3502a2ceef894343eecb0 AS multica
@@ -34,13 +30,7 @@ COPY --from=fleet Cargo.toml Cargo.lock ./
 COPY --from=fleet crates ./crates
 RUN cargo build --release --locked -p fleet-agent && install -D -m 0755 target/release/fleet-agent /out/fleet-agent
 
-FROM docker.io/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS base-cpu
-# keep both on the same Ubuntu release (the Docker apt repo follows the base's codename)
-FROM docker.io/nvidia/cuda:13.5.1-runtime-ubuntu26.04@sha256:316d98c443089e9391ad851143bb27e870624848b0db723454b7f3cda08261d7 AS base-cuda
-
-# hadolint ignore=DL3006
-FROM base-${VARIANT}
-ARG VARIANT
+FROM docker.io/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
@@ -77,29 +67,6 @@ RUN . /etc/os-release; \
     containerd.io docker-buildx-plugin docker-compose-plugin; \
   rm -rf /var/lib/apt/lists/*; \
   docker --version; docker buildx version; docker compose version; rootlesskit --version
-
-# --- NVIDIA container toolkit (cuda only): GPU access for nested containers ------------------------
-# renovate: datasource=github-releases depName=NVIDIA/nvidia-container-toolkit extractVersion=^v(?<version>.+)$
-ARG NVIDIA_CTK_VERSION=1.20.3
-RUN if [ "$VARIANT" != cuda ]; then exit 0; fi; \
-  curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey \
-    | gpg --dearmor -o /etc/apt/keyrings/nvidia-container-toolkit.gpg; \
-  echo 'deb [signed-by=/etc/apt/keyrings/nvidia-container-toolkit.gpg] https://nvidia.github.io/libnvidia-container/stable/deb/$(ARCH) /' \
-    > /etc/apt/sources.list.d/nvidia-container-toolkit.list; \
-  apt-get update; \
-  v="${NVIDIA_CTK_VERSION}-1"; \
-  apt-get install -y --no-install-recommends \
-    "nvidia-container-toolkit=$v" "nvidia-container-toolkit-base=$v" \
-    "libnvidia-container-tools=$v" "libnvidia-container1=$v" nvtop; \
-  rm -rf /var/lib/apt/lists/*; \
-  # rootless dockerd cannot manage device cgroups; CDI (--device nvidia.com/gpu=all) works in both modes.
-  # mode=cdi: --runtime=nvidia / NVIDIA_VISIBLE_DEVICES use the CDI spec the entrypoint generates (and
-  # cleans, see gpu.sh) instead of nvidia-container-cli, which needs host privileges.
-  nvidia-ctk config --in-place --set nvidia-container-cli.no-cgroups \
-    --set nvidia-container-runtime.mode=cdi \
-    --set nvidia-container-runtime.modes.cdi.spec-dirs=/etc/cdi:/var/run/cdi:/run/agent/cdi; \
-  grep -qE '^mode = "cdi"' /etc/nvidia-container-runtime/config.toml; \
-  nvidia-ctk --version
 
 # --- Chrome for Testing ----------------------------------------------------------------------------
 # Archived per version (unlike the google-chrome .deb), no auto-update. Installed behind the default
@@ -248,7 +215,7 @@ COPY licenses/MULTICA-LICENSE /usr/share/doc/multica/LICENSE
 COPY --from=fleet-agent /out/fleet-agent /usr/local/bin/fleet-agent
 
 # --- User, configuration, scripts ------------------------------------------------------------------
-# uid 1000 is `ubuntu` in the base images; replace it with `agent`. Subordinate ids for rootless
+# uid 1000 is `ubuntu` in the base image; replace it with `agent`. Subordinate ids for rootless
 # Docker; the entrypoint (when started as root) shrinks them inside a small user namespace.
 RUN userdel -r ubuntu 2>/dev/null || true; \
   groupadd -g 1000 agent; \
@@ -257,7 +224,7 @@ RUN userdel -r ubuntu 2>/dev/null || true; \
   echo 'agent:100000:65536' > /etc/subgid; \
   install -d -o 1000 -g 1000 -m 0755 /home/agent /data; \
   install -d -o 1000 -g 1000 -m 0700 /run/agent; \
-  install -d -m 0755 /etc/cdi /etc/nix /etc/multica-agent-runtime
+  install -d -m 0755 /etc/nix /etc/multica-agent-runtime
 
 COPY rootfs/ /
 RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/runtime-doctor /usr/local/bin/agent-sandbox \
@@ -267,7 +234,7 @@ RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/runtime-doctor /usr/l
     /usr/local/lib/multica-agent-runtime/profile-bin/* /usr/local/lib/multica-agent-runtime/multica-bin/*; \
   chmod -R a+rX /etc/agent-skel /etc/nix /etc/profile.d /usr/share/doc/multica-agent-runtime; \
   ln -s /usr/local/bin/runtime-doctor /usr/local/bin/doctor; \
-  VARIANT="$VARIANT" /usr/local/lib/multica-agent-runtime/versions.sh > /etc/multica-agent-runtime/versions.json; \
+  /usr/local/lib/multica-agent-runtime/versions.sh > /etc/multica-agent-runtime/versions.json; \
   cat /etc/multica-agent-runtime/versions.json
 
 # Set late: npm_config_prefix would redirect the global installs above into the agent's home.
@@ -288,8 +255,7 @@ ENV HOME=/home/agent \
     SCCACHE_DIR=/data/cache/sccache \
     EDITOR=vim \
     VISUAL=vim \
-    TINI_SUBREAPER=1 \
-    MULTICA_AGENT_RUNTIME_VARIANT=${VARIANT}
+    TINI_SUBREAPER=1
 
 USER 1000:1000
 WORKDIR /home/agent

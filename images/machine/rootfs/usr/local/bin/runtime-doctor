@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # runtime-doctor: what works in this container. No tokens are printed.
-#   --gpu   also run a CUDA container on the GPU (pulls nvidia/cuda base)
 #   --json  versions only, as JSON
 # Exit status 0, unless --strict and a check failed.
 set -uo pipefail
@@ -12,13 +11,12 @@ if [ -r "${XDG_RUNTIME_DIR:-/run/agent}/agent.env" ]; then
   . "${XDG_RUNTIME_DIR:-/run/agent}/agent.env"
 fi
 
-gpu_test=0 strict=0
+strict=0
 for a in "$@"; do
   case "$a" in
-    --gpu) gpu_test=1 ;;
     --strict) strict=1 ;;
     --json) exec cat /etc/multica-agent-runtime/versions.json ;;
-    -h | --help) sed -n '2,6p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,4p' "$0"; exit 0 ;;
   esac
 done
 
@@ -30,7 +28,7 @@ bad() { printf '  [FAIL] %s\n' "$*"; failed=1; }
 hint() { printf '         %s\n' "$*"; }
 
 section "image"
-jq -r '"  variant \(.variant), \(.multica), Claude Code \(."claude-code"), Codex \(.codex), OpenCode \(.opencode), Pi \(.pi), Oh My Pi \(.omp)"' \
+jq -r '"  \(.multica), Claude Code \(."claude-code"), Codex \(.codex), OpenCode \(.opencode), Pi \(.pi), Oh My Pi \(.omp)"' \
   /etc/multica-agent-runtime/versions.json 2>/dev/null || bad "versions.json missing"
 printf '  uid %s, HOME %s\n' "$(id -u)" "$HOME"
 
@@ -110,28 +108,6 @@ if [ -d "$pdecl" ]; then
   /usr/local/bin/fleet-agent profiles-summary "$pdecl" | sed 's/^/  /'
 else
   no "no declarative profiles ($pdecl not mounted; optional: ConfigMap / Secret)"
-fi
-
-section "GPU"
-if command -v nvidia-smi >/dev/null && nvidia-smi -L >/dev/null 2>&1; then
-  nvidia-smi -L | sed 's/^/  [ok]   /'
-  spec=
-  for f in /etc/cdi/nvidia.yaml "$XDG_RUNTIME_DIR/cdi/nvidia.yaml"; do [ -s "$f" ] && spec=$f; done
-  if [ -n "$spec" ]; then ok "CDI spec $spec"
-  elif [ -n "${GPU_CDI_SPEC:-}" ] && [ "$GPU_CDI_SPEC" != failed ]; then
-    ok "CDI spec $GPU_CDI_SPEC in the daemon's container (not visible in this one)"
-  else bad "no CDI spec (see $XDG_RUNTIME_DIR/nvidia-cdi.log)"; fi
-  if (( gpu_test )); then
-    img="docker.io/nvidia/cuda:${CUDA_VERSION:-13.4.3}-base-ubuntu26.04"
-    if out=$(docker run --rm --device nvidia.com/gpu=all "$img" nvidia-smi -L 2>&1); then ok "nested container sees: $out"
-    else bad "nested GPU container failed:"; printf '%s\n' "$out" | tail -n 5 | sed 's/^/         /'; fi
-  else
-    hint "doctor --gpu runs nvidia-smi in a nested CUDA container"
-  fi
-elif command -v nvidia-ctk >/dev/null; then
-  no "cuda image, but no GPU visible (runtimeClassName: nvidia, NVIDIA_VISIBLE_DEVICES)"
-else
-  no "cpu image"
 fi
 
 section "browser"

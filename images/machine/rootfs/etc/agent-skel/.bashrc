@@ -9,11 +9,11 @@ HISTFILESIZE=20000
 HISTCONTROL=ignoreboth
 shopt -s histappend checkwinsize
 
-PS1='\[\e[1;32m\]\u@${MULTICA_AGENT_RUNTIME_VARIANT:-agent}\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]\$ '
+PS1='\[\e[1;32m\]\u@agent\[\e[0m\]:\[\e[1;34m\]\w\[\e[0m\]\$ '
 
 alias ll='ls -alF --color=auto'
 alias ls='ls --color=auto'
 alias grep='grep --color=auto'
 alias vi=vim
 
-# login state, versions, Docker/GPU: `doctor`
+# login state, versions, Docker: `doctor`

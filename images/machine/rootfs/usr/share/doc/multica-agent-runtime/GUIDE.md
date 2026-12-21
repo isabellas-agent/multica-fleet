@@ -1,7 +1,7 @@
 # multica-agent-runtime: guide for agents
 
 You run inside a container of the Multica agent runtime. This page is what you can rely on.
-`doctor` prints the live state (logins, Docker mode, GPU, caches).
+`doctor` prints the live state (logins, Docker mode, caches).
 
 ## Layout
 
@@ -43,21 +43,6 @@ standard tools and they are used automatically.
 - Rootless limits: nested images whose files belong to very high uids (e.g. 65534) can fail to
   unpack in some clusters; `--privileged` inside rootless Docker gives no host privileges.
 
-## GPU (cuda image)
-
-`nvidia-smi` shows the GPU(s) this container got. Nested containers get them through CDI:
-
-```sh
-docker run --rm --device nvidia.com/gpu=all nvidia/cuda:13.4.3-base-ubuntu26.04 nvidia-smi
-```
-
-- `--gpus all` works too (nvidia runtime); prefer `--device nvidia.com/gpu=all`.
-- compose: `devices: ["nvidia.com/gpu=all"]` on the service.
-- Build CUDA code inside images (`FROM nvidia/cuda:<ver>-devel-ubuntu26.04`); this image has the CUDA
-  runtime, not the compiler. No GPU is needed to build.
-- The GPU is shared with other workloads: keep VRAM use modest, stop GPU containers when done.
-- `doctor --gpu` checks the whole chain.
-
 ## Browser testing
 
 Chrome for Testing is at the default Chrome path (`/opt/google/chrome/chrome`, also `google-chrome`).
@@ -80,7 +65,7 @@ Chrome for Testing is at the default Chrome path (`/opt/google/chrome/chrome`, a
 Typical loop for a web app in a container:
 
 1. `docker build -t app .`
-2. `docker run -d --name app -p 127.0.0.1:8080:8080 [--device nvidia.com/gpu=all] app`
+2. `docker run -d --name app -p 127.0.0.1:8080:8080 app`
 3. wait until `curl -fsS http://127.0.0.1:8080/` answers (`docker logs app` if not)
 4. test with Playwright (screenshots, traces) or the browser MCP
 5. `docker rm -f app`

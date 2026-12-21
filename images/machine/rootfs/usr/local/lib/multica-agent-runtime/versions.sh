@@ -9,7 +9,6 @@ trap 'rm -rf "$HOME"' EXIT
 first_line() { "$@" 2>/dev/null | head -n1 | sed -E 's/\x1b\[[0-9;]*m//g; s/[[:space:]]+$//' | tr -d '\r'; }
 
 declare -A v=(
-  [variant]="${VARIANT:-unknown}"
   [multica]="$(first_line multica version)"
   [omni]="$(first_line omni --version)"
   [claude-code]="$(first_line claude --version)"
@@ -38,10 +37,6 @@ declare -A v=(
   [chrome-devtools-mcp]="$(npm ls -g --prefix /usr/local --depth=0 --json 2>/dev/null | jq -r '.dependencies["chrome-devtools-mcp"].version // empty')"
   [os]="$(sed -nE 's/^PRETTY_NAME="?([^"]*)"?$/\1/p' /etc/os-release)"
 )
-if command -v nvidia-ctk >/dev/null; then
-  v[nvidia-container-toolkit]="$(first_line nvidia-ctk --version)"
-  v[cuda]="${CUDA_VERSION:-}"
-fi
 
 json='{}'
 for k in "${!v[@]}"; do

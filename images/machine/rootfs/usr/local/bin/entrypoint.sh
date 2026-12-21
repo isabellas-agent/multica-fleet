@@ -6,7 +6,7 @@
 #                     Claude through
 #                     the cold-resume guard per COLD_RESUME (default on, see claude.sh); env profiles
 #                     from the mounted agent profiles per MULTICA_AGENT_ID (see env-profile.sh)
-#   doctor [--gpu]    runtime-doctor
+#   doctor            runtime-doctor
 # multica-fleet: FLEET_DOCKER_DEVICE (block device for Docker data, formatted on first use) and
 # FLEET_MACHINE_CLIS (comma list: only these CLIs are offered to the daemon), see fleet.sh.
 #   <command>         runs the command after the same setup (DIND_MODE default off)
@@ -26,8 +26,6 @@ LIB=/usr/local/lib/multica-agent-runtime
 . "$LIB/git-auth.sh"
 # shellcheck source=SCRIPTDIR/../lib/multica-agent-runtime/dind.sh
 . "$LIB/dind.sh"
-# shellcheck source=SCRIPTDIR/../lib/multica-agent-runtime/gpu.sh
-. "$LIB/gpu.sh"
 # shellcheck source=SCRIPTDIR/../lib/multica-agent-runtime/mcp.sh
 . "$LIB/mcp.sh"
 # shellcheck source=SCRIPTDIR/../lib/multica-agent-runtime/sandbox.sh
@@ -58,8 +56,6 @@ if [ "$(id -u)" = 0 ]; then
       chown 1000:1000 "$d"
     fi
   done
-  gpu_release_proc
-  gpu_setup
   fleet_docker_disk
   dind_root_phase
   export DIND_RESOLVED=1
@@ -84,11 +80,6 @@ setup_claude_defaults
   setup_git || warn "git/tea setup incomplete"
   register_browser_mcps || warn "browser MCP registration incomplete"
 ) 9>"$XDG_RUNTIME_DIR/setup.lock"
-# the CDI spec is for this container's dockerd; the shell container uses the daemon container's
-case "$DIND_MODE" in
-  external | off) ;;
-  *) gpu_setup ;;
-esac
 dind_agent_phase
 
 run_daemon() {

@@ -102,11 +102,7 @@ dind_write_config() {
   if is_set DOCKER_REGISTRY_MIRRORS; then
     mirrors=$(tr -s ', ' '\n' <<<"$DOCKER_REGISTRY_MIRRORS" | sed '/^$/d' | jq -Rn '[inputs]')
   fi
-  cfg=$(jq -n --argjson mirrors "$mirrors" --arg cdi "$XDG_RUNTIME_DIR/cdi" \
-    '{"registry-mirrors": $mirrors, features: {cdi: true}, "cdi-spec-dirs": ["/etc/cdi", "/var/run/cdi", $cdi]}')
-  if command -v nvidia-container-runtime >/dev/null; then
-    cfg=$(jq '. + {runtimes: {nvidia: {path: "nvidia-container-runtime"}}}' <<<"$cfg")
-  fi
+  cfg=$(jq -n --argjson mirrors "$mirrors" '{"registry-mirrors": $mirrors}')
   if is_set DIND_STORAGE_DRIVER; then
     cfg=$(jq --arg d "$DIND_STORAGE_DRIVER" '. + {"storage-driver": $d}' <<<"$cfg")
   fi

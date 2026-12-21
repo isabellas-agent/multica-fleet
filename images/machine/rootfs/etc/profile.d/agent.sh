@@ -1,14 +1,6 @@
 # shellcheck shell=sh
-# Login shells (web shell, `kubectl exec -- bash -l`): the agent's own bin dirs, CUDA paths and the
+# Login shells (web shell, `kubectl exec -- bash -l`): the agent's own bin dirs and the
 # runtime environment the entrypoint resolved (Docker mode, CA variables; no secrets).
-for p in /usr/local/cuda/bin /usr/local/nvidia/bin; do
-  if [ -d "$p" ]; then
-    case ":$PATH:" in
-      *":$p:"*) ;;
-      *) PATH="$PATH:$p" ;;
-    esac
-  fi
-done
 case ":$PATH:" in
   *":$HOME/.local/bin:"*) ;;
   *) PATH="$HOME/.local/bin:$PATH" ;;

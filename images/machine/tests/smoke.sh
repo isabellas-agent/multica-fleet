@@ -28,7 +28,6 @@ run_tests() {
 }
 OUT=${SMOKE_OUT:-/tmp/smoke-out}
 mkdir -p "$OUT"
-VARIANT=$(jq -r .variant /etc/multica-agent-runtime/versions.json)
 
 step "identity and home seed"
 [ "$(id -u)" = 1000 ] || fail "not uid 1000"
@@ -183,13 +182,6 @@ rm -rf "$pdir"
 step "doctor"
 runtime-doctor
 
-if [ "$VARIANT" = cuda ]; then
-  step "cuda image"
-  nvidia-ctk --version
-  command -v nvidia-container-runtime >/dev/null || fail "nvidia-container-runtime missing"
-  ls /usr/local/cuda/lib64/libcudart.so* >/dev/null || fail "CUDA runtime libs missing"
-fi
-
 if [ "${SMOKE_DIND:-0}" = 1 ]; then
   step "docker (${DIND_ACTIVE_MODE:-?})"
   docker info --format '{{.ServerVersion}} {{.Driver}} {{.SecurityOptions}}'
@@ -203,12 +195,6 @@ if [ "${SMOKE_DIND:-0}" = 1 ]; then
   curl -fsS http://127.0.0.1:18080/ | grep -q 'nested container' || fail "web container not reachable on 127.0.0.1:18080"
   (cd /tests/e2e && E2E_URL=http://127.0.0.1:18080/ E2E_OUT="$OUT" playwright test --config playwright.config.js)
   docker rm -f smoke-web >/dev/null
-
-  if [ "$VARIANT" = cuda ]; then
-    step "build a CUDA image"
-    docker build -q -t smoke-cuda /tests/e2e/cuda
-    docker run --rm smoke-cuda
-  fi
 fi
 
 if [ "${SMOKE_SANDBOX:-0}" = 1 ]; then
@@ -219,4 +205,4 @@ else
 fi
 
 echo
-echo "smoke test passed ($VARIANT, Docker ${DIND_ACTIVE_MODE:-off}, sandbox ${SMOKE_SANDBOX:-0})"
+echo "smoke test passed (Docker ${DIND_ACTIVE_MODE:-off}, sandbox ${SMOKE_SANDBOX:-0})"

@@ -499,11 +499,6 @@ if [ "${AGENT_SANDBOX_DOCKER:-1}" != 0 ] && [ -S "$sock" ]; then
   envv+=("DOCKER_HOST=unix://$sock")
 fi
 
-# GPU device nodes (cuda image); nested containers get the GPU through dockerd and CDI anyway
-for dev in /dev/nvidia* /dev/dri; do
-  [ -e "$dev" ] && args+=(--dev-bind "$dev" "$dev")
-done
-
 args+=(--chdir "$CWD")
 cmd=("$real" "${cli_args[@]}")
 # OpenCode 2's ACP session can see an incomplete provider catalog on a cold agent home (the
