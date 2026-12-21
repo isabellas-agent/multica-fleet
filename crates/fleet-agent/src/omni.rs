@@ -143,10 +143,12 @@ pub fn newest_session(
             .get("project_path")
             .and_then(Value::as_str)
             .map(|p| same_path(Path::new(p), cwd));
+        // Never another project's session (another task of the same agent), also when the
+        // task's start time is unknown and only the project identifies this task's session.
+        if project_match == Some(false) {
+            continue;
+        }
         if let Some(since) = since {
-            if project_match == Some(false) {
-                continue;
-            }
             let updated = row
                 .get("updated_at")
                 .or_else(|| row.get("created_at"))
@@ -389,7 +391,7 @@ case "$1" in
   *) cmd="$1"; shift;;
 esac
 case "$cmd" in
-  list) echo '{"sessions":[{"session":"claude:s1","source_path":"/x/s1.jsonl","updated_at":"2026-12-18T00:00:00Z"}]}';;
+  list) echo '{"sessions":[{"session":"claude:other","source_path":"/x/other.jsonl","updated_at":"2026-12-19T00:00:00Z","project_path":"/elsewhere"},{"session":"claude:s1","source_path":"/x/s1.jsonl","updated_at":"2026-12-18T00:00:00Z","project_path":"__DIR__"}]}';;
   export) out=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done; echo bundle > "$out";;
   markdown) out=""; while [ $# -gt 0 ]; do [ "$1" = -o ] && out="$2"; shift; done; echo '# transcript' > "$out";;
   import) echo '{"session":"imported:11111111-2222-3333-4444-555555555555"}';;
@@ -397,11 +399,13 @@ case "$cmd" in
   *) exit 1;;
 esac
 "#;
-        let script = script.to_string();
+        let script = script.replace("__DIR__", &t.path().display().to_string());
         let bin = fake(t.path(), &script);
         unsafe { std::env::set_var("OMNI_BIN", &bin) };
         let dir = t.path();
         let env = BTreeMap::new();
+        // the newest session of another project is never this task's session, also without a
+        // known start time
         let newest = newest_session("claude", &env, dir, None).unwrap().unwrap();
         assert_eq!(newest.0, "claude:s1");
         assert!(

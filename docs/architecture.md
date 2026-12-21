@@ -291,7 +291,10 @@ Multica; the handoff below detects the predecessor run in the workspace and cont
   fallback), and snapshots each repository under `repos/...` (branch/head/remote/dirty, a binary
   patch including untracked files for changes, and a git bundle only for commits not on a remote).
   Stale temp files (including OmniSession's `.tmp*` files) are cleaned on later runs and swallowed
-  errors go to `<handoff>/errors.jsonl`. Errors never fail the task.
+  errors go to `<handoff>/errors.jsonl`. Errors never fail the task. A session is only ever taken
+  from this task's own project (its workdir); when the start record is missing, the start time is
+  unknown, so only the daemon's own `--session`/`--session-dir` arguments name the session in the
+  local fallback — another task's session of the same agent is never exported into this issue.
 - **Task start**: same machine + same agent + same CLI keeps native resume (the cold-resume guard
   handles it). Otherwise:
   - **Direct** (`AGENT_SANDBOX_HANDOFF=auto` default, estimated context ≤

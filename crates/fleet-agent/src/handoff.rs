@@ -1101,6 +1101,17 @@ fn local_transcript_body(path: &str) -> String {
     }
 }
 
+/// The session files and directories the daemon passed for this task (`--session`,
+/// `--session-dir`); unlike a CLI's session store they never hold another task's session.
+fn explicit_session_hints(a: &Args) -> Vec<String> {
+    a.sessions
+        .iter()
+        .chain(a.session_dirs.iter())
+        .filter(|s| s.starts_with('/'))
+        .map(|s| realpath(Path::new(s)).to_string_lossy().into_owned())
+        .collect()
+}
+
 /// Writes a shared transcript from local session hints when OmniSession did not produce one.
 fn write_local_transcript(
     a: &Args,
@@ -1109,7 +1120,13 @@ fn write_local_transcript(
     since: Option<f64>,
     record: &mut Map<String, Value>,
 ) -> bool {
-    let hints = session_hints(a, env);
+    // Without a start record the task's start time is unknown: only the daemon's own session
+    // arguments name this task's session (a CLI's session store also holds the sessions of the
+    // agent's other tasks).
+    let hints = match since {
+        Some(_) => session_hints(a, env),
+        None => explicit_session_hints(a),
+    };
     let Some(path) = newest_local_session(&hints, since) else {
         return false;
     };
@@ -2070,6 +2087,49 @@ mod tests {
         let v2: Value = serde_json::from_str(&std::fs::read_to_string(&rec2).unwrap()).unwrap();
         assert_eq!(v2["cli"], "codex");
         assert_eq!(v2["agent_id"], "agent2");
+    }
+
+    #[test]
+    fn without_a_start_record_only_the_daemon_session_is_exported() {
+        let t = tempfile::tempdir().unwrap();
+        let mine = t.path().join("mine.jsonl");
+        std::fs::write(
+            &mine,
+            r#"{"payload":{"role":"user","content":[{"type":"text","text":"my task"}]}}"#,
+        )
+        .unwrap();
+        // the same agent's session store holds another task's session, written last
+        let sessions = t.path().join("home/.codex/sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::write(
+            sessions.join("other.jsonl"),
+            r#"{"payload":{"role":"user","content":[{"type":"text","text":"other task"}]}}"#,
+        )
+        .unwrap();
+        let a = Args {
+            mode: "push".into(),
+            dir: t.path().join("handoff").to_string_lossy().into(),
+            workspace: "ws1".into(),
+            agent: "agent1".into(),
+            cli: "codex".into(),
+            task: "task1".into(),
+            home: t.path().join("home").to_string_lossy().into(),
+            sessions: vec![mine.to_string_lossy().into()],
+            ..Default::default()
+        };
+        let mut record = Map::new();
+        assert!(write_local_transcript(
+            &a,
+            &BTreeMap::new(),
+            "issue1",
+            None,
+            &mut record
+        ));
+        let text =
+            std::fs::read_to_string(Path::new(&a.dir).join(record["transcript"].as_str().unwrap()))
+                .unwrap();
+        assert!(text.contains("my task"), "{text}");
+        assert!(!text.contains("other task"), "{text}");
     }
 
     #[test]
