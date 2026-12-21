@@ -150,7 +150,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     state.usage_sources = usage::Sources {
         home: state.home.clone(),
         claude_config_dir: env("CLAUDE_CONFIG_DIR").map(Into::into),
-        xdg_data_home: env("XDG_DATA_HOME").map(Into::into),
         profiles_dir: sync_paths.profiles.clone(),
         env_claude_token: env(usage::CLAUDE_TOKEN_VAR),
         env_go_key: env(usage::GO_KEY_VAR),

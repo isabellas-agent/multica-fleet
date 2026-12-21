@@ -189,12 +189,12 @@ from `$AGENT_SKILLS_DIR` (default `/etc/multica-agent-runtime/skills`, same layo
 account level; mount the account's directory there) into the CLI's project skills directory in the
 task's workdir as `<set>-<skill>/SKILL.md` (a personal `user-<name>` set installs as
 `user-<name>-<skill>/SKILL.md`): claude `.claude/skills`, codex `.agents/skills`,
-opencode `.opencode/skills`, pi `.pi/skills`, omp `.omp/skills`.
+pi `.pi/skills`, omp `.omp/skills`.
 
 ## Subscriptions
 
 A subscription is the login of one agent CLI: a name, a type (the harness: Claude Code, Codex,
-OpenCode, Pi, Oh My Pi — the Multica runtime `provider`; fixed once created) and **one credential**.
+Pi, Oh My Pi — the Multica runtime `provider`; fixed once created) and **one credential**.
 Its id is `<cli>_<name>`, so the same name can be created once for each CLI; creating the same name
 again for the same CLI is refused.
 The form shows one credential block for the picked CLI, no variable editor. Each CLI offers its
@@ -203,7 +203,6 @@ non-rotating credential first and its OAuth login file second:
 | CLI | Preferred credential | Alternative |
 |---|---|---|
 | Claude Code | token from `claude setup-token` (whitespace from line wraps removed, `sk-ant-` checked), stored as `CLAUDE_CODE_OAUTH_TOKEN` | — |
-| OpenCode | OpenCode Zen / Go API key, stored as `OPENCODE_API_KEY` | — |
 | Codex | `OPENAI_API_KEY` (billed per API use, not the ChatGPT plan) | login file `~/.codex/auth.json` |
 | Pi | login file `~/.pi/agent/auth.json` | `OPENCODE_API_KEY` |
 | Oh My Pi | login file `~/.omp/agent/auth.json` | `OPENCODE_API_KEY` |
@@ -309,9 +308,9 @@ below: no extra `/proc` pass per request).
 
 Every running task shows how full its CLI's context window is (HOME-56): `fleet-agent` reads the
 newest model call's token usage from the CLI's own session store (Claude Code transcript, Codex
-rollout, OpenCode 2 `opencode.db`, Pi / Oh My Pi session) and reports it in `GET /v1/tasks` as
+rollout, Pi / Oh My Pi session) and reports it in `GET /v1/tasks` as
 `context` (`used`, `window`, `model`, `compactions`, `history`), see `crates/fleet-agent/src/context.rs`.
-The window comes from the session (Codex), the CLI's model catalog (OpenCode models.dev cache, Pi
+The window comes from the session (Codex), the CLI's model catalog (Pi
 `models.json`, OMP `models.yml`) or a small table by model name; Claude is 200k, or 1M for `[1m]`
 models or once more is used. Without a known window only the absolute value is shown. A
 background loop records a point every `FLEET_AGENT_CONTEXT_SECONDS` (10 s) per task; the history
@@ -351,7 +350,7 @@ up.
 and per login. The agents page therefore asks the **CLI itself** which models it offers: it calls
 Multica's model-discovery API (`POST /api/runtimes/{id}/models`, polling `GET …/models/{request}`
 while the request is pending). Multica forwards the request to the machine's daemon on its next
-heartbeat; the daemon runs the CLI's own discovery (Claude Code's `list_models`, `opencode models`,
+heartbeat; the daemon runs the CLI's own discovery (Claude Code's `list_models`,
 `pi --list-models`, Codex, …) and reports the catalog back. Nothing is hardcoded and no
 configuration is needed; the server caches the catalog per runtime.
 
@@ -389,13 +388,13 @@ collected or shown.
   file's valid `anthropic` OAuth access token — never refreshed), OpenCode Go's usage endpoint for
   `OPENCODE_API_KEY` and the `opencode-go` key of a login file. Each credential key is shown once,
   also when no machine runs; subscriptions using the same key are bundled in one entry with their
-  names listed (e.g. `opencode-go`, `pi-opencode-go`). Only when the portal has no answer, a
+  names listed (e.g. `pi-opencode-go`, `pi-go`). Only when the portal has no answer, a
   machine's report of the same subscription is used (`fleet-agent` labels profile tokens
   `agent profile sub_<cli>_<name>`).
   Endpoints: `FLEET_PORTAL_CLAUDE_LIMITS_URL`, `FLEET_PORTAL_OPENCODE_GO_URL` (`off` disables).
 - **Machines: only their own CLI logins.** `fleet-agent`'s `GET /v1/usage`
   (`crates/fleet-agent/src/usage.rs`) finds the logins on the machine — Claude's `.credentials.json`
-  in `~/.claude` and the per-agent homes, the `opencode-go` key of OpenCode's / Pi's / Oh My Pi's
+  in `~/.claude` and the per-agent homes, the `opencode-go` key of Pi's / Oh My Pi's
   `auth.json` (and Oh My Pi's `agent.db`, read with `sqlite3`), `CLAUDE_CODE_OAUTH_TOKEN` /
   `OPENCODE_API_KEY` in its environment and the agent profiles — and asks the providers with the
   same `plan-limits` crate as the portal (cached per credential for

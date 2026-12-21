@@ -11,8 +11,8 @@
 //! - Claude: `claudeAiOauth.accessToken` of `.credentials.json` in `$CLAUDE_CONFIG_DIR` (or
 //!   `~/.claude`) and in the task sandbox's per-agent homes (`/data/agent-homes/*/.claude`),
 //!   `CLAUDE_CODE_OAUTH_TOKEN` in fleet-agent's environment and in the agent profiles;
-//! - OpenCode Go: the `opencode-go` key of OpenCode's, Pi's and Oh My Pi's `auth.json` (and Oh My
-//!   Pi's `agent.db`, read with the `sqlite3` CLI) in the same homes, `OPENCODE_API_KEY` in the
+//! - OpenCode Go: the `opencode-go` key of Pi's and Oh My Pi's `auth.json` (and Oh My Pi's
+//!   `agent.db`, read with the `sqlite3` CLI) in the same homes, `OPENCODE_API_KEY` in the
 //!   environment and in the agent profiles.
 //!
 //! Values from agent profiles are labelled `agent profile <name>, …`, so the portal recognises
@@ -44,8 +44,6 @@ pub struct Sources {
     pub home: PathBuf,
     /// `$CLAUDE_CONFIG_DIR`, else `<home>/.claude`.
     pub claude_config_dir: Option<PathBuf>,
-    /// `$XDG_DATA_HOME` of fleet-agent's own home.
-    pub xdg_data_home: Option<PathBuf>,
     /// Per-agent homes of the task sandbox (`/data/agent-homes`).
     pub agent_homes: PathBuf,
     /// Mounted agent profiles (`$AGENT_PROFILES_DIR`).
@@ -62,7 +60,6 @@ impl Default for Sources {
         Sources {
             home: PathBuf::from("/home/agent"),
             claude_config_dir: None,
-            xdg_data_home: None,
             agent_homes: PathBuf::from("/data/agent-homes"),
             profiles_dir: PathBuf::from(crate::sync::DEFAULT_PROFILES_DIR),
             env_claude_token: None,
@@ -336,21 +333,16 @@ async fn omp_db_keys(sqlite3: &str, path: &Path) -> Vec<String> {
 /// Every distinct OpenCode Go key on this machine.
 pub async fn go_keys(src: &Sources) -> Vec<Found> {
     let own_real = canonical(&src.home);
-    let mut homes = vec![(src.home.clone(), String::new(), true)];
+    let mut homes = vec![(src.home.clone(), String::new())];
     for h in agent_homes(src) {
         if canonical(&h) != own_real {
             let suffix = format!(" ({})", base_name(&h));
-            homes.push((h, suffix, false));
+            homes.push((h, suffix));
         }
     }
     let mut found = vec![];
-    for (home, suffix, own) in homes {
-        let data = match (&src.xdg_data_home, own) {
-            (Some(x), true) => x.clone(),
-            _ => home.join(".local/share"),
-        };
+    for (home, suffix) in homes {
         let files = [
-            (data.join("opencode/auth.json"), "opencode"),
             (home.join(".pi/agent/auth.json"), "pi"),
             (home.join(".omp/agent/auth.json"), "omp"),
         ];
@@ -490,10 +482,6 @@ mod tests {
             r#"{"vars": {"OPENCODE_API_KEY": "CHANGEME"}}"#,
         );
         write(
-            &r.join("home/.local/share/opencode/auth.json"),
-            r#"{"opencode-go": {"type": "api", "key": "go-key-1234"}}"#,
-        );
-        write(
             &r.join("agent-homes/agent-x/.pi/agent/auth.json"),
             r#"{"opencode-go": {"key": "go-key-5678"}}"#,
         );
@@ -515,8 +503,8 @@ mod tests {
         assert_eq!(c[3].sources, ["agent profile gh"]);
         let g = go_keys(&src).await;
         assert_eq!(g.len(), 2);
-        assert_eq!(g[0].sources, ["opencode", "agent profile sub_claude_max"]);
-        assert_eq!(g[1].sources, ["pi (agent-x)"]);
+        assert_eq!(g[0].sources, ["pi (agent-x)"]);
+        assert_eq!(g[1].sources, ["agent profile sub_claude_max"]);
     }
 
     #[tokio::test]

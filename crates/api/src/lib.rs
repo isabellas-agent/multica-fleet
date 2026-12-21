@@ -28,7 +28,7 @@ pub use shared_user_group::{SharedUserGroup, SharedUserGroupSpec};
 use kube::CustomResourceExt;
 
 /// Agent CLIs the machine image ships (`MachineProfile.spec.clis`).
-pub const KNOWN_CLIS: [&str; 5] = ["claude", "codex", "opencode", "pi", "omp"];
+pub const KNOWN_CLIS: [&str; 4] = ["claude", "codex", "pi", "omp"];
 
 /// Per-account shared session-handoff volume (one RWX PVC in `fleet-<account>`, mode `rwx`).
 pub const HANDOFF_PVC: &str = "handoff";
@@ -168,7 +168,7 @@ spec:
   runtimeClassName: kata-qemu
   docker: {enabled: true}
   sandbox: required   # ignored: machines always sandbox their tasks
-  clis: [claude, codex, opencode, pi, omp]
+  clis: [claude, codex, pi, omp]
   maxConcurrentTasks: 4
   resources: {cpuLimit: "8", memoryLimit: 16Gi}
   storage: {home: 5Gi, data: 100Gi, docker: 50Gi}

@@ -84,7 +84,7 @@ fn payload() -> serde_json::Value {
             ]
         }],
         "opencode_go": [{
-            "id": "def", "sources": ["opencode"], "key_hint": "…abcd",
+            "id": "def", "sources": ["pi"], "key_hint": "…abcd",
             "checked_at": 1797268600.0, "stale": false,
             "windows": [{"id": "rolling", "label": "5 hours", "percent": 10, "status": "ok"},
                         {"id": "monthly", "label": "Month", "percent": 61, "status": "ok"}]

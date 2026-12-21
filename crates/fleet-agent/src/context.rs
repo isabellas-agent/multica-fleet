@@ -10,7 +10,6 @@
 //! |---|---|---|---|
 //! | `claude` | `$CLAUDE_CONFIG_DIR/projects/<slug(cwd)>/*.jsonl` | last `assistant` `message.usage`: input + cache read + cache creation + output | 200k; 1M for `[1m]` models or when more is used |
 //! | `codex` | open `rollout-*.jsonl` (or `$CODEX_HOME/sessions`) | last `token_count` event `info.last_token_usage.total_tokens` | `info.model_context_window` |
-//! | `opencode` | `opencode.db` (SQLite, `sqlite3 -readonly`) | last assistant message `tokens`: input + output + reasoning + cache read/write | models.dev cache `limit.context` |
 //! | `pi`, `omp` | `~/.pi/agent/sessions`, `~/.omp/agent/sessions` (or `--session`, `--session-dir`) | last assistant `usage`: `totalTokens` (or the sum of its parts) | `models.json` / `models.yml` `contextWindow` |
 //!
 //! Unknown windows fall back to a small table by model name ([`window_of_model`]); without one
@@ -67,7 +66,7 @@ pub struct Reading {
     pub used: u64,
     pub window: Option<u64>,
     pub model: String,
-    /// Provider (OpenCode, Pi, OMP), for the catalog lookup.
+    /// Provider (Pi, OMP), for the catalog lookup.
     pub provider: String,
 }
 
@@ -209,62 +208,6 @@ fn pi_session_cwd(path: &Path) -> Option<String> {
     v.get("cwd").and_then(Value::as_str).map(str::to_string)
 }
 
-/// OpenCode message data (`message.data` JSON) of an assistant reply.
-pub fn opencode_reading(data: &Value) -> Option<Reading> {
-    if s(data, "role") != "assistant" {
-        return None;
-    }
-    let t = data.get("tokens")?;
-    let used = u(t, &["input"])
-        + u(t, &["output"])
-        + u(t, &["reasoning"])
-        + u(t, &["cache", "read"])
-        + u(t, &["cache", "write"]);
-    (used > 0).then(|| Reading {
-        used,
-        model: s(data, "modelID"),
-        provider: s(data, "providerID"),
-        ..Default::default()
-    })
-}
-
-/// OpenCode 2 database: newest assistant messages of a session in `cwd` (or of any session when
-/// the schema has no directory), read with the `sqlite3` CLI.
-pub fn read_opencode(sqlite3: &str, db: &Path, cwd: &str) -> Option<Reading> {
-    let quoted = cwd.replace('\'', "''");
-    let queries = [
-        format!(
-            "SELECT m.data AS data FROM message m JOIN session s ON s.id = m.session_id \
-             WHERE s.directory = '{quoted}' ORDER BY m.time_created DESC LIMIT 50"
-        ),
-        "SELECT data FROM message ORDER BY time_created DESC LIMIT 50".to_string(),
-    ];
-    for q in queries {
-        let out = std::process::Command::new(sqlite3)
-            .args(["-readonly", "-json", "-cmd", ".timeout 2000"])
-            .arg(db)
-            .arg(&q)
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()?;
-        if !out.status.success() {
-            continue;
-        }
-        let rows: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap_or_default();
-        let found = rows.iter().find_map(|row| {
-            let data = row.get("data")?;
-            let data: Value = match data {
-                Value::String(s) => serde_json::from_str(s).ok()?,
-                v => v.clone(),
-            };
-            opencode_reading(&data)
-        });
-        return found;
-    }
-    None
-}
-
 /// Known context windows by model name, for CLIs whose store does not say (lowercase match).
 pub fn window_of_model(model: &str) -> Option<u64> {
     let m = model.to_ascii_lowercase();
@@ -329,13 +272,6 @@ pub fn omp_catalog_window(yaml: &str, model: &str) -> Option<u64> {
         }
     }
     None
-}
-
-/// `limit.context` of `provider/model` in OpenCode's models.dev cache (`models.json`).
-pub fn opencode_catalog_window(json: &str, provider: &str, model: &str) -> Option<u64> {
-    let v: Value = serde_json::from_str(json).ok()?;
-    let w = u(&v[provider]["models"][model], &["limit", "context"]);
-    (w > 0).then_some(w)
 }
 
 // --- finding a task's session store --------------------------------------------------------------
@@ -482,20 +418,6 @@ pub fn locate(v: &ProcView) -> Option<PathBuf> {
                     .is_some_and(|n| n.to_string_lossy().starts_with("rollout-"))
             })
         }
-        "opencode" | "opencode2" => {
-            if let Some(f) = v.open_file(|t| t.ends_with("/opencode.db")) {
-                return Some(v.path(&f));
-            }
-            let db = v.var("OPENCODE_DB").map(str::to_string).unwrap_or_else(|| {
-                let data = v
-                    .var("XDG_DATA_HOME")
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("{}/.local/share", v.home()));
-                format!("{data}/opencode/opencode.db")
-            });
-            let p = v.path(&db);
-            p.is_file().then_some(p)
-        }
         "pi" | "omp" => {
             if let Some(f) = v.arg(&["--session"]).filter(|f| f.starts_with('/')) {
                 let p = v.path(f);
@@ -533,26 +455,16 @@ pub fn locate(v: &ProcView) -> Option<PathBuf> {
 }
 
 /// Reads `source` for a CLI and fills the window from catalogs and the fallback table.
-pub fn read(v: &ProcView, source: &Path, sqlite3: &str) -> Option<Reading> {
+pub fn read(v: &ProcView, source: &Path) -> Option<Reading> {
     let model_arg = v.arg(&["--model", "-m"]).unwrap_or_default().to_string();
     let mut r = match v.cli {
         "claude" => read_claude(source)?,
         "codex" => read_codex(source)?,
-        "opencode" | "opencode2" => read_opencode(sqlite3, source, &v.cwd)?,
         "pi" | "omp" => read_pi(source)?,
         _ => return None,
     };
     if r.window.is_none() {
         let catalog = match v.cli {
-            "opencode" | "opencode2" => {
-                let cache = v
-                    .var("XDG_CACHE_HOME")
-                    .map(str::to_string)
-                    .unwrap_or_else(|| format!("{}/.cache", v.home()));
-                std::fs::read_to_string(v.path(&format!("{cache}/opencode/models.json")))
-                    .ok()
-                    .and_then(|j| opencode_catalog_window(&j, &r.provider, &r.model))
-            }
             "pi" => std::fs::read_to_string(v.path(&format!("{}/.pi/agent/models.json", v.home())))
                 .ok()
                 .and_then(|j| pi_catalog_window(&j, &r.provider, &r.model)),
@@ -616,8 +528,6 @@ struct Run {
 
 /// Readings cache and per-task histories.
 pub struct Tracker {
-    /// The `sqlite3` CLI for OpenCode's database.
-    pub sqlite3: String,
     /// Minimum seconds between two history points of a task.
     pub every: f64,
     cache: Mutex<HashMap<PathBuf, (Stamp, Option<Reading>)>>,
@@ -627,7 +537,6 @@ pub struct Tracker {
 impl Default for Tracker {
     fn default() -> Self {
         Self {
-            sqlite3: "sqlite3".into(),
             every: 10.0,
             cache: Mutex::new(HashMap::new()),
             runs: Mutex::new(HashMap::new()),
@@ -645,7 +554,7 @@ impl Tracker {
         {
             return r.clone().map(|r| (r, updated));
         }
-        let r = read(v, &source, &self.sqlite3);
+        let r = read(v, &source);
         self.cache
             .lock()
             .expect("context lock")
@@ -807,66 +716,6 @@ mod tests {
     }
 
     #[test]
-    fn opencode_message_tokens() {
-        let data = serde_json::json!({"role": "assistant", "modelID": "kimi-k2", "providerID": "opencode-go",
-            "tokens": {"input": 1000, "output": 200, "reasoning": 50, "cache": {"read": 20000, "write": 10}}});
-        let r = opencode_reading(&data).unwrap();
-        assert_eq!((r.used, r.model.as_str()), (21_260, "kimi-k2"));
-        assert!(opencode_reading(&serde_json::json!({"role": "user"})).is_none());
-    }
-
-    #[test]
-    fn opencode_database_via_sqlite3() {
-        let Ok(out) = std::process::Command::new("sqlite3")
-            .arg("-version")
-            .output()
-        else {
-            return; // no sqlite3 CLI here; the image ships it
-        };
-        if !out.status.success() {
-            return;
-        }
-        let d = tempfile::tempdir().unwrap();
-        let db = d.path().join("opencode.db");
-        let msg = |id: &str, sess: &str, t: u64, input: u64| {
-            format!(
-                "INSERT INTO message VALUES ('{id}','{sess}',{t},'{{\"role\":\"assistant\",\"modelID\":\"m\",\"providerID\":\"p\",\"tokens\":{{\"input\":{input},\"output\":0,\"cache\":{{\"read\":0,\"write\":0}}}}}}');"
-            )
-        };
-        let sql = format!(
-            "CREATE TABLE session (id TEXT, directory TEXT); CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, data TEXT);\
-             INSERT INTO session VALUES ('s1','/w/a'),('s2','/w/b'); {} {} {}",
-            msg("m1", "s1", 1, 100),
-            msg("m2", "s1", 2, 200),
-            msg("m3", "s2", 3, 999)
-        );
-        let st = std::process::Command::new("sqlite3")
-            .arg(&db)
-            .arg(sql)
-            .status()
-            .unwrap();
-        assert!(st.success());
-        assert_eq!(read_opencode("sqlite3", &db, "/w/a").unwrap().used, 200);
-        assert_eq!(read_opencode("sqlite3", &db, "/w/b").unwrap().used, 999);
-        // a workspace with sessions but no assistant usage must not fall back to another cwd
-        let db2 = d.path().join("empty.db");
-        let sql2 = format!(
-            "CREATE TABLE session (id TEXT, directory TEXT); CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, data TEXT);\
-             INSERT INTO session VALUES ('s1','/w/empty'); {}",
-            msg("m9", "s2", 1, 999)
-        );
-        assert!(
-            std::process::Command::new("sqlite3")
-                .arg(&db2)
-                .arg(sql2)
-                .status()
-                .unwrap()
-                .success()
-        );
-        assert!(read_opencode("sqlite3", &db2, "/w/empty").is_none());
-    }
-
-    #[test]
     fn windows_from_catalogs_and_table() {
         let pi = r#"{"providers":{"a":{"models":[{"id":"m","contextWindow":64000}]},"b":{"models":[{"id":"m","contextWindow":128000}]}}}"#;
         assert_eq!(pi_catalog_window(pi, "b", "m"), Some(128_000));
@@ -875,8 +724,6 @@ mod tests {
         let yml = "providers:\n  shared:\n    models:\n      - id: other\n        contextWindow: 1\n      - id: \"m\"\n        name: M\n        contextWindow: 131072\n";
         assert_eq!(omp_catalog_window(yml, "m"), Some(131_072));
         assert_eq!(omp_catalog_window(yml, "x"), None);
-        let oc = r#"{"p":{"models":{"m":{"limit":{"context":200000,"output":8000}}}}}"#;
-        assert_eq!(opencode_catalog_window(oc, "p", "m"), Some(200_000));
         assert_eq!(window_of_model("claude-sonnet-4-5"), Some(200_000));
         assert_eq!(window_of_model("opus[1m]"), Some(1_000_000));
         assert_eq!(window_of_model("something-new"), None);

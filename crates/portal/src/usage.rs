@@ -288,7 +288,7 @@ struct KeyUsage {
 }
 
 fn subscription_note(sub: &crate::subscriptions::Subscription) -> String {
-    if matches!(sub.harness.as_str(), "claude" | "opencode" | "pi" | "omp") {
+    if matches!(sub.harness.as_str(), "claude" | "pi" | "omp") {
         "No plan limits to show for this credential (only Claude subscription logins and OpenCode Go keys have them; a `claude setup-token` token cannot read plan limits).".to_string()
     } else {
         format!("No usage source for {} yet.", sub.harness_label())
@@ -576,7 +576,7 @@ mod tests {
                 ]
             }],
             "opencode_go": [{
-                "id": "def", "sources": ["opencode"], "key_hint": "…abcd",
+                "id": "def", "sources": ["pi"], "key_hint": "…abcd",
                 "checked_at": 1797268600.0, "stale": true, "error": "provider not reachable",
                 "windows": [{"id": "rolling", "label": "5 hours", "percent": 10, "status": "ok",
                              "resets_at": 1797274800.0},
@@ -698,7 +698,7 @@ mod tests {
             )]),
             ..Default::default()
         };
-        let subs = [sub("opencode-go", "opencode"), sub("pi-opencode-go", "pi")];
+        let subs = [sub("go-a", "pi"), sub("go-b", "pi")];
         // portal answers from the two subscriptions, same key: one entry, both names
         let group = |pct: f64| LimitGroup {
             key_hint: "…abcd".into(),
@@ -713,11 +713,11 @@ mod tests {
         };
         let own = std::collections::BTreeMap::from([
             (
-                "opencode_opencode-go".to_string(),
+                "pi_go-a".to_string(),
                 vec![(crate::limits::GO_LABEL, group(1.0))],
             ),
             (
-                "pi_pi-opencode-go".to_string(),
+                "pi_go-b".to_string(),
                 vec![(crate::limits::GO_LABEL, group(1.0))],
             ),
         ]);
@@ -728,7 +728,7 @@ mod tests {
                 .iter()
                 .map(|n| (n.name.as_str(), n.cli.as_str()))
                 .collect::<Vec<_>>(),
-            [("opencode-go", "OpenCode"), ("pi-opencode-go", "Pi")]
+            [("go-a", "Pi"), ("go-b", "Pi")]
         );
         assert_eq!(u[0].groups.len(), 1);
         assert_eq!(u[0].groups[0].0, "OpenCode Go");
@@ -738,7 +738,7 @@ mod tests {
         // machine fallback: the combined profile source matches both subscriptions once
         let payload = json!({"opencode_go": [{
             "id": "k", "key_hint": "…abcd", "checked_at": now,
-            "sources": ["agent profile sub_opencode_opencode-go, sub_pi_pi-opencode-go"],
+            "sources": ["agent profile sub_pi_go-a, sub_pi_go-b"],
             "windows": [{"id": "rolling", "label": "5 hours", "percent": 17}]
         }]});
         let u = subscription_usage(&subs, &std::collections::BTreeMap::new(), &[&payload], now);

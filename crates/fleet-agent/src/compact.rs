@@ -9,7 +9,6 @@
 //! |---|---|---|
 //! | `claude` | `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` | `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (100k–1M) |
 //! | `codex` | tokens from the model's window | `-c model_auto_compact_token_limit=N` |
-//! | `opencode` | `compaction.buffer` = rest of the window in `OPENCODE_CONFIG_CONTENT` | buffer = window − N |
 //! | `pi` | `compaction.reserveTokens` = window − threshold in `<workdir>/.pi/settings.json` | same |
 //! | `omp` | `--config=<overlay>` with `compaction.thresholdPercent` | `compaction.thresholdTokens` |
 //!
@@ -193,55 +192,6 @@ pub fn translate(
                 applied(format!("model_auto_compact_token_limit={tokens}")),
             ))
         }
-        "opencode" | "opencode2" => {
-            let buffer = match t {
-                Threshold::Percent(p) => json!(format!("{}%", 100 - p)),
-                Threshold::Tokens(n) => match opencode_window(&args, task) {
-                    Some(w) if n < w => json!(w - n),
-                    Some(w) => {
-                        return Err((
-                            args,
-                            format!(
-                                "auto-compact threshold {n} tokens is not below the model's \
-                                 {w}-token window: using OpenCode's default"
-                            ),
-                        ));
-                    }
-                    None => return Err((args, unknown_window(cli, t))),
-                },
-            };
-            let content = env
-                .get("OPENCODE_CONFIG_CONTENT")
-                .cloned()
-                .unwrap_or_default();
-            let mut data = if content.trim().is_empty() {
-                Map::new()
-            } else {
-                match serde_json::from_str::<Value>(&content) {
-                    Ok(Value::Object(o)) => o,
-                    _ => {
-                        return Err((
-                            args,
-                            "OPENCODE_CONFIG_CONTENT is not a JSON object; auto-compact \
-                             threshold not set"
-                                .into(),
-                        ));
-                    }
-                }
-            };
-            let compaction = data.entry("compaction").or_insert_with(|| json!({}));
-            if !compaction.is_object() {
-                *compaction = json!({});
-            }
-            let c = compaction.as_object_mut().expect("object");
-            c.insert("auto".into(), json!(true));
-            c.insert("buffer".into(), buffer.clone());
-            env.insert(
-                "OPENCODE_CONFIG_CONTENT".into(),
-                Value::Object(data).to_string(),
-            );
-            Ok((args, applied(format!("compaction.buffer={buffer}"))))
-        }
         "pi" => {
             let Some(w) = pi_window(&args, task) else {
                 undo_pi(&task.cwd, &task.files);
@@ -338,19 +288,6 @@ fn codex_window(args: &[String], task: &Task) -> Option<u64> {
             });
     }
     context::window_of_model(&model?)
-}
-
-fn opencode_window(args: &[String], task: &Task) -> Option<u64> {
-    let model = model_arg(args)?;
-    let (provider, id) = model.split_once('/').unwrap_or(("", &model));
-    let cache = task
-        .var("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| task.home.join(".cache"));
-    std::fs::read_to_string(cache.join("opencode/models.json"))
-        .ok()
-        .and_then(|j| context::opencode_catalog_window(&j, provider, id))
-        .or_else(|| context::window_of_model(id))
 }
 
 fn pi_window(args: &[String], task: &Task) -> Option<u64> {
@@ -553,39 +490,6 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(out, args(&["app-server"]));
-    }
-
-    #[test]
-    fn opencode_merges_compaction_into_config_content() {
-        let dir = tempfile::tempdir().unwrap();
-        let snap = EnvMap::new();
-        let t = task(dir.path(), &snap);
-        let mut env = EnvMap::new();
-        env.insert(
-            "OPENCODE_CONFIG_CONTENT".into(),
-            r#"{"mcp":{"a":{}}}"#.into(),
-        );
-        translate(
-            &mut env,
-            "opencode",
-            vec![],
-            Some(Threshold::Percent(80)),
-            &t,
-        )
-        .unwrap();
-        let v: Value = serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
-        assert_eq!(v["compaction"], json!({"auto": true, "buffer": "20%"}));
-        assert!(v["mcp"]["a"].is_object());
-        translate(
-            &mut env,
-            "opencode",
-            args(&["--model", "anthropic/claude-sonnet-4-5"]),
-            Some(Threshold::Tokens(150_000)),
-            &t,
-        )
-        .unwrap();
-        let v: Value = serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
-        assert_eq!(v["compaction"]["buffer"], json!(50_000));
     }
 
     #[test]

@@ -454,7 +454,7 @@ spec:
             properties:
               clis:
                 description: |-
-                  CLIs the daemon offers (`claude`, `codex`, `opencode`, `pi`, `omp`); empty: all CLIs of the
+                  CLIs the daemon offers (`claude`, `codex`, `pi`, `omp`); empty: all CLIs of the
                   image.
                 items:
                   type: string
@@ -739,7 +739,7 @@ spec:
                   type: string
                 type: array
               harnesses:
-                description: 'Only for these CLIs (`claude`, `codex`, `opencode`, `pi`, `omp`); empty: all.'
+                description: 'Only for these CLIs (`claude`, `codex`, `pi`, `omp`); empty: all.'
                 items:
                   type: string
                 type: array

@@ -62,7 +62,7 @@ pub struct McpServerSpec {
     /// Seconds, 1–3600.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<u32>,
-    /// Only for these CLIs (`claude`, `codex`, `opencode`, `pi`, `omp`); empty: all.
+    /// Only for these CLIs (`claude`, `codex`, `pi`, `omp`); empty: all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub harnesses: Vec<String>,
 }

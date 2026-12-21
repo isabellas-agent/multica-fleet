@@ -140,7 +140,7 @@ Values are plain environment variables: the UI shows and edits them.
 
 ### Agent profiles and the sandbox
 
-For OpenCode tasks, `agent-sandbox` warms OpenCode 2's model catalog once per agent home with `opencode --standalone models` before the task CLI starts (its ACP first session can otherwise miss providers on a cold home and fail model selection with `model not found`). Every task runs in the `agent-sandbox` (bubblewrap): the controller always sets
+Every task runs in the `agent-sandbox` (bubblewrap): the controller always sets
 `AGENT_SANDBOX=required` on machines. There is no profile field for it, and a profile's `env` cannot
 override it.
 
@@ -292,16 +292,14 @@ Multica; the handoff below detects the predecessor run in the workspace and cont
   Stale temp files (including OmniSession's `.tmp*` files) are cleaned on later runs and swallowed
   errors go to `<handoff>/errors.jsonl`. Errors never fail the task.
 - **Task start**: same machine + same agent + same CLI keeps native resume (the cold-resume guard
-  handles it), except OpenCode: its 2.x ACP `session/load` follow-ups can hang with no output, so
-  OpenCode always uses the indirect handoff (fresh session, `HANDOFF.md` + transcript and
-  `reject-resume`). Otherwise:
+  handles it). Otherwise:
   - **Direct** (`AGENT_SANDBOX_HANDOFF=auto` default, estimated context ≤
     `HANDOFF_DIRECT_MAX_TOKENS` — agent field, then `FLEET_HANDOFF_DIRECT_MAX_TOKENS`, else
     150000 — bundle present): `omni import` + `omni resume <imported> --in <cli>
     --materialize-only --allow-workspace-mismatch` writes and verifies a native target session
     in the target agent's home; `agent-sandbox` replaces `--resume` (Claude) or `--session`
-    (Pi/OMP) or wraps Codex/OpenCode in `fleet-agent cli-proxy` (stdio JSON-RPC/ACP rewrite
-    `thread/start`→`thread/resume`, `session/new`→`session/load`). It also materialises the
+    (Pi/OMP) or wraps Codex in `fleet-agent cli-proxy` (stdio JSON-RPC rewrite
+    `thread/start`→`thread/resume`). It also materialises the
     predecessor repo snapshot and writes a direct note when the old workdir is not available, so
     old→new path mappings are visible. Any failure falls back.
   - **Indirect** (or `AGENT_SANDBOX_HANDOFF=indirect`): writes
@@ -310,8 +308,8 @@ Multica; the handoff below detects the predecessor run in the workspace and cont
     materialised predecessor repos to `handoff/predecessor/` when the old workdir is on another
     machine or gone, appends the pointer to the per-task `CLAUDE.md` / `AGENTS.md`, and prints
     `fresh`/`old-session`/`old-session-dir` hints so stale resume/session arguments are dropped
-    (directory hints are never emitted as session files). Same-agent Codex/OpenCode
-    runs use `reject-resume` through `cli-proxy` so a stale thread/session is rejected and the
+    (directory hints are never emitted as session files). Same-agent Codex
+    runs use `reject-resume` through `cli-proxy` so a stale thread is rejected and the
     daemon starts fresh. `fleet-agent history search|show` (rootfs wrapper `fleet-history`) gives
     any CLI bounded lookups into the transcript.
 - **Threshold**: the dedicated per-agent field on the Agents page (`handoffDirectMaxTokens` in the
@@ -325,12 +323,11 @@ Multica; the handoff below detects the predecessor run in the workspace and cont
   `fleet-agent env-profile` (`crates/fleet-agent/src/compact.rs`) translates it per task:
   Claude Code `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` (percent) / `CLAUDE_CODE_AUTO_COMPACT_WINDOW`
   (tokens, clamped to 100k–1M) and drops `DISABLE_AUTO_COMPACT`; Codex
-  `-c model_auto_compact_token_limit=N`; OpenCode `compaction.auto`/`compaction.buffer` merged into
-  `OPENCODE_CONFIG_CONTENT`; Pi `compaction.enabled`/`reserveTokens` merged into the task
+  `-c model_auto_compact_token_limit=N`; Pi `compaction.enabled`/`reserveTokens` merged into the task
   workdir's `.pi/settings.json` (previous values kept in `.agent-env-profile/pi-auto-compact.json`
   and restored when the field is cleared); Oh My Pi a `--config=` overlay with
   `compaction.thresholdPercent`/`thresholdTokens`. A percentage for Codex and any value for Pi
-  (and tokens for OpenCode) need the model's window (`--model` argument, Codex `config.toml`,
+  need the model's window (`--model` argument, Codex `config.toml`,
   the CLI's model catalog, else the `window_of_model` table); when it is unknown the task keeps
   the CLI's default and the env-profile log says so.
 - `AGENT_SANDBOX_HANDOFF=off` disables records/handoff. Task results never fail on handoff errors;

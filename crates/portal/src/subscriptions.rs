@@ -109,16 +109,6 @@ const CODEX_CREDS: &[Credential] = &[
     },
 ];
 
-const OPENCODE_CREDS: &[Credential] = &[Credential {
-    id: "api-key",
-    var: "OPENCODE_API_KEY",
-    kind: CredKind::Secret,
-    field: "OPENCODE_API_KEY",
-    hint: "An OpenCode Zen / Go API key.",
-    login: None,
-    non_rotating: true,
-}];
-
 const PI_CREDS: &[Credential] = &[
     Credential {
         id: "login-file",
@@ -171,11 +161,6 @@ pub const HARNESSES: &[Harness] = &[
         id: "codex",
         label: "Codex",
         creds: CODEX_CREDS,
-    },
-    Harness {
-        id: "opencode",
-        label: "OpenCode",
-        creds: OPENCODE_CREDS,
     },
     Harness {
         id: "pi",
@@ -1178,10 +1163,7 @@ mod tests {
         assert!(
             err("max", "claude", "token", "ghp_123456789", None, false).contains("not a Claude")
         );
-        assert!(
-            err("max", "opencode", "api-key", "has space x", None, false)
-                .contains("without spaces")
-        );
+        assert!(err("max", "pi", "api-key", "has space x", None, false).contains("without spaces"));
         assert!(err("max", "pi", "login-file", "[1]", Some("web"), false).contains("JSON object"));
         assert!(err("max", "pi", "login-file", "{}", Some("web"), false).contains("empty"));
         assert!(err("max", "codex", "login-file", "nope", Some("web"), false).contains("not JSON"));
@@ -1234,20 +1216,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(codex.vars["OPENAI_API_KEY"], "sk-openai-12345");
-        let oc = check(
-            "o",
-            "opencode",
-            "api-key",
-            " sk-abcdef12 ",
-            None,
-            None,
-            None,
-            false,
-            false,
-        )
-        .unwrap();
-        assert_eq!(oc.vars["OPENCODE_API_KEY"], "sk-abcdef12");
-
         // editing without a new credential keeps the stored one
         let old = BTreeMap::from([(
             CLAUDE_TOKEN_VAR.to_string(),

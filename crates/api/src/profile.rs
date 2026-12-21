@@ -48,7 +48,7 @@ pub struct MachineProfileSpec {
     /// the account namespace. Each preset becomes one egress rule of `<machine>-egress`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub egress: Vec<EgressPreset>,
-    /// CLIs the daemon offers (`claude`, `codex`, `opencode`, `pi`, `omp`); empty: all CLIs of the
+    /// CLIs the daemon offers (`claude`, `codex`, `pi`, `omp`); empty: all CLIs of the
     /// image.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clis: Vec<String>,

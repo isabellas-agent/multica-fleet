@@ -67,9 +67,6 @@ pub fn home_env(cli: &str, home: &Path) -> BTreeMap<String, String> {
         "codex" => {
             env.insert("CODEX_HOME".into(), format!("{home}/.codex"));
         }
-        "opencode" => {
-            env.insert("XDG_DATA_HOME".into(), format!("{home}/.local/share"));
-        }
         "pi" => {
             env.insert("PI_CODING_AGENT_DIR".into(), format!("{home}/.pi/agent"));
             env.insert(

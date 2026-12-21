@@ -19,7 +19,7 @@ use serde_json::Value;
 use crate::AgentState;
 use crate::stats::{Proc, Sampler};
 
-const AGENT_CLIS: &[&str] = &["claude", "codex", "opencode", "opencode2", "pi", "omp"];
+const AGENT_CLIS: &[&str] = &["claude", "codex", "pi", "omp"];
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Task {
@@ -79,7 +79,6 @@ pub fn agent_cli(argv: &[String]) -> Option<&'static str> {
         for (cli, needle) in [
             ("claude", "/@anthropic-ai/claude-code/"),
             ("codex", "/@openai/codex/"),
-            ("opencode", "/@opencode/"),
             ("pi", "/pi-coding-agent/"),
         ] {
             if c.contains(needle) {

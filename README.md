@@ -28,7 +28,7 @@ runtimes, this project is expected to shrink or be retired in favour of it.
 Per-user [Multica](https://github.com/multica-ai/multica) machines on Kubernetes.
 
 One Multica *machine* is one permanently running pod: the stock `multica daemon` with the agent CLIs
-(Claude Code, Codex, OpenCode 2, Pi, Oh My Pi), OmniSession, a rootful Docker engine and Nix inside a
+(Claude Code, Codex, Pi, Oh My Pi), OmniSession, a rootful Docker engine and Nix inside a
 Kata VM, plus `fleet-agent` for terminal, health, usage, handoff and disk. Users get their own machines
 and manage them in a web portal (OIDC login, their own Multica key): create/edit/pause/delete,
 subscriptions (CLI logins), agent profiles (variables, MCP servers, skill sets), agents with model

@@ -1,7 +1,7 @@
 //! Agent env profiles: loading, validation and per-CLI MCP translation.
 //!
 //! Profiles come from the declarative directory (`$AGENT_PROFILES_DIR/*.json`, one profile per
-//! file) and their MCP servers are translated for Claude, Codex, OpenCode and Pi. Shared by
+//! file) and their MCP servers are translated for Claude, Codex, Pi and Oh My Pi. Shared by
 //! `fleet-agent env-profile` and `fleet-agent profiles-summary`.
 
 use std::collections::BTreeMap;
@@ -18,7 +18,7 @@ pub const MAX_VARS: usize = 200;
 pub const MAX_SERVERS: usize = 50;
 pub const MAX_VALUE: usize = 32 * 1024;
 pub const MAX_DESCRIPTION: usize = 500;
-pub const HARNESSES: [&str; 5] = ["claude", "codex", "opencode", "pi", "omp"];
+pub const HARNESSES: [&str; 4] = ["claude", "codex", "pi", "omp"];
 const SERVER_KEYS: [&str; 13] = [
     "type",
     "command",
@@ -913,49 +913,6 @@ pub fn for_harness(cfg: &ProfileMap, harness: &str) -> (Option<Value>, String, V
         }
         if let Some(timeout) = cfg.get("timeout") {
             out.insert("tool_timeout_sec".into(), timeout.clone());
-        }
-    } else if harness == "opencode" {
-        if kind == "stdio" {
-            let mut m = Map::new();
-            m.insert("type".into(), Value::String("local".into()));
-            let mut command = vec![cfg.get("command").cloned().unwrap_or(Value::Null)];
-            if let Some(Value::Array(args)) = cfg.get("args") {
-                command.extend(args.clone());
-            }
-            m.insert("command".into(), Value::Array(command));
-            m.insert("enabled".into(), Value::Bool(true));
-            if let Some(env) = cfg.get("env").filter(|v| is_truthy(v)) {
-                m.insert("environment".into(), env.clone());
-            }
-            if cfg.contains_key("cwd") {
-                ignored.push("cwd".into());
-            }
-            out = m;
-        } else {
-            let mut m = Map::new();
-            m.insert("type".into(), Value::String("remote".into()));
-            m.insert("url".into(), cfg.get("url").cloned().unwrap_or(Value::Null));
-            m.insert("enabled".into(), Value::Bool(true));
-            if let Some(headers) = cfg.get("headers").filter(|v| is_truthy(v)) {
-                m.insert("headers".into(), headers.clone());
-            }
-            let mut oc_oauth = Map::new();
-            for k in ["clientId", "clientSecret", "scope"] {
-                if let Some(v) = oauth.get(k) {
-                    oc_oauth.insert(k.into(), v.clone());
-                }
-            }
-            if !oc_oauth.is_empty() {
-                m.insert("oauth".into(), Value::Object(oc_oauth));
-            }
-            if oauth.contains_key("callbackPort") {
-                ignored.push("oauth.callbackPort".into());
-            }
-            out = m;
-        }
-        if let Some(timeout) = cfg.get("timeout").and_then(Value::as_f64) {
-            let ms = (timeout * 1000.0) as i64;
-            out.insert("timeout".into(), Value::from(ms));
         }
     } else if harness == "pi" {
         if kind == "sse" {

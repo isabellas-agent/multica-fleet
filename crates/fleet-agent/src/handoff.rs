@@ -5,9 +5,7 @@
 //! the CLI exits (`--mode=push`). Runs are immutable records under
 //! `<dir>/ledger/<workspace>/<issue>/<task>.json`; task end also stores the redacted OmniSession
 //! bundle, transcript and repo snapshots. Task start decides for the target CLI:
-//! - same machine, same agent and CLI: no handoff (native resume / cold-resume guard), except
-//!   OpenCode, whose `session/load` follow-ups can hang: it always gets an indirect handoff and a
-//!   fresh session;
+//! - same machine, same agent and CLI: no handoff (native resume / cold-resume guard);
 //! - direct (context <= threshold): OmniSession materialises a native target session;
 //! - indirect: digest in `handoff/HANDOFF.md` + `handoff/transcript.md` + `fleet-history`.
 //!
@@ -374,13 +372,6 @@ fn session_hints(a: &Args, env: &BTreeMap<String, String>) -> Vec<String> {
                 .to_string_lossy()
                 .into_owned(),
         );
-    } else if a.cli == "opencode" {
-        let data = env
-            .get("XDG_DATA_HOME")
-            .filter(|s| !s.is_empty())
-            .cloned()
-            .unwrap_or_else(|| format!("{}/.local/share", a.home));
-        hints.push(format!("{data}/opencode"));
     } else if a.cli == "pi" {
         hints.push(format!("{}/.pi/agent/sessions", a.home));
     } else if a.cli == "omp" {
@@ -419,16 +410,6 @@ fn session_env(a: &Args, env: &BTreeMap<String, String>) -> BTreeMap<String, Str
                     .filter(|s| !s.is_empty() && Path::new(s).exists())
                     .cloned()
                     .unwrap_or_else(|| home.join(".codex").to_string_lossy().into_owned()),
-            );
-        }
-        "opencode" => {
-            out.insert("HOME".into(), home.to_string_lossy().into_owned());
-            out.insert(
-                "XDG_DATA_HOME".into(),
-                env.get("XDG_DATA_HOME")
-                    .filter(|s| !s.is_empty() && Path::new(s).exists())
-                    .cloned()
-                    .unwrap_or_else(|| home.join(".local/share").to_string_lossy().into_owned()),
             );
         }
         "pi" | "omp" => {
@@ -1598,7 +1579,7 @@ fn write_indirect(
             }
         }
     }
-    if matches!(a.cli.as_str(), "codex" | "opencode") {
+    if a.cli == "codex" {
         println!("reject-resume {}", a.cli);
     }
 }
@@ -1692,10 +1673,7 @@ fn run_start(a: &Args) {
     let same_machine = opt_string(&Some(pred.clone()), "machine") == a.machine;
     let same_agent = pred.get("agent_id").and_then(Value::as_str) == Some(a.agent.as_str());
     let same_cli = pred.get("cli").and_then(Value::as_str) == Some(a.cli.as_str());
-    // OpenCode 2 ACP follow-ups resume with `session/load`, which can hang without any output;
-    // always hand over in the indirect form (fresh session, HANDOFF.md + transcript) instead.
-    let opencode_resume_unsafe = a.cli == "opencode";
-    if same_machine && same_agent && same_cli && !opencode_resume_unsafe {
+    if same_machine && same_agent && same_cli {
         // Keep the native resume / cold-resume path only if the predecessor session still exists.
         let exists = match pred.get("session_path").and_then(Value::as_str) {
             Some(path) => Path::new(path).is_file(),
@@ -1719,7 +1697,7 @@ fn run_start(a: &Args) {
     let same_dir =
         prev_workdir_ok && realpath(Path::new(&prev_workdir)) == realpath(Path::new(&a.workdir));
 
-    if a.mode == "auto" && !opencode_resume_unsafe {
+    if a.mode == "auto" {
         let bundle_rel = pred.get("bundle").and_then(Value::as_str);
         let tokens = pred
             .get("context_tokens")
@@ -1789,7 +1767,7 @@ pub fn main_handoff(args: Vec<String>) {
     }
 }
 
-// --- Codex/OpenCode stdio proxies --------------------------------------------------------------
+// --- Codex stdio proxy ------------------------------------------------------------------------
 
 fn rewrite_rpc(cli: &str, resume: &str, line: &str) -> Option<String> {
     let Ok(mut v) = serde_json::from_str::<Value>(line) else {
@@ -1798,7 +1776,6 @@ fn rewrite_rpc(cli: &str, resume: &str, line: &str) -> Option<String> {
     let method = v.get("method").and_then(Value::as_str).unwrap_or("");
     let (from, to, key) = match cli {
         "codex" => ("thread/start", "thread/resume", "threadId"),
-        "opencode" => ("session/new", "session/load", "sessionId"),
         _ => return None,
     };
     if method != from && method != to {
@@ -1818,22 +1795,20 @@ fn rewrite_rpc(cli: &str, resume: &str, line: &str) -> Option<String> {
 }
 
 /// JSON-RPC error for a stale resume in indirect mode: Codex treats a protocol error from
-/// `thread/resume` as recoverable and falls back to `thread/start`; OpenCode treats an error from
-/// `session/load` as a rejected resume and starts a fresh session. Field names follow the
-/// installed Multica daemon: Codex `thread/resume` params.threadId, OpenCode `session/load` params.sessionId.
+/// `thread/resume` as recoverable and falls back to `thread/start`. Field names follow the
+/// installed Multica daemon: `thread/resume` params.threadId.
 fn reject_rpc(cli: &str, line: &str) -> Option<String> {
     let v: Value = serde_json::from_str(line).ok()?;
     let method = v.get("method").and_then(Value::as_str).unwrap_or("");
     let target = match cli {
         "codex" => "thread/resume",
-        "opencode" => "session/load",
         _ => return None,
     };
     if method != target {
         return None;
     }
     let id = v.get("id").cloned().unwrap_or(Value::Null);
-    let code = if cli == "codex" { -32000 } else { -32002 };
+    let code = -32000;
     Some(
         json!({
             "jsonrpc": "2.0",
@@ -1845,7 +1820,7 @@ fn reject_rpc(cli: &str, line: &str) -> Option<String> {
 }
 
 /// `fleet-agent cli-proxy --cli <cli> [--resume <id> | --reject-resume] -- <real-cli> [args...]`.
-/// Direct mode rewrites the initial Codex/OpenCode resume request to the materialised session;
+/// Direct mode rewrites the initial Codex resume request to the materialised session;
 /// indirect mode answers a stale resume/load with a JSON-RPC error so the daemon starts fresh.
 pub fn main_proxy(args: Vec<String>) -> ! {
     let mut cli = String::new();
@@ -2098,48 +2073,6 @@ mod tests {
     }
 
     #[test]
-    fn opencode_same_agent_follow_up_gets_indirect_handoff() {
-        let t = tempfile::tempdir().unwrap();
-        let dir = t.path().join("handoff");
-        let ws = t.path().join("ws1/task1/workdir");
-        std::fs::create_dir_all(ws.join(".multica")).unwrap();
-        std::fs::write(
-            ws.join(".multica/daemon_task_context.json"),
-            r#"{"issue_id":"issue1"}"#,
-        )
-        .unwrap();
-        std::fs::write(ws.join("AGENTS.md"), "# brief\n").unwrap();
-        let mut a = Args {
-            mode: "auto".into(),
-            dir: dir.to_string_lossy().into(),
-            workspace: "ws1".into(),
-            agent: "agent1".into(),
-            agent_name: "OpenCode agent".into(),
-            cli: "opencode".into(),
-            task: "task1".into(),
-            task_root: t.path().join("ws1/task1").to_string_lossy().into(),
-            workdir: ws.to_string_lossy().into(),
-            home: "/nonexistent".into(),
-            machine: "machine-a".into(),
-            ..Default::default()
-        };
-        run_start(&a);
-        let rec = issue_dir(&a, "issue1").join("task1.json");
-        let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&rec).unwrap()).unwrap();
-        v["started_epoch"] = json!(clock::now() - 100.0);
-        // A recorded native session that would normally keep the same-agent resume path.
-        v["session_ref"] = json!("ses_1");
-        std::fs::write(&rec, serde_json::to_vec_pretty(&v).unwrap()).unwrap();
-        a.task = "task2".into();
-        a.task_root = t.path().join("ws1/task2").to_string_lossy().into();
-        run_start(&a);
-        let md = t.path().join("ws1/task2/handoff/HANDOFF.md");
-        assert!(md.is_file(), "OpenCode follow-up must get indirect handoff");
-        let agents = std::fs::read_to_string(ws.join("AGENTS.md")).unwrap();
-        assert!(agents.contains("HANDOFF.md"), "{agents}");
-    }
-
-    #[test]
     fn reject_stale_resume_is_scoped_to_resume_method() {
         let stale =
             r#"{"jsonrpc":"2.0","id":7,"method":"thread/resume","params":{"threadId":"old"}}"#;
@@ -2149,16 +2082,6 @@ mod tests {
         assert_eq!(v["error"]["code"], -32000);
         let fresh = r#"{"jsonrpc":"2.0","id":8,"method":"thread/start","params":{}}"#;
         assert!(reject_rpc("codex", fresh).is_none());
-        let stale =
-            r#"{"jsonrpc":"2.0","id":9,"method":"session/load","params":{"sessionId":"old"}}"#;
-        assert!(reject_rpc("opencode", stale).is_some());
-        assert!(
-            reject_rpc(
-                "opencode",
-                r#"{"jsonrpc":"2.0","id":10,"method":"session/new"}"#
-            )
-            .is_none()
-        );
     }
 
     #[test]
@@ -2168,11 +2091,6 @@ mod tests {
         let v: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["method"], "thread/resume");
         assert_eq!(v["params"]["threadId"], "abc");
-        let line = r#"{"jsonrpc":"2.0","id":2,"method":"session/new","params":{}}"#;
-        let out = rewrite_rpc("opencode", "ses_1", line).unwrap();
-        let v: Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(v["method"], "session/load");
-        assert_eq!(v["params"]["sessionId"], "ses_1");
     }
     #[test]
     fn cleanup_removes_omni_and_own_stale_temps() {
