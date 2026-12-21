@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use controller::{Ctx, account_controller, machine_controller};
+use controller::{Ctx, account_controller, machine_controller, skillset_controller};
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -41,7 +41,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ = async {
             tokio::join!(
                 account_controller::run(ctx.clone()),
-                machine_controller::run(ctx)
+                machine_controller::run(ctx.clone()),
+                skillset_controller::run(ctx)
             )
         } => Ok(()),
         r = server => match r {

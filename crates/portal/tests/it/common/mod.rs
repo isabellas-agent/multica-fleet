@@ -253,9 +253,42 @@ pub async fn kube_with(items: Vec<Value>, machines: Vec<Value>) -> MockServer {
                     "kind": "SharedSkillset",
                     "metadata": {"name": "broken", "namespace": "fleet-system"},
                     "spec": {"skills": {"bad/name": "x"}}
+                }),
+                json!({
+                    "apiVersion": "fleet.multica-community.github.io/v1alpha1",
+                    "kind": "SharedSkillset",
+                    "metadata": {"name": "gitdocs", "namespace": "fleet-system"},
+                    "spec": {
+                        "description": "Git docs",
+                        "source": {"git": {"url": "https://git.example/skills.git", "ref": "main", "interval": "30m"}}
+                    },
+                    "status": {
+                        "resolvedRef": "main",
+                        "resolvedCommit": "0123456789abcdef",
+                        "lastSyncedAt": "2026-01-01T00:00:00Z",
+                        "lastCheckedAt": "2026-01-01T00:00:00Z",
+                        "conditions": [{"type": "Synced", "status": "True", "reason": "Synced", "message": "1 skills"}]
+                    }
                 })
             ],
         ))
+        .mount(&s)
+        .await;
+    // Resolved Git skill set cache ConfigMaps in fleet-system
+    Mock::given(method("GET"))
+        .and(path("/api/v1/namespaces/fleet-system/configmaps"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "apiVersion": "v1", "kind": "ConfigMapList", "metadata": {},
+            "items": [{
+                "apiVersion": "v1", "kind": "ConfigMap",
+                "metadata": {
+                    "name": "shared-skillset-gitdocs",
+                    "namespace": "fleet-system",
+                    "labels": {"fleet.multica-community.github.io/shared-skillset-cache": "true"}
+                },
+                "data": {"skills": "{\"guide\": \"# Guide\\n\"}"}
+            }]
+        })))
         .mount(&s)
         .await;
     Mock::given(method("GET"))

@@ -521,6 +521,7 @@ version = "0.1.0"
 dependencies = [
  "api",
  "axum",
+ "base64 0.22.1",
  "futures",
  "k8s-openapi",
  "kube",
@@ -528,6 +529,7 @@ dependencies = [
  "reqwest",
  "serde_json",
  "serde_yaml",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

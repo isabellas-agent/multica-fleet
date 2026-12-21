@@ -50,13 +50,64 @@ and are copied into `fleet-<account>` by the controller. MCP servers are `McpSer
 lists the OIDC groups that may use one (the provider's `groups` claim, refreshed at login).
 
 Shared skill sets are `SharedSkillset` resources in `fleet-system` (`kubectl -n fleet-system get
-sharedskillsets`): `spec.description`, `spec.groups` (empty = everyone) and `spec.skills`, a map of
-skill name to markdown content (letters, digits, `_ - .`, at most 64 characters; 256 KiB per skill,
-200 skills per set). Shared set names cannot start with `user-` (reserved for users' own sets, which
-agent profiles pick as `user-<name>`). The controller resolves the allowed sets into each account's `env-profiles`
-Secret (`shared-skillsets`); the portal shows them read-only on the Skills page's "Shared skill sets"
-tab and lists them for selection in agent profiles only for users in one of the groups. Changing a
-`SharedSkillset` reconciles every account and reaches running machines within seconds.
+sharedskillsets`, short `fss`): `spec.description`, `spec.groups` (empty = everyone) and either
+`spec.skills`, a map of skill name to markdown content, or `spec.source.git` (mutually exclusive).
+Shared set names cannot start with `user-` (reserved for users' own sets, which agent profiles pick
+as `user-<name>`). The controller resolves the allowed sets into each account's `env-profiles`
+Secret (`shared-skillsets`); the portal shows them read-only on the Skills page's "Shared skill
+sets" tab and lists them for selection in agent profiles only for users in one of the groups.
+Changing an inline `SharedSkillset` reconciles every account and reaches running machines within
+seconds.
+
+Inline skills use letters, digits, `_ - .`, at most 64 characters; limits are 256 KiB per skill and
+200 skills per set. A Git-backed set is synced by the controller:
+
+- `spec.source.git.url`: HTTPS Git URL (no credentials in the URL); `ref` (branch, tag or commit;
+  empty = the remote default branch), `path` (subdirectory; empty = repository root), `interval`
+  (duration like `30m`/`1h`; default `1h`, minimum `1m`).
+- Optional login for private repositories: `spec.source.git.auth.secretRef.name` points to a Secret
+  in `fleet-system` with either `username` + `password` (HTTP Basic; the password is the personal
+  access token) or `bearer`. Omit `auth` for a public repository.
+- Layout: markdown files under `path` follow the same naming rules as uploads (`<skill>.md` ->
+  `<skill>`, `<dir>/SKILL.md` -> `<dir>`, otherwise the front matter `name:`). Non-markdown files
+  and symlinks are ignored; invalid or duplicate skill names fail the sync. Limits as above plus a
+  ~900 KiB limit for the whole resolved set.
+- The controller image ships `git`; fetches are non-interactive HTTPS, with credentials passed via
+  a host-scoped Git header (never logged or stored in the CR). The controller needs egress to the
+  Git host; the chart's `caBundle` (`SSL_CERT_FILE`) is honored.
+- Resolved content is cached in the `shared-skillset-<name>` ConfigMap in `fleet-system` (owned by
+  the `SharedSkillset`). Status shows `resolvedRef`, `resolvedCommit`, `lastCheckedAt`,
+  `lastSyncedAt`, `skillCount` and a `Synced` condition; a failed sync keeps the last good content
+  and retries within 5 minutes. Deleting a Git-backed set or switching it back to inline removes
+  the cache.
+
+Example Git-backed set and auth Secret:
+
+```bash
+kubectl -n fleet-system create secret generic skills-git-auth \
+  --from-literal=username=x-access-token \
+  --from-literal=password="$GITEA_TOKEN"
+```
+
+```yaml
+apiVersion: fleet.multica-community.github.io/v1alpha1
+kind: SharedSkillset
+metadata: {name: gitdocs, namespace: fleet-system}
+spec:
+  description: Team skills from Git
+  groups: [developers]               # empty: every user
+  source:
+    git:
+      url: https://gitea.example/org/skills.git
+      ref: main                      # optional; empty = remote default branch
+      path: skills                   # optional; empty = repository root
+      interval: 1h                   # optional; default 1h, minimum 1m
+      auth:
+        secretRef: {name: skills-git-auth}   # omit for a public repository
+```
+
+`kubectl -n fleet-system get fss` shows the description, groups and source; `kubectl -n
+fleet-system describe fss gitdocs` shows the sync conditions and commit.
 
 Shared agent profiles are `SharedAgentProfile` resources in `fleet-system` (`kubectl -n fleet-system
 get sharedagentprofiles`, short `fap`): `spec.description`, `spec.groups` (empty = everyone), `spec.vars`
@@ -156,7 +207,7 @@ apiVersion: fleet.multica-community.github.io/v1alpha1
 kind: SharedSkillset
 metadata: {name: devops, namespace: fleet-system}
 spec:
-  description: Shared DevOps skills
+  description: Shared DevOps skills   # inline; see above for a Git-backed set
   groups: [developers]                 # empty: every user
   skills:
     terraform-review: |

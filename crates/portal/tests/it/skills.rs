@@ -177,6 +177,11 @@ async fn shared_skillsets_tab_and_read_only_routes() {
     );
     assert!(text.contains("Shared team skills"), "{text}");
     assert!(text.contains("read-only"), "{text}");
+    assert!(
+        text.contains("gitdocs") && text.contains("Git docs"),
+        "{text}"
+    );
+    assert!(text.contains("synced at 0123456789ab"), "{text}");
     // unavailable and invalid shared sets are hidden from normal users
     assert!(
         !text.contains("devops") && !text.contains("broken"),
@@ -210,6 +215,15 @@ async fn shared_skillsets_tab_and_read_only_routes() {
     assert_eq!(r.status(), StatusCode::OK);
     let body = r.into_body().collect().await.unwrap().to_bytes();
     assert!(String::from_utf8_lossy(&body).contains("# Review"));
+
+    let r = app
+        .clone()
+        .oneshot(get("/skills/shared/sets/gitdocs/skills/guide"))
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let body = r.into_body().collect().await.unwrap().to_bytes();
+    assert!(String::from_utf8_lossy(&body).contains("# Guide"));
 
     let r = app
         .clone()

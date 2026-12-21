@@ -450,6 +450,36 @@ mod copy_tests {
     }
 
     #[test]
+    fn git_backed_shared_skill_sets_use_the_cache() {
+        let all = [api::SharedSkillset::new(
+            "gitdocs",
+            serde_yaml::from_str(
+                "description: Git docs\ngroups: [dev]\nsource:\n  git:\n    url: https://example/repo.git\n",
+            )
+            .unwrap(),
+        )];
+        // not synced yet: no shared-skillsets entry
+        let out = resolve_profiles(None, &skills(&all), &["dev".into()]);
+        assert!(!out.contains_key(api::SHARED_SKILLSETS_KEY));
+        // synced: cached markdown reaches the account
+        let cache = BTreeMap::from([(
+            "gitdocs".to_string(),
+            BTreeMap::from([("guide".to_string(), "# Guide\n".to_string())]),
+        )]);
+        let admin = Admin {
+            skillsets: &all,
+            skillset_cache: cache,
+            ..Default::default()
+        };
+        let out = resolve_profiles(None, &admin, &["dev".into()]);
+        let sets: serde_json::Value =
+            serde_json::from_slice(&out[api::SHARED_SKILLSETS_KEY].0).unwrap();
+        assert_eq!(sets["gitdocs"]["skills"]["guide"], "# Guide\n");
+        let out = resolve_profiles(None, &admin, &[]);
+        assert!(!out.contains_key(api::SHARED_SKILLSETS_KEY));
+    }
+
+    #[test]
     fn shared_provider_profiles_and_catalogs() {
         let provider = api::PiSharedProvider::new(
             "gateway",
@@ -807,6 +837,8 @@ pub struct Admin<'a> {
     pub servers: &'a [api::McpServer],
     pub pi_providers: &'a [api::PiSharedProvider],
     pub skillsets: &'a [api::SharedSkillset],
+    /// Resolved skills of Git-backed `SharedSkillset`s (from the cache ConfigMaps).
+    pub skillset_cache: BTreeMap<String, BTreeMap<String, String>>,
     pub profiles: &'a [api::SharedAgentProfile],
     /// Provider name -> its resolved `apiKeySecretRef` value.
     pub provider_keys: BTreeMap<String, String>,
@@ -890,7 +922,9 @@ pub fn resolve_profiles(
             ByteString(catalog.to_string().into_bytes()),
         );
     }
-    if let Some(sets) = api::shared_skillset::resolve(shared_skillsets, groups) {
+    if let Some(sets) =
+        api::shared_skillset::resolve_cached(shared_skillsets, &admin.skillset_cache, groups)
+    {
         out.insert(
             api::SHARED_SKILLSETS_KEY.into(),
             ByteString(sets.to_string().into_bytes()),

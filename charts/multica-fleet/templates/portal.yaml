@@ -47,8 +47,9 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: {{ $name
 subjects:
   - {kind: ServiceAccount, name: {{ $name }}, namespace: {{ .Release.Namespace }}}
 ---
-# Secrets only in its own namespace: Multica keys, tokens, env profiles, OIDC client secrets.
-# The machine image prefetch DaemonSet (Admin page) lives there too.
+# Secrets and ConfigMaps only in its own namespace: Multica keys, tokens, env profiles, OIDC client
+# secrets, the resolved shared skillset cache. The machine image prefetch DaemonSet (Admin page)
+# lives there too.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -58,6 +59,9 @@ rules:
   - apiGroups: [""]
     resources: [secrets]
     verbs: [get, list, watch, create, patch, update, delete]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [get, list, watch]
   - apiGroups: [apps]
     resources: [daemonsets]
     # one DaemonSet per machine image (machine-image-prefetch-<hash>), so no resourceNames

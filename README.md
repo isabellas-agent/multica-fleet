@@ -55,7 +55,7 @@ design and a few copied rootfs scripts is
 | Component | Runs as | Role |
 |---|---|---|
 | **portal** (`crates/portal`) | Deployment in the system namespace (Helm release namespace; example `fleet-system`) | OIDC login, links a user to their Multica key, all UI (machines + kept volumes, machine profiles read-only, agent profiles, subscriptions, agents with model picker, activity, direct-handoff threshold, usage, audit log, admin, terminal). Writes `Account`/`Machine` CRs and Secrets, never pods or profiles. |
-| **controller** (`crates/controller`) | Deployment in the system namespace (Helm release namespace; example `fleet-system`) | Reconciles `Account` (namespace, ServiceAccount, NetworkPolicies, quota, key Secret copy, shared RWX handoff PVC, kept-volume expiry) and `Machine` (PVCs with optional backup labels/objects, Service, egress policy, StatefulSet, token Secret, status, drain/update, deletion). Validates `MachineProfile`. Serves `/healthz`, `/readyz` and Prometheus `/metrics` on `:8081`. |
+| **controller** (`crates/controller`) | Deployment in the system namespace (Helm release namespace; example `fleet-system`) | Reconciles `Account` (namespace, ServiceAccount, NetworkPolicies, quota, key Secret copy, shared RWX handoff PVC, kept-volume expiry), `Machine` (PVCs with optional backup labels/objects, Service, egress policy, StatefulSet, token Secret, status, drain/update, deletion) and Git-backed `SharedSkillset` sources (periodic fetch, cache ConfigMap, sync status). Validates `MachineProfile`. Serves `/healthz`, `/readyz` and Prometheus `/metrics` on `:8081`. |
 | **machine** (`images/machine`) | StatefulSet, 1 replica | Multica daemon with a user key in a Kata VM: CLIs, OmniSession, rootful or rootless Docker, Nix, Chrome/Playwright, `fleet-agent`. |
 | **fleet-agent** (`crates/fleet-agent`) | process inside the machine pod | Bearer-token HTTP on `:8443`: `GET /healthz`, `/v1/status` (daemon `/health`), `/v1/disk`, `/v1/stats` (CPU/memory/processes/network history), `/v1/usage` (machine CLI plan limits), `/v1/tasks` (running CLIs, context window usage), `POST /v1/drain`, `GET /v1/terminal` (WebSocket PTY), `PUT /v1/files`, `GET /v1/login-file`, `GET /v1/login-files`, `/v1/workspaces`, `/v1/workspaces/delete`, `POST /v1/maintenance`; task-start subcommands (`env-profile`, `cold-resume`, `handoff`, `history`, `cli-proxy`, `profiles-summary`, `sync-profiles`). |
 
@@ -68,7 +68,7 @@ API group `fleet.multica-community.github.io/v1alpha1`:
 | `MachineProfile` (`fmp`) | namespaced, **system namespace only** | what a machine runs: image, runtime class, Docker, CLIs, parallel tasks, resources, storage sizes, env, files, node selector, tolerations, egress presets, description. Declarative: admins apply them with kubectl / GitOps; every account may use every profile; profiles elsewhere are ignored |
 | `McpServer` | namespaced, **system namespace only** | an MCP server (stdio command or http/sse url, env/headers with `${VAR}` placeholders) visible to the listed OIDC `groups` (empty = everyone). Declarative only; users add visible servers to their agent profiles |
 | `PiSharedProvider` | namespaced, **system namespace only** | a Pi/Oh My Pi model provider (`baseUrl`, `api`, `apiKey` or `apiKeySecretRef`, `compat`, `models`) visible to the listed OIDC `groups` (empty = everyone); matching providers are merged into the generated Pi/OMP catalogs and can be picked (with a model) on the Agents page without a personal subscription |
-| `SharedSkillset` (`fss`) | namespaced, **system namespace only** | an admin-defined skill set (`description`, `groups`, `skills: {name: markdown}`) visible read-only to the listed OIDC `groups` (empty = everyone); the controller copies allowed sets into the account profiles Secret and users can pick them in agent profiles next to their own sets |
+| `SharedSkillset` (`fss`) | namespaced, **system namespace only** | an admin-defined skill set (`description`, `groups`) whose skills are either inline (`skills: {name: markdown}`) or fetched from a Git repository (`source.git`: HTTPS URL, optional ref/path, optional auth Secret, sync interval default `1h`), visible read-only to the listed OIDC `groups` (empty = everyone); the controller resolves allowed sets into the account profiles Secret and users can pick them in agent profiles next to their own sets |
 
 Naming: a **machine profile** (`MachineProfile`) describes the machine (VM, image, Docker, CLIs,
 resources). An **agent profile** (portal page "Agent profiles"; "env profile" inside the image) is a user's named set of variables — tokens and API keys included — plus MCP servers
@@ -137,7 +137,8 @@ Isolation and storage:
   from `GET /api/config` at startup and log a warning when it is older (or unreachable).
 - **Network:** not only the machines but also the **portal and controller** (pods
   `app.kubernetes.io/name: multica-fleet` in the system namespace) must reach
-  `multica.serverUrl`. A NetworkPolicy in front of the Multica backend must admit the system
+  `multica.serverUrl`. The controller also needs HTTPS egress to the Git hosts of Git-backed
+  `SharedSkillset`s (the chart's `caBundle`/`SSL_CERT_FILE` is honored by git). A NetworkPolicy in front of the Multica backend must admit the system
   namespace (Helm release namespace / `FLEET_SYSTEM_NAMESPACE`), otherwise the key paste fails with
   "Multica is not reachable … (timed out)" after the 10 s client timeout.
 
@@ -350,7 +351,7 @@ crates/api            CRDs (Account, Machine, MachineProfile, McpServer, PiShare
                       SharedSkillset), FLEET_* config, backup hooks, token/URL helpers, crdgen
 crates/multica-client Multica API client (me, workspaces, runtimes, agents, tasks)
 crates/plan-limits    plan-limit windows of Claude and OpenCode Go (portal + fleet-agent)
-crates/controller     Account + Machine reconcilers (pure desired-object builders + kube-runtime loops)
+crates/controller     Account + Machine reconcilers and Git-backed SharedSkillset sync (pure desired-object builders + kube-runtime loops)
 crates/portal         axum + askama + htmx portal (OIDC, machines, profiles read-only, agent profiles,
                       subscriptions, MCP/shared skillsets, agents, usage, audit, admin, terminal)
 crates/fleet-agent    in-pod server (status, drain, disk, stats, usage, tasks, terminal, files,

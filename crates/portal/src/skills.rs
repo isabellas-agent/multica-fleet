@@ -742,6 +742,8 @@ struct SkillsPage {
     open_content: String,
     /// Description of the open shared set.
     open_description: String,
+    /// Git source/status of the open shared set.
+    open_source: Option<crate::shared_skillsets::SharedSkillsetSourceView>,
     error: Option<String>,
     notice: Option<String>,
 }
@@ -831,16 +833,18 @@ async fn page_handler(
     let mut open_skill = q.skill;
     let mut open_content = String::new();
     let mut open_description = String::new();
+    let mut open_source = None;
     if tab == "shared" {
         let found = shared.iter().find(|s| s.name == open_set).and_then(|s| {
             s.skills
                 .iter()
                 .find(|k| k.name == open_skill)
-                .map(|k| (k, s.description.clone()))
+                .map(|k| (k, s.description.clone(), s.source.clone()))
         });
-        if let Some((k, description)) = found {
+        if let Some((k, description, source)) = found {
             open_content = k.content.clone();
             open_description = description;
+            open_source = source;
         } else {
             open_set.clear();
             open_skill.clear();
@@ -858,6 +862,7 @@ async fn page_handler(
         open_skill,
         open_content,
         open_description,
+        open_source,
         error: q.error,
         notice: q.notice,
     }
@@ -964,53 +969,7 @@ async fn create_skill(
 /// A skill name from an uploaded path: `foo.md` -> `foo`; a Claude-style `<dir>/SKILL.md` ->
 /// `<dir>`. Otherwise fall back to the front matter `name:`.
 fn uploaded_name(path: &str, text: &str) -> Option<String> {
-    let path = path.replace('\\', "/");
-    let parts: Vec<&str> = path
-        .split('/')
-        .map(str::trim)
-        .filter(|p| !p.is_empty() && *p != ".")
-        .collect();
-    let base = parts.last()?;
-    let lower = base.to_ascii_lowercase();
-    let suffix_len = if lower.ends_with(".markdown") {
-        9
-    } else if lower.ends_with(".md") {
-        3
-    } else {
-        return None;
-    };
-    let stem = &base[..base.len() - suffix_len];
-    if stem.eq_ignore_ascii_case("skill") {
-        if parts.len() >= 2 {
-            let parent = parts[parts.len() - 2];
-            if valid_name(parent) {
-                return Some(parent.to_string());
-            }
-        }
-    } else if valid_name(stem) {
-        return Some(stem.to_string());
-    }
-    front_matter_name(text).filter(|n| valid_name(n))
-}
-
-fn front_matter_name(text: &str) -> Option<String> {
-    let mut lines = text.lines();
-    if lines.next()?.trim() != "---" {
-        return None;
-    }
-    for line in lines {
-        let line = line.trim();
-        if line == "---" {
-            break;
-        }
-        if let Some(rest) = line.strip_prefix("name:") {
-            let v = rest.trim().trim_matches('"').trim_matches('\'');
-            if valid_name(v) {
-                return Some(v.to_string());
-            }
-        }
-    }
-    None
+    api::shared_skillset::skill_name_from_path(path, text)
 }
 
 fn add_skill_file(

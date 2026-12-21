@@ -7,7 +7,7 @@ use std::time::Duration;
 use api::{Account, Condition, Machine, account_namespace};
 use futures::StreamExt;
 use k8s_openapi::api::core::v1::{
-    Namespace, PersistentVolumeClaim, ResourceQuota, Secret, ServiceAccount,
+    ConfigMap, Namespace, PersistentVolumeClaim, ResourceQuota, Secret, ServiceAccount,
 };
 use k8s_openapi::api::networking::v1::NetworkPolicy;
 use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams};
@@ -72,13 +72,25 @@ async fn sync_copies(account: &Account, ctx: &Ctx, ns: &str) -> Result<Vec<Secre
     let provider_api = Api::<api::PiSharedProvider>::namespaced(ctx.client.clone(), system_ns);
     let shared_api = Api::<api::SharedSkillset>::namespaced(ctx.client.clone(), system_ns);
     let profile_api = Api::<api::SharedAgentProfile>::namespaced(ctx.client.clone(), system_ns);
+    let cache_api = Api::<ConfigMap>::namespaced(ctx.client.clone(), system_ns);
     let lp = ListParams::default();
-    let (servers, pi_providers, shared_skillsets, shared_profiles) = tokio::try_join!(
+    let cache_lp =
+        ListParams::default().labels(&format!("{}=true", api::shared_skillset::CACHE_LABEL));
+    let (servers, pi_providers, shared_skillsets, shared_profiles, cache_maps) = tokio::try_join!(
         server_api.list(&lp),
         provider_api.list(&lp),
         shared_api.list(&lp),
-        profile_api.list(&lp)
+        profile_api.list(&lp),
+        cache_api.list(&cache_lp)
     )?;
+    let skillset_cache: std::collections::BTreeMap<
+        String,
+        std::collections::BTreeMap<String, String>,
+    > = cache_maps
+        .items
+        .iter()
+        .filter_map(api::shared_skillset::parse_cache)
+        .collect();
     // Resolve the API keys of shared providers that reference a Secret, so the per-task
     // `shared_<name>` profiles carry them. A missing Secret/key leaves the variable unset (the
     // provider's catalog still exists and the portal lists a CRD fallback).
@@ -149,6 +161,7 @@ async fn sync_copies(account: &Account, ctx: &Ctx, ns: &str) -> Result<Vec<Secre
         servers: &servers.items,
         pi_providers: &pi_providers.items,
         skillsets: &shared_skillsets.items,
+        skillset_cache,
         profiles: &shared_profiles.items,
         provider_keys: shared_keys,
         secret_vars,
@@ -260,6 +273,16 @@ pub async fn run(ctx: Arc<Ctx>) {
             watcher(
                 Api::<api::SharedSkillset>::namespaced(client.clone(), &system_ns),
                 watcher::Config::default(),
+            )
+            .touched_objects()
+            .filter_map(|r| async move { r.ok().map(|_| ()) }),
+        )
+        // resolved Git skill sets (cache ConfigMaps written by the skillset controller)
+        .reconcile_all_on(
+            watcher(
+                Api::<ConfigMap>::namespaced(client.clone(), &system_ns),
+                watcher::Config::default()
+                    .labels(&format!("{}=true", api::shared_skillset::CACHE_LABEL)),
             )
             .touched_objects()
             .filter_map(|r| async move { r.ok().map(|_| ()) }),

@@ -72,6 +72,7 @@ impl Loop {
 pub struct Metrics {
     pub machines_loop: Loop,
     pub accounts_loop: Loop,
+    pub skillsets_loop: Loop,
     /// `(namespace, name)` → state.
     machines: Mutex<BTreeMap<(String, String), MachineMetrics>>,
     accounts: Mutex<std::collections::BTreeSet<String>>,
@@ -126,6 +127,7 @@ impl Metrics {
     pub fn ready(&self) -> bool {
         self.machines_loop.running.load(Ordering::Relaxed)
             && self.accounts_loop.running.load(Ordering::Relaxed)
+            && self.skillsets_loop.running.load(Ordering::Relaxed)
     }
 
     /// `Err(reason)` when the controller should be restarted.
@@ -135,6 +137,7 @@ impl Metrics {
         let checks = [
             ("machine", &self.machines_loop, has_machines, MACHINE_STALE),
             ("account", &self.accounts_loop, has_accounts, ACCOUNT_STALE),
+            ("skillset", &self.skillsets_loop, false, Duration::ZERO),
         ];
         for (what, l, has_objects, stale) in checks {
             if !l.running.load(Ordering::Relaxed) {
@@ -259,6 +262,7 @@ impl Metrics {
         let loops = [
             ("machine", &self.machines_loop),
             ("account", &self.accounts_loop),
+            ("skillset", &self.skillsets_loop),
         ];
         help(
             &mut o,
@@ -376,6 +380,7 @@ mod tests {
         let m = Metrics::default();
         m.machines_loop.start();
         m.accounts_loop.start();
+        m.skillsets_loop.start();
         m
     }
 

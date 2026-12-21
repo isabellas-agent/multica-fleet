@@ -20,9 +20,14 @@ COPY crates ./crates
 COPY charts/multica-fleet/crds ./charts/multica-fleet/crds
 RUN cargo build --release --locked -p controller && install -D -m 0755 target/release/controller /out/controller
 
-FROM gcr.io/distroless/cc-debian13:nonroot
+FROM docker.io/library/debian:trixie-slim
+# Git-backed SharedSkillsets fetch with the git CLI (non-interactive, HTTPS only).
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/controller /usr/local/bin/controller
 USER 65532:65532
+ENV HOME=/tmp
 ENTRYPOINT ["/usr/local/bin/controller"]
 LABEL org.opencontainers.image.title="multica-fleet-controller" \
       org.opencontainers.image.licenses="MIT"
