@@ -846,7 +846,10 @@ pub fn effective_env(
             match out.get_mut(&name) {
                 Some(v) => {
                     v.value = value;
-                    v.hidden = if hidden { v.hidden } else { false };
+                    // the flag describes the value that wins (the last source applied): a secret
+                    // variable that overrides an earlier plain one must stay masked, and a plain
+                    // one that overrides a secret may be shown
+                    v.hidden = hidden;
                     if !v.sources.contains(&source) {
                         v.sources.push(source.clone());
                     }
@@ -2595,6 +2598,33 @@ mod tests {
             env["FLEET_PI_GATEWAY_KEY"],
             (true, "", vec!["shared provider ".to_string()])
         );
+
+        // a shared profile's secret variable that overrides an earlier plain one stays masked
+        // (and a plain one that overrides a secret may be shown)
+        let masked = BTreeMap::from([
+            (
+                "user-mine".to_string(),
+                json!({"vars": {"GITEA_TOKEN": "(Secret s/k)", "PLAIN": "(Secret s/k)"}}),
+            ),
+            (
+                "team".to_string(),
+                json!({"vars": {"GITEA_TOKEN": "(Secret s/k)", "PLAIN": "shown"},
+                       "secretVars": ["GITEA_TOKEN"], "shared": true}),
+            ),
+        ]);
+        let masked_views = effective_env(
+            &masked,
+            "",
+            "",
+            &["user-mine".to_string(), "team".to_string()],
+            None,
+        );
+        let masked_env = masked_views
+            .iter()
+            .map(|v| (v.name.as_str(), (v.hidden, v.value.as_str())))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(masked_env["GITEA_TOKEN"], (true, "(Secret s/k)"));
+        assert_eq!(masked_env["PLAIN"], (false, "shown"));
 
         let views = vec![crate::secrets::McpView {
             name: "gitea".into(),
