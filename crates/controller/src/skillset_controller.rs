@@ -80,8 +80,12 @@ pub async fn run(ctx: Arc<Ctx>) {
     let metrics = ctx.metrics.clone();
     metrics.skillsets_loop.start();
     Controller::new(
-        Api::<SharedSkillset>::namespaced(client, &system_ns),
+        Api::<SharedSkillset>::namespaced(client.clone(), &system_ns),
         watcher::Config::default(),
+    )
+    .owns(
+        Api::<ConfigMap>::namespaced(client, &system_ns),
+        watcher::Config::default().labels(&format!("{}=true", CACHE_LABEL)),
     )
     .with_config(crate::controller_config())
     .shutdown_on_signal()
@@ -128,7 +132,9 @@ async fn reconcile(obj: Arc<SharedSkillset>, ctx: Arc<Ctx>) -> Result<Action, Er
     // Inline sets need no sync loop; a former Git set's cache is removed.
     if ss::git_source(&obj.spec).is_none() {
         delete_ignore_404(&cm_api, &cm_name).await?;
-        if obj.status.is_some() {
+        if let Some(status) = &obj.status
+            && *status != SharedSkillsetStatus::default()
+        {
             write_status(&ctx, &obj, &SharedSkillsetStatus::default()).await?;
         }
         return Ok(Action::await_change());
@@ -144,6 +150,7 @@ async fn reconcile(obj: Arc<SharedSkillset>, ctx: Arc<Ctx>) -> Result<Action, Er
     };
 
     // Do not fetch again immediately after our own status patch: wait for the scheduled time.
+    // If the cache ConfigMap disappeared (deleted or GC'd), sync immediately instead.
     if let Some(status) = &obj.status
         && status.observed_generation == obj.meta().generation
         && let Some(last) = status
@@ -151,14 +158,18 @@ async fn reconcile(obj: Arc<SharedSkillset>, ctx: Arc<Ctx>) -> Result<Action, Er
             .as_deref()
             .and_then(|s| s.parse::<k8s_openapi::jiff::Timestamp>().ok())
     {
-        let due = delay(synced_of(status));
-        let elapsed_ms = k8s_openapi::jiff::Timestamp::now()
-            .as_millisecond()
-            .saturating_sub(last.as_millisecond())
-            .max(0) as u64;
-        if elapsed_ms < due.as_millis() as u64 {
-            let wait = due.as_millis() as u64 - elapsed_ms;
-            return Ok(Action::requeue(Duration::from_millis(wait.max(1_000))));
+        let cache_missing =
+            synced_of(status) == Some(true) && cm_api.get_opt(&cm_name).await?.is_none();
+        if !cache_missing {
+            let due = delay(synced_of(status));
+            let elapsed_ms = k8s_openapi::jiff::Timestamp::now()
+                .as_millisecond()
+                .saturating_sub(last.as_millisecond())
+                .max(0) as u64;
+            if elapsed_ms < due.as_millis() as u64 {
+                let wait = due.as_millis() as u64 - elapsed_ms;
+                return Ok(Action::requeue(Duration::from_millis(wait.max(1_000))));
+            }
         }
     }
 
@@ -177,11 +188,7 @@ async fn reconcile(obj: Arc<SharedSkillset>, ctx: Arc<Ctx>) -> Result<Action, Er
             let content_json = serde_json::to_string(&synced.skills)
                 .map_err(|e| Error::Kube(kube::Error::Service(e.into())))?;
             let existing = cm_api.get_opt(&cm_name).await?;
-            let changed = existing
-                .as_ref()
-                .and_then(|c| c.data.as_ref())
-                .and_then(|d| d.get(CACHE_KEY))
-                != Some(&content_json);
+            let changed = !cache_matches(existing.as_ref(), &content_json, &obj);
             if changed {
                 let cm = cache_configmap(&name, &ns, &content_json, &obj);
                 cm_api.patch(&cm_name, &ssa(), &Patch::Apply(&cm)).await?;
@@ -268,6 +275,24 @@ async fn delete_ignore_404(api: &Api<ConfigMap>, name: &str) -> Result<(), Error
         Err(kube::Error::Api(e)) if e.code == 404 => Ok(()),
         Err(e) => Err(e.into()),
     }
+}
+
+fn cache_matches(existing: Option<&ConfigMap>, json: &str, owner: &SharedSkillset) -> bool {
+    let Some(cm) = existing else {
+        return false;
+    };
+    let data_ok = cm
+        .data
+        .as_ref()
+        .and_then(|d| d.get(CACHE_KEY))
+        .is_some_and(|v| v == json);
+    let label_ok = cm.labels().get(CACHE_LABEL).is_some_and(|v| v == "true");
+    let uid = owner.meta().uid.as_deref();
+    let owner_ok = cm.metadata.owner_references.as_ref().is_some_and(|refs| {
+        refs.iter()
+            .any(|r| r.kind == "SharedSkillset" && Some(r.uid.as_str()) == uid)
+    });
+    data_ok && label_ok && owner_ok
 }
 
 fn cache_configmap(set: &str, ns: &str, json: &str, owner: &SharedSkillset) -> ConfigMap {
@@ -357,6 +382,15 @@ pub fn parse_auth_header(data: &BTreeMap<String, String>) -> Result<String, Stri
     let bearer = get(GIT_AUTH_BEARER);
     let password = get(GIT_AUTH_PASSWORD);
     let username = get(GIT_AUTH_USERNAME);
+    let clean = |v: &str| !v.chars().any(|c| c.is_control() || c == '\r' || c == '\n');
+    if bearer.is_some_and(|v| !clean(v))
+        || password.is_some_and(|v| !clean(v))
+        || username.is_some_and(|v| !clean(v) || v.contains(':'))
+    {
+        return Err(
+            "the auth Secret contains invalid control characters or ':' in username".into(),
+        );
+    }
     match (bearer, password) {
         (Some(_), Some(_)) => Err(
             "the auth Secret must set either `bearer` or `username`+`password`, not both".into(),
@@ -421,7 +455,16 @@ async fn run_git(
         "SSL_CERT_FILE",
         "SSL_CERT_DIR",
         "CURL_CA_BUNDLE",
+        "GIT_SSL_CAINFO",
         "NIX_SSL_CERT_FILE",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
         "TZ",
     ] {
         if let Ok(v) = std::env::var(key) {
@@ -640,6 +683,13 @@ mod tests {
         assert!(parse_auth_header(&both).is_err());
         let no_user = BTreeMap::from([(GIT_AUTH_PASSWORD.to_string(), "pw".to_string())]);
         assert!(parse_auth_header(&no_user).is_err());
+        let bad = BTreeMap::from([(GIT_AUTH_BEARER.to_string(), "tok\nX: y".to_string())]);
+        assert!(parse_auth_header(&bad).is_err());
+        let colon_user = BTreeMap::from([
+            (GIT_AUTH_USERNAME.to_string(), "a:b".to_string()),
+            (GIT_AUTH_PASSWORD.to_string(), "pw".to_string()),
+        ]);
+        assert!(parse_auth_header(&colon_user).is_err());
     }
 
     #[test]

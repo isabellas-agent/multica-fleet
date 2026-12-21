@@ -98,7 +98,7 @@ fn source_view(
     let resolved_commit = status
         .map(|st| st.resolved_commit.clone())
         .unwrap_or_default();
-    let short = &resolved_commit[..resolved_commit.len().min(12)];
+    let short: String = resolved_commit.chars().take(12).collect();
     let last_synced_at = status
         .and_then(|st| st.last_synced_at.clone())
         .unwrap_or_default();
@@ -125,7 +125,10 @@ fn source_view(
         path: git.path.clone(),
         interval: git
             .interval
-            .clone()
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(String::from)
             .unwrap_or_else(|| api::shared_skillset::DEFAULT_GIT_INTERVAL.into()),
         auth: git.auth.is_some(),
         resolved_ref: status.map(|st| st.resolved_ref.clone()).unwrap_or_default(),

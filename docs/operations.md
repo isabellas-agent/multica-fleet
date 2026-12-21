@@ -380,10 +380,10 @@ account before deleting it (or restore from a backup).
 
 The controller serves on `controller.metricsPort` (`FLEET_CONTROLLER_LISTEN`, default `:8081`):
 
-- `/healthz` — liveness: both reconcile loops run, and a loop that has objects reconciled within the
+- `/healthz` — liveness: all reconcile loops run, and a loop that has objects reconciled within the
   last 5 minutes (machines, which requeue every minute at most) or 30 minutes (accounts, every 10
   minutes at most). A hung watch therefore restarts the pod instead of silently stopping updates.
-- `/readyz` — readiness: both loops started.
+- `/readyz` — readiness: all loops started (machine, account, skillset).
 - `/metrics` — Prometheus text format, via the Service `<release>-controller-metrics`
   (`controller.metrics.service`), optionally scraped by a `ServiceMonitor`
   (`controller.metrics.serviceMonitor.enabled`) and alerted by a `PrometheusRule`
@@ -397,7 +397,7 @@ The controller serves on `controller.metricsPort` (`FLEET_CONTROLLER_LISTEN`, de
 | `fleet_machine_active_tasks{namespace,machine}` | gauge | running tasks as the daemon reports them |
 | `fleet_machine_update_waiting_seconds{namespace,machine}` | gauge | how long a pending update has waited for an idle machine |
 | `fleet_machine_deleting_seconds{namespace,machine}` | gauge | how long a deletion runs (drain, pod stop, runtimes) |
-| `fleet_reconciles_total{controller}`, `fleet_reconcile_errors_total{controller}` | counter | reconciles and failed reconciles per loop (`machine`, `account`); pending deletion steps are no errors |
+| `fleet_reconciles_total{controller}`, `fleet_reconcile_errors_total{controller}` | counter | reconciles and failed reconciles per loop (`machine`, `account`, `skillset`); pending deletion steps are no errors |
 | `fleet_last_reconcile_timestamp_seconds{controller}` | gauge | Unix time of the last reconcile per loop |
 | `fleet_backup_objects_applied_total`, `fleet_backup_objects_failed_total` | counter | backup objects (`backup.objects`) applied / refused |
 | `fleet_backup_last_success_timestamp{namespace,account,machine,volume}` | gauge | Unix time of the last successful backup of a volume (`lastSyncTime` of its backup object) |

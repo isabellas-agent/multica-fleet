@@ -172,6 +172,9 @@ pub fn set_name_from_cache(name: &str) -> Option<&str> {
 pub fn parse_cache(
     cm: &k8s_openapi::api::core::v1::ConfigMap,
 ) -> Option<(String, BTreeMap<String, String>)> {
+    if cm.labels().get(CACHE_LABEL).map(String::as_str) != Some("true") {
+        return None;
+    }
     let name = cm.metadata.name.as_deref()?;
     let set = set_name_from_cache(name)?.to_string();
     let raw = cm.data.as_ref()?.get(CACHE_KEY)?;
@@ -184,12 +187,16 @@ pub fn git_source(s: &SharedSkillsetSpec) -> Option<&GitSource> {
     s.source.as_ref().map(|src| &src.git)
 }
 
-/// Parsed sync interval of a Git source (default `1h`; validated before use).
+/// Parsed sync interval of a Git source, clamped to at least `MIN_GIT_INTERVAL_SECS` (default
+/// `1h`; invalid values were rejected by validation but must not cause hot retry loops).
 pub fn git_interval(s: &GitSource) -> Duration {
     s.interval
         .as_deref()
         .and_then(crate::config::parse_duration)
-        .unwrap_or(Duration::from_secs(3600))
+        .filter(|d| d.as_secs() >= MIN_GIT_INTERVAL_SECS)
+        .unwrap_or_else(|| {
+            crate::config::parse_duration(DEFAULT_GIT_INTERVAL).unwrap_or(Duration::from_secs(3600))
+        })
 }
 
 fn valid_secret_name(n: &str) -> bool {
@@ -481,6 +488,15 @@ mod tests {
         let default = shared("d", "source:\n  git:\n    url: https://example/repo.git\n");
         assert_eq!(
             git_interval(git_source(&default.spec).unwrap()).as_secs(),
+            3600
+        );
+        let short = shared(
+            "short",
+            "source:\n  git:\n    url: https://example/repo.git\n    interval: 10s\n",
+        );
+        assert!(validate("short", &short.spec).is_err());
+        assert_eq!(
+            git_interval(git_source(&short.spec).unwrap()).as_secs(),
             3600
         );
         for bad in [
