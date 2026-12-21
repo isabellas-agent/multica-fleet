@@ -60,7 +60,6 @@ fleet_docker_disk() {
 declare -A FLEET_CLI_VARS=(
   [claude]=MULTICA_CLAUDE_PATH
   [codex]=MULTICA_CODEX_PATH
-  [opencode]=MULTICA_OPENCODE_PATH
   [pi]=MULTICA_PI_PATH
   [omp]=MULTICA_OMP_PATH
 )

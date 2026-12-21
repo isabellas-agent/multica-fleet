@@ -1,6 +1,6 @@
 # multica-fleet-machine image
 
-One Multica machine: stock `multica daemon` with Claude Code, Codex, OpenCode 2, Pi and Oh My Pi,
+One Multica machine: stock `multica daemon` with Claude Code, Codex, Pi and Oh My Pi,
 OmniSession, rootful Docker (inside the Kata VM), Nix, Chrome/Playwright, gh, tea, the bubblewrap
 task sandbox, env profiles, the cold-resume guard wrappers and session handoff.
 

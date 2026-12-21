@@ -43,12 +43,12 @@ grep -q '# local edit' "$HOME/.vimrc" || fail "seed overwrote an existing file"
 
 step "versions"
 jq . /etc/multica-agent-runtime/versions.json
-for k in multica omni claude-code codex opencode pi omp chrome playwright docker gh tea; do
+for k in multica omni claude-code codex pi omp chrome playwright docker gh tea; do
   [ -n "$(jq -r --arg k "$k" '.[$k] // empty' /etc/multica-agent-runtime/versions.json)" ] || fail "no version for $k"
 done
 
 step "CLIs"
-for c in multica omni claude codex opencode opencode2 pi omp gh tea git git-lfs vim tmux node npm pnpm uv uvx python3 \
+for c in multica omni claude codex pi omp gh tea git git-lfs vim tmux node npm pnpm uv uvx python3 \
   jq yq rg fd docker playwright playwright-mcp chrome-devtools-mcp bwrap socat nix; do
   command -v "$c" >/dev/null || fail "$c not on PATH"
 done
@@ -56,9 +56,6 @@ multica version
 omni --version
 claude --version
 codex --version
-opencode --version
-# @opencode/cli installs both names; Multica detects `opencode`, `opencode2` is the v2 alias
-opencode2 --version >/dev/null || fail "opencode2 not runnable"
 pi --version
 omp --version
 gh --version | head -n1
@@ -154,10 +151,10 @@ out=$(env AGENT_PROFILES_DIR="$pdir/decl" MULTICA_AGENT_ID=ag-1 \
   /usr/local/lib/multica-agent-runtime/profile-bin/claude CLAUDE_CODE_OAUTH_TOKEN 2>/dev/null)
 [ "$out" = sub-token ] || fail "agents map not applied: $out"
 # a model probe (no agent, no task) also goes through the shim and gets the CLI's subscription key
-echo '{"harness":"opencode","vars":{"OPENCODE_API_KEY":"go-key"}}' > "$pdir/decl/sub_opencode.json"
-out=$(env AGENT_PROFILES_DIR="$pdir/decl" ENV_PROFILE_NEXT_OPENCODE=/usr/bin/printenv \
-  /usr/local/lib/multica-agent-runtime/profile-bin/opencode OPENCODE_API_KEY 2>/dev/null)
-[ "$out" = go-key ] || fail "opencode model probe not applied: $out"
+echo '{"harness":"pi","vars":{"OPENCODE_API_KEY":"go-key"}}' > "$pdir/decl/sub_pi_probe.json"
+out=$(env AGENT_PROFILES_DIR="$pdir/decl" ENV_PROFILE_NEXT_PI=/usr/bin/printenv \
+  /usr/local/lib/multica-agent-runtime/profile-bin/pi OPENCODE_API_KEY 2>/dev/null)
+[ "$out" = go-key ] || fail "pi model probe not applied: $out"
 # a shared skill set (admin SharedSkillset resolved by the controller into shared-skillsets)
 printf '%s\n' '{"team":{"description":"Shared","skills":{"review":"# Review\n"}}}' > "$pdir/decl/shared-skillsets"
 echo '{"vars":{},"skillsets":["team"]}' > "$pdir/decl/team-profile.json"

@@ -48,7 +48,7 @@ setup_cold_resume() {
       ;;
   esac
   local cli upper var next wrapped=()
-  for cli in claude codex opencode pi omp; do
+  for cli in claude codex pi omp; do
     command -v "$cli" >/dev/null || continue
     upper=${cli^^}
     var=MULTICA_${upper}_PATH

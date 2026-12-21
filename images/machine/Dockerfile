@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # hadolint global ignore=DL3008,DL3016,DL4006,SC2016
 #
-# Multica agent runtime: the Multica daemon with Claude Code, Codex, OpenCode 2, Pi and Oh My Pi,
+# Multica agent runtime: the Multica daemon with Claude Code, Codex, Pi and Oh My Pi,
 # Docker-in-Docker, Nix, Chrome for Testing + Playwright, gh and tea.
 # Layers go from rarely to often changing: apt, Docker, Chrome, Nix/Node, release binaries, browser
 # npm packages, agent CLIs (almost daily), Multica.
@@ -179,10 +179,6 @@ RUN npm install --global --prefix /usr/local --no-fund --no-audit \
 ARG CLAUDE_CODE_VERSION=2.1.353
 # renovate: datasource=npm depName=@openai/codex
 ARG CODEX_VERSION=0.179.0
-# OpenCode 2: the @opencode/cli package installs both `opencode` (the command Multica detects) and
-# `opencode2`. Multica v0.12+ selects its v2/ACP backend from the CLI's major version.
-# renovate: datasource=npm depName=@opencode/cli
-ARG OPENCODE_VERSION=2.6.6
 # renovate: datasource=npm depName=@earendil-works/pi-coding-agent
 ARG PI_VERSION=1.10.0
 # Oh My Pi: the npm package needs Bun, so the standalone release binary instead (~280 MB)
@@ -190,13 +186,12 @@ ARG PI_VERSION=1.10.0
 ARG OMP_VERSION=v19.6.0
 ARG OMP_SHA256=7e2a5ce837f9924b7f7f3fbd5f74577fdccf08f97e42876d4481472e27c26d7c
 # AGENTS: which CLIs to install (the Multica daemon registers one runtime per CLI it finds)
-ARG AGENTS="claude codex opencode pi omp"
+ARG AGENTS="claude codex pi omp"
 RUN pkgs=(); \
   for a in $AGENTS; do \
     case "$a" in \
       claude) pkgs+=("@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}") ;; \
       codex) pkgs+=("@openai/codex@${CODEX_VERSION}") ;; \
-      opencode) pkgs+=("@opencode/cli@${OPENCODE_VERSION}") ;; \
       pi) pkgs+=("@earendil-works/pi-coding-agent@${PI_VERSION}") ;; \
       omp) \
         curl -fsSL -o /tmp/omp "https://github.com/can1357/oh-my-pi/releases/download/${OMP_VERSION}/omp-linux-x64"; \
@@ -265,12 +260,12 @@ RUN set -eux; \
   test -r /etc/nix/nix.conf; \
   nix config show experimental-features | grep -q flakes; \
   nix eval --expr '1 + 1'; \
-  multica version; claude --version || true; command -v codex opencode opencode2 pi omp claude omni || true; \
+  multica version; claude --version || true; command -v codex pi omp claude omni || true; \
   rm -rf "$HOME"
 
 ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/usr/local/bin/entrypoint.sh"]
 CMD ["daemon"]
 
 LABEL org.opencontainers.image.title="multica-fleet-machine" \
-      org.opencontainers.image.description="multica-fleet machine: Multica agent daemon with Claude Code, Codex, OpenCode 2, Pi, Oh My Pi, Docker-in-Docker, Nix and Chrome" \
+      org.opencontainers.image.description="multica-fleet machine: Multica agent daemon with Claude Code, Codex, Pi, Oh My Pi, Docker-in-Docker, Nix and Chrome" \
       org.opencontainers.image.licenses="MIT"

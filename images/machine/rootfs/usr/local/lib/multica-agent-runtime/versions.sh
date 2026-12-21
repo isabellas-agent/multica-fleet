@@ -13,7 +13,6 @@ declare -A v=(
   [omni]="$(first_line omni --version)"
   [claude-code]="$(first_line claude --version)"
   [codex]="$(first_line codex --version)"
-  [opencode]="$(first_line opencode --version)"
   [pi]="$(first_line pi --version)"
   [omp]="$(first_line omp --version)"
   [node]="$(first_line node --version)"

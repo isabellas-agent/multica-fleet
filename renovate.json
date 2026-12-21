@@ -26,7 +26,6 @@
       "matchDepNames": [
         "@anthropic-ai/claude-code",
         "@openai/codex",
-        "@opencode/cli",
         "@earendil-works/pi-coding-agent"
       ],
       "groupName": "agent CLIs"

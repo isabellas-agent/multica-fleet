@@ -9,7 +9,7 @@ PROFILE_SHIMS=/usr/local/lib/multica-agent-runtime/profile-bin
 
 setup_env_profiles() {
   local cli var next wrapped=()
-  for cli in claude codex opencode pi omp; do
+  for cli in claude codex pi omp; do
     command -v "$cli" >/dev/null || continue
     var=MULTICA_${cli^^}_PATH
     next=${!var:-}
