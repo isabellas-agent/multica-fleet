@@ -61,7 +61,6 @@
     {% call agent_profiles_fieldset(ag, profiles) %}{% endcall %}
     {% else %}
     <div class="form-grid" data-create-step="1">
-      <label class="full">Name <input name="name" value="{{ ag.name }}" required maxlength="100"></label>
       <label>Machine <small>cannot be changed later</small>
         <select data-machine-select aria-label="Machine">{% for m in machines %}<option value="{{ m }}">{{ m }}</option>{% endfor %}</select></label>
       <label>CLI <small>cannot be changed later</small>
@@ -79,6 +78,7 @@
     </div>
     <div data-create-step="2" hidden>
       <div class="form-grid">
+        <label class="full">Name <input name="name" value="{{ ag.name }}" required maxlength="100"></label>
         {% call agent_model_fields(ag) %}{% endcall %}
         <label class="full">Instructions <textarea name="instructions" rows="3"></textarea></label>
         {% call agent_sharing_field(ag, groups) %}{% endcall %}

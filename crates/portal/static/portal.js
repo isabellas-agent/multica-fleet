@@ -521,7 +521,7 @@
     if (form) { filterSubscriptions(form); checkCollisions(form); }
   });
 
-  // New agent: two steps. Step 1 picks name, machine, CLI and subscription; Next reveals the rest.
+  // New agent: two steps. Step 1 picks machine, CLI and subscription; Next reveals the rest (including name).
   function createStep(form, n) {
     form.dataset.step = String(n);
     form.querySelectorAll('[data-create-step]').forEach(function (el) {

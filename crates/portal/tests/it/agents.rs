@@ -295,13 +295,22 @@ async fn agents_on_own_machines() {
             && !edit.contains(r#"value="claude_max""#),
         "{edit}"
     );
-    // the create dialog is a two-step wizard: step 1 picks name/machine/CLI/subscription
+    // the create dialog is a two-step wizard: step 1 picks machine/CLI/subscription
+    // and step 2 picks name plus the rest
     assert!(
         body.contains(r#"data-wizard="1""#)
             && body.contains(r#"data-create-step="1""#)
             && body.contains(r#"data-create-step="2" hidden"#)
             && body.contains(r#"data-create-next"#),
         "{body}"
+    );
+    let step1 = &body[body.find(r#"data-create-step="1""#).unwrap()..];
+    let step1 = &step1[..step1.find(r#"data-create-step="2""#).unwrap()];
+    let step2 = &body[body.find(r#"data-create-step="2""#).unwrap()..];
+    let step2 = &step2[..step2.find("</form>").unwrap()];
+    assert!(
+        !step1.contains(r#"name="name""#) && step2.contains(r#"name="name""#),
+        "the name field belongs to step 2: {body}"
     );
     assert!(
         !edit.contains(r#"name="runtime_id""#),
