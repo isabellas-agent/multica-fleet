@@ -1,8 +1,14 @@
 # multica-fleet-machine image
 
 One Multica machine: stock `multica daemon` with Claude Code, Codex, Pi and Oh My Pi,
-OmniSession, rootful Docker (inside the Kata VM), Nix, Chrome/Playwright, gh, tea, the bubblewrap
-task sandbox, env profiles, the cold-resume guard wrappers and session handoff.
+OmniSession, rootful Docker (inside the Kata VM), Nix, Chrome/Playwright, gh, tea, the Azure CLI with
+the Azure DevOps extension, the bubblewrap task sandbox, env profiles, the cold-resume guard wrappers
+and session handoff.
+
+Azure CLI is installed for Azure DevOps with no login requirement: `az devops` (and the other
+`azure-devops` extension commands) authenticate only through the `AZURE_DEVOPS_EXT_PAT` environment
+variable. Set it as an agent-profile variable (secret-looking variables from profiles are passed into
+the task sandbox) or in the machine environment; `az login` is not needed.
 
 The image is built here from public base images and `rootfs/`; a few rootfs scripts originate from
 [niki-on-github/multica-agent-runtime](https://github.com/niki-on-github/multica-agent-runtime) (MIT).

@@ -56,7 +56,7 @@ design and a few copied rootfs scripts is
 |---|---|---|
 | **portal** (`crates/portal`) | Deployment in the system namespace (Helm release namespace; example `fleet-system`) | OIDC login, links a user to their Multica key, all UI (machines + kept volumes, machine profiles read-only, agent profiles, subscriptions, agents with model picker, activity, direct-handoff threshold, usage, audit log, admin, terminal). Writes `Account`/`Machine` CRs and Secrets, never pods or profiles. |
 | **controller** (`crates/controller`) | Deployment in the system namespace (Helm release namespace; example `fleet-system`) | Reconciles `Account` (namespace, ServiceAccount, NetworkPolicies, quota, key Secret copy, shared RWX handoff PVC, kept-volume expiry), `Machine` (PVCs with optional backup labels/objects, Service, egress policy, StatefulSet, token Secret, status, drain/update, deletion) and Git-backed `SharedSkillset` sources (periodic fetch, cache ConfigMap, sync status). Validates `MachineProfile`. Serves `/healthz`, `/readyz` and Prometheus `/metrics` on `:8081`. |
-| **machine** (`images/machine`) | StatefulSet, 1 replica | Multica daemon with a user key in a Kata VM: CLIs, OmniSession, rootful or rootless Docker, Nix, Chrome/Playwright, `fleet-agent`. |
+| **machine** (`images/machine`) | StatefulSet, 1 replica | Multica daemon with a user key in a Kata VM: CLIs, OmniSession, rootful or rootless Docker, Nix, Chrome/Playwright, Azure CLI (Azure DevOps PAT via `AZURE_DEVOPS_EXT_PAT`), `fleet-agent`. |
 | **fleet-agent** (`crates/fleet-agent`) | process inside the machine pod | Bearer-token HTTP on `:8443`: `GET /healthz`, `/v1/status` (daemon `/health`), `/v1/disk`, `/v1/stats` (CPU/memory/processes/network history), `/v1/usage` (machine CLI plan limits), `/v1/tasks` (running CLIs, context window usage), `POST /v1/drain`, `GET /v1/terminal` (WebSocket PTY), `PUT /v1/files`, `GET /v1/login-file`, `GET /v1/login-files`, `/v1/workspaces`, `/v1/workspaces/delete`, `POST /v1/maintenance`; task-start subcommands (`env-profile`, `cold-resume`, `handoff`, `history`, `cli-proxy`, `profiles-summary`, `sync-profiles`). |
 
 API group `fleet.multica-community.github.io/v1alpha1`:
@@ -169,7 +169,7 @@ tagged `main` and `sha-<short>`:
 |---|---|
 | `ghcr.io/isabellas-agent/multica-fleet-controller:main` | distroless controller |
 | `ghcr.io/isabellas-agent/multica-fleet-portal:main` | distroless portal (templates/static compiled in) |
-| `ghcr.io/isabellas-agent/multica-fleet-machine:main` | Ubuntu 26.04 machine: Multica `v0.15.0`, CLIs, OmniSession, Docker, Nix, Chrome/Playwright, `fleet-agent` |
+| `ghcr.io/isabellas-agent/multica-fleet-machine:main` | Ubuntu 26.04 machine: Multica `v0.15.0`, CLIs, OmniSession, Docker, Nix, Chrome/Playwright, Azure CLI, `fleet-agent` |
 
 Pin `sha-<short>` instead of `main` for a reproducible install (`controller.image.tag`,
 `portal.image.tag`, `machine.image`).

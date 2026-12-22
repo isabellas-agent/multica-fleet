@@ -50,6 +50,7 @@ if is_set MULTICA_TOKEN; then ok "Multica: MULTICA_TOKEN, server ${MULTICA_SERVE
 else no "Multica: MULTICA_TOKEN not set (daemon waits)"; fi
 if is_set GH_TOKEN; then ok "GitHub: GH_TOKEN"; elif gh auth status >/dev/null 2>&1; then ok "GitHub: gh login"; else no "GitHub: no token"; fi
 if tea login list 2>/dev/null | grep -q gitea; then ok "Gitea: tea login ${GITEA_URL:-}"; else no "Gitea: no tea login (GITEA_URL + GITEA_TOKEN)"; fi
+if is_set AZURE_DEVOPS_EXT_PAT; then ok "Azure DevOps: AZURE_DEVOPS_EXT_PAT (az devops, no az login)"; else no "Azure DevOps: AZURE_DEVOPS_EXT_PAT not set"; fi
 hint "MCP OAuth with a localhost callback: copy the failed redirect URL from the browser, curl '<url>' here"
 
 section "Docker"

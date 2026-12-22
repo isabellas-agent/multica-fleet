@@ -43,12 +43,12 @@ grep -q '# local edit' "$HOME/.vimrc" || fail "seed overwrote an existing file"
 
 step "versions"
 jq . /etc/multica-agent-runtime/versions.json
-for k in multica omni claude-code codex pi omp chrome playwright docker gh tea; do
+for k in multica omni claude-code codex pi omp chrome playwright docker gh tea az azure-devops; do
   [ -n "$(jq -r --arg k "$k" '.[$k] // empty' /etc/multica-agent-runtime/versions.json)" ] || fail "no version for $k"
 done
 
 step "CLIs"
-for c in multica omni claude codex pi omp gh tea git git-lfs vim tmux node npm pnpm uv uvx python3 \
+for c in multica omni claude codex pi omp gh tea az git git-lfs vim tmux node npm pnpm uv uvx python3 \
   jq yq rg fd docker playwright playwright-mcp chrome-devtools-mcp bwrap socat nix; do
   command -v "$c" >/dev/null || fail "$c not on PATH"
 done
@@ -60,6 +60,9 @@ pi --version
 omp --version
 gh --version | head -n1
 tea --version
+az --version | head -n1
+az extension show --name azure-devops --query version -o tsv | grep -q .
+az devops --help >/dev/null || fail "azure-devops extension not usable"
 bash -lc 'command -v nix && command -v claude' >/dev/null || fail "login shell PATH"
 
 step "nix"

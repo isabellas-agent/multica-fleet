@@ -139,6 +139,11 @@ rotates, and `fleet-agent` reads its mounted token file on every request instead
 
 Values are plain environment variables: the UI shows and edits them.
 
+The machine image includes the Azure CLI with the `azure-devops` extension for Azure DevOps. It needs
+no `az login`: `az devops` and the other `az` Azure DevOps commands authenticate only with the
+`AZURE_DEVOPS_EXT_PAT` environment variable, which can be provided in an agent profile like any other
+token (the per-task profile shim adds it to `AGENT_SANDBOX_PASS_ENV`, so it reaches sandboxed tasks).
+
 ### Agent profiles and the sandbox
 
 Every task runs in the `agent-sandbox` (bubblewrap): the controller always sets

@@ -2,7 +2,8 @@
 # hadolint global ignore=DL3008,DL3016,DL4006,SC2016
 #
 # Multica agent runtime: the Multica daemon with Claude Code, Codex, Pi and Oh My Pi,
-# Docker-in-Docker, Nix, Chrome for Testing + Playwright, gh and tea.
+# Docker-in-Docker, Nix, Chrome for Testing + Playwright, gh, tea and the Azure CLI with the
+# Azure DevOps extension.
 # Layers go from rarely to often changing: apt, Docker, Chrome, Nix/Node, release binaries, browser
 # npm packages, agent CLIs (almost daily), Multica.
 
@@ -52,6 +53,34 @@ RUN apt-get update; \
   ln -s /usr/bin/fdfind /usr/local/bin/fd; \
   install -m 0755 -d /etc/apt/keyrings; \
   rm -rf /var/lib/apt/lists/*
+
+# --- Azure CLI + Azure DevOps extension (PAT only, no az login) -----------------------------------
+# Microsoft's signed apt repository (resolute matches the Ubuntu 26.04 base), package version pinned.
+# The azure-devops extension is installed system-wide from the pinned release wheel, so `az devops`
+# works offline without per-user extension installs and reads AZURE_DEVOPS_EXT_PAT (never `az login`).
+# renovate: datasource=github-releases depName=Azure/azure-cli extractVersion=^azure-cli-(?<version>.+)$
+ARG AZURE_CLI_VERSION=2.94.1
+ARG AZURE_DEVOPS_EXTENSION_VERSION=1.0.12
+ARG AZURE_DEVOPS_EXTENSION_RELEASE=20261117.1
+ARG AZURE_DEVOPS_EXTENSION_SHA256=03ad7844323e6cb3c675b1a697af833683b0f6d720f113ba5206f83cdcb88755
+RUN . /etc/os-release; \
+  install -m 0755 -d /etc/apt/keyrings; \
+  curl -fsSL https://packages.microsoft.com/keys/microsoft.asc | gpg --dearmor -o /etc/apt/keyrings/microsoft.gpg; \
+  chmod 0644 /etc/apt/keyrings/microsoft.gpg; \
+  printf 'Types: deb\nURIs: https://packages.microsoft.com/repos/azure-cli/\nSuites: %s\nComponents: main\nArchitectures: %s\nSigned-By: /etc/apt/keyrings/microsoft.gpg\n' \
+    "${VERSION_CODENAME}" "$(dpkg --print-architecture)" > /etc/apt/sources.list.d/azure-cli.sources; \
+  apt-get update; \
+  apt-get install -y --no-install-recommends "azure-cli=${AZURE_CLI_VERSION}-1~${VERSION_CODENAME}"; \
+  rm -rf /var/lib/apt/lists/*; \
+  whl="azure_devops-${AZURE_DEVOPS_EXTENSION_VERSION}-py2.py3-none-any.whl"; \
+  curl -fsSL -o "/tmp/$whl" \
+    "https://github.com/Azure/azure-devops-cli-extension/releases/download/${AZURE_DEVOPS_EXTENSION_RELEASE}/$whl"; \
+  echo "${AZURE_DEVOPS_EXTENSION_SHA256}  /tmp/$whl" | sha256sum -c -; \
+  AZURE_CONFIG_DIR=/tmp/azure-cli-config AZURE_CORE_COLLECT_TELEMETRY=no PIP_BREAK_SYSTEM_PACKAGES=1 \
+    az extension add --source "/tmp/$whl" --system --yes; \
+  rm -rf "/tmp/$whl" /tmp/azure-cli-config /root/.cache/pip; \
+  az --version | head -n1; \
+  az extension show --name azure-devops --query version -o tsv
 
 # --- Docker engine (rootful + rootless) -------------------------------------------------------------
 # renovate: datasource=github-releases depName=moby/moby extractVersion=^docker-v(?<version>.+)$
@@ -260,12 +289,13 @@ RUN set -eux; \
   test -r /etc/nix/nix.conf; \
   nix config show experimental-features | grep -q flakes; \
   nix eval --expr '1 + 1'; \
-  multica version; claude --version || true; command -v codex pi omp claude omni || true; \
+  multica version; claude --version || true; command -v codex pi omp claude omni az || true; \
+  az --version | head -n1; az extension show --name azure-devops --query version -o tsv; \
   rm -rf "$HOME"
 
 ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/usr/local/bin/entrypoint.sh"]
 CMD ["daemon"]
 
 LABEL org.opencontainers.image.title="multica-fleet-machine" \
-      org.opencontainers.image.description="multica-fleet machine: Multica agent daemon with Claude Code, Codex, Pi, Oh My Pi, Docker-in-Docker, Nix and Chrome" \
+      org.opencontainers.image.description="multica-fleet machine: Multica agent daemon with Claude Code, Codex, Pi, Oh My Pi, Azure CLI, Docker-in-Docker, Nix and Chrome" \
       org.opencontainers.image.licenses="MIT"
