@@ -58,5 +58,3 @@ cluster runs (e2e, product-install checks) are done by a human and recorded in t
   `Machine`, `MachineProfile`; the system namespace (default `fleet-system`, configurable through
   the Helm release namespace / `FLEET_SYSTEM_NAMESPACE`), and account namespaces `fleet-<user>`.
 - Installation config only through `FLEET_*` environment variables (defaults in `crates/api/src/config.rs`).
-- Files copied from `niki-on-github/multica-agent-runtime` (MIT) keep their content; note the origin in
-  the commit message.

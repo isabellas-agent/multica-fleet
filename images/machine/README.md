@@ -10,10 +10,9 @@ Azure CLI is installed for Azure DevOps with no login requirement: `az devops` (
 variable. Set it as an agent-profile variable (secret-looking variables from profiles are passed into
 the task sandbox) or in the machine environment; `az login` is not needed.
 
-The image is built here from public base images and `rootfs/`; a few rootfs scripts originate from
-[niki-on-github/multica-agent-runtime](https://github.com/niki-on-github/multica-agent-runtime) (MIT).
-`fleet-agent` replaces its web UI and Python task-start shims (usage, tasks, workspaces, profiles,
-cold-resume, handoff, doctor summary). multica-fleet additions live in
+The image is built here from public base images and `rootfs/`. `fleet-agent` provides the web UI
+collectors and task-start shims (usage, tasks, workspaces, profiles, cold-resume, handoff, doctor
+summary). multica-fleet additions live in
 `rootfs/usr/local/lib/multica-agent-runtime/fleet.sh`:
 
 | Variable | Effect |

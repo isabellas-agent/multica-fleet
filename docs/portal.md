@@ -40,8 +40,8 @@ OIDC email.
 
 ### Connect with SSO (optional)
 
-When Multica logs in through the same OIDC/OAuth2 provider as the portal (e.g. the
-[multica-selfhosted](https://github.com/niki-on-github/multica-selfhosted) images with Kanidm), a
+When Multica logs in through the same OIDC/OAuth2 provider as the portal (e.g. self-hosted
+Multica images with Kanidm), a
 provider can set `multicaLogin` and the portal creates the user's key itself instead of the user
 pasting one. Without `multicaLogin` (or with `enabled: false`) nothing changes.
 

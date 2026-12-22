@@ -40,10 +40,7 @@ protocol — it manages pods, volumes, logins and settings.
 
 The machine image (`images/machine`) is built here, by this repository's CI, from public base images (Ubuntu,
 Nix, Node, the Multica backend's static CLI/daemon) and the local `rootfs/`. There is no dependency on a
-prebuilt `multica-agent-runtime` image — nothing pulls, extends or runs one. The starting point for its
-design and a few copied rootfs scripts is
-[niki-on-github/multica-agent-runtime](https://github.com/niki-on-github/multica-agent-runtime) (MIT; see
-"License").
+prebuilt `multica-agent-runtime` image — nothing pulls, extends or runs one.
 
 - Documentation: `docs/` — [architecture](docs/architecture.md), [portal](docs/portal.md),
   [operations](docs/operations.md) and [implementation status + open points](docs/status.md). This is the
@@ -358,8 +355,7 @@ crates/fleet-agent    in-pod server (status, drain, disk, stats, usage, tasks, t
                       workspaces, maintenance) + Rust task-start shims (env-profile, cold-resume,
                       handoff, history, cli-proxy, profiles-summary, sync-profiles)
 charts/multica-fleet  Helm chart: CRDs, controller, portal, values
-images/machine        machine image (Dockerfile, rootfs, licenses) — built here; rootfs scripts partly from
-                      niki-on-github/multica-agent-runtime (MIT)
+images/machine        machine image (Dockerfile, rootfs, licenses) — built here
 images/controller     controller image
 images/portal         portal image
 docs                  living documentation: architecture, portal, operations, status/open points
@@ -370,7 +366,5 @@ docs                  living documentation: architecture, portal, operations, st
 Repository code is MIT (`LICENSE`). The machine image redistributes the Multica CLI/daemon binary; its
 license (Apache-2.0 with additional conditions) is shipped in the image at
 `/usr/share/doc/multica/LICENSE` and in `images/machine/licenses/MULTICA-LICENSE`. Vendored browser
-assets (htmx, xterm.js) keep their licenses (`crates/portal/static/xterm.LICENSE`). A few machine-image
-rootfs files are copied from `niki-on-github/multica-agent-runtime` (MIT, © niki-on-github) and stay under
-that license; `fleet-agent` is a Rust port of its web UI collectors and task-start shims;
+assets (htmx, xterm.js) keep their licenses (`crates/portal/static/xterm.LICENSE`);
 everything else in the image is built from public base images.

@@ -2,8 +2,7 @@
 
 One multica-fleet *machine* is one permanently running pod: a StatefulSet with one replica in its
 owner's namespace, running the Multica daemon with the owner's personal access key inside a Kata VM
-(the machine image built here from `images/machine`, with `fleet-agent`; its design and a few rootfs
-scripts come from `niki-on-github/multica-agent-runtime`, nothing pulls or extends that image). The
+(the machine image built here from `images/machine`, with `fleet-agent`). The
 portal is the only UI; it writes Kubernetes objects, the controller reconciles them, and the
 in-pod agent answers the portal for the things only the machine itself knows.
 
